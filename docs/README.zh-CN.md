@@ -5,6 +5,9 @@
 桌面版和网页版、即时存档、光枪和打砖块旋钮手柄、NTSC 电视滤镜由 OpenAI Codex 作为助手编写，
 Codex 还做了一轮独立代码审查，问题均已修复。整个项目在 2026-12-09 一夜之间完成。
 
+**在线试玩：<https://congyuemao.github.io/claude-nes/>**　打开或拖入你自己的 `.nes` / `.zip` 游戏文件即可。
+游戏只在你的浏览器里运行，文件不会上传；网页里不附带任何游戏。
+
 ## 成绩单
 
 所有数字都可以复现：任何人克隆仓库后运行 `scripts/fetch-test-roms.sh` 和下面的命令即可得到同样结果；
@@ -66,7 +69,8 @@ NES 2.0 文件头可以直接标明（子类型 4 / 1）。
   方向键 = 十字键，X = A，Z = B，回车 = Start，Shift = Select，P = 暂停，Ctrl+R = 复位，按住 Tab = 快进。
   数字键 1–4 选择存档槽（默认 1），F5 存档，F8 读档，文件位于 ROM 旁的 `<rom>.state<N>`。
   F6 把 2 号接口在手柄、光枪、打砖块旋钮之间切换，鼠标瞄准或转动，左键开火。F9 开关 NTSC 电视滤镜。
-- **网页版**：`node scripts/build-web.mjs`，然后用任意静态服务器打开 `dist/web/`，或直接打开 `dist/web-single/index.html`。
+- **网页版**：直接打开 <https://congyuemao.github.io/claude-nes/>（每次推送后自动用最新代码重新构建）；
+  或者自己运行 `node scripts/build-web.mjs`，然后用任意静态服务器打开 `dist/web/`，或直接打开 `dist/web-single/index.html`。
   支持拖入 .nes / .zip、键盘、手柄和手机触屏按键，电池存档保存在浏览器本地。F5 / F8 可存取即时存档，每个 ROM 在 IndexedDB 中有一个存档槽。
   “输入”里可以给 2 号接口选光枪或旋钮，“显示”里可以打开 NTSC 滤镜（CRT 滤镜）。
 
