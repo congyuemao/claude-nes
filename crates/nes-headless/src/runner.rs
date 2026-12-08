@@ -1,0 +1,423 @@
+//! Test ROM grading, screenshots, suites and ROM-directory scans.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use nes_core::{palette, Nes, HEIGHT, WIDTH};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Pass,
+    Fail(u8),
+    Timeout,
+    Jammed,
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct TestResult {
+    pub path: PathBuf,
+    pub status: Status,
+    pub text: String,
+    pub frames: u32,
+    pub method: &'static str,
+}
+
+impl TestResult {
+    pub fn passed(&self) -> bool {
+        self.status == Status::Pass
+    }
+    pub fn status_str(&self) -> String {
+        match &self.status {
+            Status::Pass => "PASS".into(),
+            Status::Fail(c) => format!("FAIL({c})"),
+            Status::Timeout => "TIMEOUT".into(),
+            Status::Jammed => "JAMMED".into(),
+            Status::Error(e) => format!("ERROR({e})"),
+        }
+    }
+    pub fn summary_line(&self) -> String {
+        format!("{:<10} {:>5}f  [{}]  {}", self.status_str(), self.frames, self.method, self.path.display())
+    }
+}
+
+fn blargg_signature(nes: &Nes) -> bool {
+    nes.peek(0x6001) == 0xDE && nes.peek(0x6002) == 0xB0 && nes.peek(0x6003) == 0x61
+}
+
+fn blargg_text(nes: &Nes) -> String {
+    let mut s = String::new();
+    for i in 0..4000u16 {
+        let c = nes.peek(0x6004 + i);
+        if c == 0 {
+            break;
+        }
+        s.push(c as char);
+    }
+    s
+}
+
+/// Text currently in nametable 0 (blargg's older tests draw ASCII tiles).
+pub fn screen_text(nes: &Nes) -> String {
+    let mut s = String::new();
+    for row in 0..30u16 {
+        let mut line = String::new();
+        for col in 0..32u16 {
+            let t = nes.cart.ppu_peek(0x2000 + row * 32 + col);
+            line.push(if (0x20..0x7F).contains(&t) { t as char } else { ' ' });
+        }
+        let line = line.trim_end();
+        if !line.is_empty() {
+            s.push_str(line);
+            s.push('\n');
+        }
+    }
+    s
+}
+
+fn screen_verdict(text: &str) -> Option<Status> {
+    let up = text.to_ascii_uppercase();
+    if up.contains("FAIL") {
+        // Try to extract an error number like "#3" / "FAILED: 3"
+        let code = up
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .last()
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(1);
+        return Some(Status::Fail(code.max(1)));
+    }
+    if up.contains("PASSED") || up.contains("PASS") && !up.contains("FAIL") {
+        return Some(Status::Pass);
+    }
+    None
+}
+
+pub fn run_test_rom(path: &Path, max_frames: u32, png_out: Option<&str>) -> TestResult {
+    let mut res = TestResult { path: path.to_path_buf(), status: Status::Timeout, text: String::new(), frames: 0, method: "?" };
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(e) => {
+            res.status = Status::Error(e.to_string());
+            return res;
+        }
+    };
+    let mut nes = match Nes::from_rom(&data) {
+        Ok(n) => n,
+        Err(e) => {
+            res.status = Status::Error(e);
+            return res;
+        }
+    };
+    let mut reset_at: Option<u32> = None;
+    let mut saw_signature = false;
+    let mut last_screen = String::new();
+    let mut stable_frames = 0;
+    for frame in 1..=max_frames {
+        nes.run_frame();
+        res.frames = frame;
+        if blargg_signature(&nes) {
+            saw_signature = true;
+            res.method = "$6000";
+            let st = nes.peek(0x6000);
+            match st {
+                0x80 => {}
+                0x81 => {
+                    if reset_at.is_none() {
+                        reset_at = Some(frame + 8);
+                    }
+                }
+                s if s < 0x80 => {
+                    res.text = blargg_text(&nes);
+                    res.status = if s == 0 { Status::Pass } else { Status::Fail(s) };
+                    break;
+                }
+                _ => {}
+            }
+            if let Some(r) = reset_at {
+                if frame >= r {
+                    nes.reset();
+                    reset_at = None;
+                }
+            }
+        } else if !saw_signature && frame % 15 == 0 && frame >= 30 {
+            let text = screen_text(&nes);
+            if text == last_screen {
+                stable_frames += 15;
+            } else {
+                stable_frames = 0;
+                last_screen = text.clone();
+            }
+            if stable_frames >= 30 {
+                if let Some(v) = screen_verdict(&text) {
+                    res.method = "screen";
+                    res.text = text;
+                    res.status = v;
+                    break;
+                }
+            }
+        }
+        if nes.jammed {
+            res.status = Status::Jammed;
+            res.text = if saw_signature { blargg_text(&nes) } else { screen_text(&nes) };
+            break;
+        }
+    }
+    if res.status == Status::Timeout {
+        res.text = if saw_signature { blargg_text(&nes) } else { screen_text(&nes) };
+    }
+    if let Some(p) = png_out {
+        let _ = save_png(&nes, p);
+    }
+    res
+}
+
+pub fn save_png(nes: &Nes, path: &str) -> std::io::Result<()> {
+    let pal = palette::ntsc_palette();
+    let mut rgb = Vec::with_capacity(WIDTH * HEIGHT * 3);
+    for &c in nes.frame_buffer() {
+        let v = pal[(c & 0x1FF) as usize];
+        rgb.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+    }
+    std::fs::write(path, crate::png::encode_rgb(WIDTH as u32, HEIGHT as u32, &rgb))
+}
+
+/// Input script: "frame=BUTTONS;frame=BUTTONS", buttons from A B S(elect) T(start) U D L R.
+fn parse_input(script: &str) -> Vec<(u32, u8)> {
+    let mut v = Vec::new();
+    for part in script.split(';') {
+        let mut it = part.splitn(2, '=');
+        let f: u32 = match it.next().and_then(|s| s.trim().parse().ok()) {
+            Some(f) => f,
+            None => continue,
+        };
+        let mut b = 0u8;
+        for ch in it.next().unwrap_or("").chars() {
+            b |= match ch.to_ascii_uppercase() {
+                'A' => 0x01,
+                'B' => 0x02,
+                'S' => 0x04,
+                'T' => 0x08,
+                'U' => 0x10,
+                'D' => 0x20,
+                'L' => 0x40,
+                'R' => 0x80,
+                _ => 0,
+            };
+        }
+        v.push((f, b));
+    }
+    v.sort_by_key(|x| x.0);
+    v
+}
+
+pub fn screenshot(rom: &Path, frames: u32, out: &str, input: Option<&str>) -> Result<(), String> {
+    let data = std::fs::read(rom).map_err(|e| e.to_string())?;
+    let mut nes = Nes::from_rom(&data)?;
+    let script = input.map(parse_input).unwrap_or_default();
+    for f in 0..frames {
+        if let Some(&(_, b)) = script.iter().rev().find(|(sf, _)| *sf <= f) {
+            nes.set_buttons(0, b);
+        }
+        nes.run_frame();
+    }
+    save_png(&nes, out).map_err(|e| e.to_string())?;
+    println!("saved {out} (jammed={})", nes.jammed);
+    Ok(())
+}
+
+// ====================================================================== suites
+
+pub struct SuiteEntry {
+    pub group: String,
+    pub path: PathBuf,
+    pub frames: u32,
+}
+
+pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
+    let base = path.parent().unwrap_or(Path::new("."));
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let mut group = String::from("misc");
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(g) = line.strip_prefix('#') {
+            group = g.trim().to_string();
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let rel = parts.next().unwrap();
+        let frames = parts.next().and_then(|s| s.parse().ok()).unwrap_or(3600);
+        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames });
+    }
+    out
+}
+
+pub fn json_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => {}
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 || (c as u32) > 0x7E => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Option<&str>) -> ExitCode {
+    let entries = parse_suite(suite);
+    let base = suite.parent().unwrap_or(Path::new("."));
+    let mut results = Vec::new();
+    let mut pass = 0;
+    for e in &entries {
+        if let Some(f) = filter {
+            if !e.path.to_string_lossy().contains(f) && !e.group.contains(f) {
+                continue;
+            }
+        }
+        let r = run_test_rom(&e.path, e.frames, None);
+        if r.passed() {
+            pass += 1;
+        }
+        println!("{}", r.summary_line());
+        results.push((e.group.clone(), r));
+    }
+    println!("\n{pass}/{} passed", results.len());
+
+    if let Some(j) = json {
+        let mut s = String::from("{\n  \"results\": [\n");
+        for (i, (g, r)) in results.iter().enumerate() {
+            let rel = r.path.strip_prefix(base).unwrap_or(&r.path).to_string_lossy().replace('\\', "/");
+            s.push_str(&format!(
+                "    {{\"group\": \"{}\", \"rom\": \"{}\", \"status\": \"{}\", \"passed\": {}, \"frames\": {}, \"method\": \"{}\", \"text\": \"{}\"}}{}\n",
+                json_escape(g),
+                json_escape(&rel),
+                r.status_str(),
+                r.passed(),
+                r.frames,
+                r.method,
+                json_escape(r.text.trim()),
+                if i + 1 < results.len() { "," } else { "" }
+            ));
+        }
+        s.push_str(&format!("  ],\n  \"passed\": {pass},\n  \"total\": {}\n}}\n", results.len()));
+        let _ = std::fs::write(j, s);
+    }
+    if let Some(m) = md {
+        let mut s = format!("# Test ROM results\n\n**{pass} / {} passed**\n\n", results.len());
+        let mut cur = String::new();
+        for (g, r) in &results {
+            if *g != cur {
+                s.push_str(&format!("\n## {g}\n\n| ROM | Result |\n|---|---|\n"));
+                cur = g.clone();
+            }
+            let rel = r.path.strip_prefix(base).unwrap_or(&r.path).to_string_lossy().replace('\\', "/");
+            s.push_str(&format!("| `{rel}` | {} |\n", if r.passed() { "PASS".to_string() } else { r.status_str() }));
+        }
+        let _ = std::fs::write(m, s);
+    }
+    ExitCode::SUCCESS
+}
+
+// ====================================================================== ROM scans
+
+pub fn scan_dir(dir: &Path, frames: u32, json: Option<&str>) -> ExitCode {
+    let mut files = Vec::new();
+    collect_roms(dir, &mut files);
+    files.sort();
+    let mut lines = Vec::new();
+    let (mut ok, mut unsupported, mut bad) = (0, 0, 0);
+    for f in &files {
+        let data = match std::fs::read(f) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        let header = nes_cart::parse_rom(&data);
+        let mapper = header.as_ref().map(|h| h.mapper as i32).unwrap_or(-1);
+        let verdict;
+        let mut detail = String::new();
+        match Nes::from_rom(&data) {
+            Err(e) => {
+                if e.contains("unsupported mapper") {
+                    unsupported += 1;
+                    verdict = "unsupported";
+                } else {
+                    bad += 1;
+                    verdict = "bad-rom";
+                }
+                detail = e;
+            }
+            Ok(mut nes) => {
+                let mut changes = 0;
+                let mut prev: Vec<u16> = Vec::new();
+                for i in 0..frames {
+                    nes.run_frame();
+                    if nes.jammed {
+                        break;
+                    }
+                    if i % 30 == 0 {
+                        let cur = nes.frame_buffer().to_vec();
+                        if cur != prev {
+                            changes += 1;
+                        }
+                        prev = cur;
+                    }
+                }
+                let colors = {
+                    let mut seen = [false; 512];
+                    let mut n = 0;
+                    for &c in nes.frame_buffer() {
+                        if !seen[c as usize & 0x1FF] {
+                            seen[c as usize & 0x1FF] = true;
+                            n += 1;
+                        }
+                    }
+                    n
+                };
+                verdict = if nes.jammed {
+                    "cpu-jam"
+                } else if colors <= 1 {
+                    "blank-screen"
+                } else {
+                    ok += 1;
+                    "runs"
+                };
+                detail = format!("colors={colors} screen_changes={changes} pc={:04X}", nes.pc);
+            }
+        }
+        let name = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        println!("{verdict:<12} mapper={mapper:<4} {name}  {detail}");
+        lines.push(format!(
+            "    {{\"rom\": \"{}\", \"mapper\": {mapper}, \"verdict\": \"{verdict}\", \"detail\": \"{}\"}}",
+            json_escape(&name),
+            json_escape(&detail)
+        ));
+    }
+    println!("\n{} ROMs: {ok} run, {unsupported} unsupported mapper, {bad} bad image, {} other problems", files.len(), files.len() - ok - unsupported - bad);
+    if let Some(j) = json {
+        let s = format!("{{\n  \"roms\": [\n{}\n  ]\n}}\n", lines.join(",\n"));
+        let _ = std::fs::write(j, s);
+    }
+    ExitCode::SUCCESS
+}
+
+fn collect_roms(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                collect_roms(&p, out);
+            } else if p.extension().map(|x| x.eq_ignore_ascii_case("nes")).unwrap_or(false) {
+                out.push(p);
+            }
+        }
+    }
+}

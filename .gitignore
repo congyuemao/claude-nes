@@ -1,5 +1,7 @@
-/target
+target/
 /test-roms/
 /roms/
 *.sav
 /out/
+/.cargo/
+out-*

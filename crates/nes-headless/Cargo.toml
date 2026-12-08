@@ -1,0 +1,13 @@
+[package]
+name = "nes-headless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nes-headless"
+path = "src/main.rs"
+
+[dependencies]
+nes-core = { path = "../nes-core" }
+nes-cart = { path = "../nes-cart" }

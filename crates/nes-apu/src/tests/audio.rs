@@ -1,0 +1,86 @@
+use super::*;
+
+#[test]
+fn mixer_combines_nonlinear_dac_groups() {
+    let mut apu = Apu::new(Region::Ntsc);
+    assert_eq!(apu.output(), 0.0);
+    apu.write(0x4011, 0xff);
+    let dmc = 159.79 / (22638.0 / 127.0 + 100.0);
+    assert!((apu.output() - dmc).abs() < 1e-6);
+    apu.write(0x4015, 3);
+    for base in [0x4000, 0x4004] {
+        apu.write(base, 0xdf);
+        apu.write(base + 2, 8);
+        apu.write(base + 3, 0);
+    }
+    let pulse = 95.88 / (8128.0 / 30.0 + 100.0);
+    assert!((apu.output() - (pulse + dmc)).abs() < 1e-6);
+}
+
+#[test]
+fn one_second_at_48_khz_and_dc_rejection() {
+    for rate in [NTSC_CPU_HZ, PAL_CPU_HZ, DENDY_CPU_HZ, 1_800_000.0] {
+        let mut resampler = AudioResampler::new(rate, 48000);
+        let mut out = vec![-7.0];
+        // First whole input cycle at or after the one-second boundary.
+        for _ in 0..rate.ceil() as usize {
+            resampler.push(0.75);
+        }
+        resampler.drain(&mut out);
+        assert_eq!(out.len(), 48001);
+        assert_eq!(out[0], -7.0);
+        assert!(out[1] > 0.0);
+        assert!(out.iter().all(|x| x.is_finite()));
+        assert!(out.last().unwrap().abs() < 1e-6);
+        resampler.drain(&mut out);
+        assert_eq!(out.len(), 48001);
+    }
+}
+
+#[test]
+fn fractional_box_integration_and_rate_change_preserve_partial_bins() {
+    // Five samples span two output bins. The third sample straddles the
+    // boundary, contributing to each bin with half its original duration.
+    let mut actual = AudioResampler::new(120000.0, 48000);
+    for x in [0.0, 0.0, 1.0, 0.0, 0.0] {
+        actual.push(x);
+    }
+    // One old input cycle (40% of a bin), then three new ones (20% each).
+    actual.push(1.0);
+    actual.set_input_rate(240000.0);
+    for _ in 0..3 {
+        actual.push(0.0);
+    }
+    let mut reference = AudioResampler::new(48000.0, 48000);
+    for x in [0.2, 0.2, 0.4] {
+        reference.push(x);
+    }
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    actual.drain(&mut got);
+    reference.drain(&mut want);
+    assert_eq!(got.len(), 3);
+    for (x, y) in got.iter().zip(want) {
+        assert!((x - y).abs() < 1e-7);
+    }
+}
+
+#[test]
+fn filters_have_the_requested_host_rate_response() {
+    let rate = 48000.0;
+    for freq in [90.0, 440.0, 14000.0] {
+        let mut resampler = AudioResampler::new(rate, rate as u32);
+        for i in 0..48000 {
+            resampler.push((std::f64::consts::TAU * freq * i as f64 / rate).sin() as f32);
+        }
+        let mut out = Vec::new();
+        resampler.drain(&mut out);
+        let power: f64 = out[24000..].iter().map(|&s| f64::from(s).powi(2)).sum();
+        let gain = (2.0 * power / 24000.0).sqrt();
+        // Evaluate the three analog responses at the bilinear-warped frequency.
+        let warp = |f: f64| (std::f64::consts::PI * f / rate).tan();
+        let w = warp(freq);
+        let hp = |f| w / w.hypot(warp(f));
+        let lp = |f| warp(f) / w.hypot(warp(f));
+        assert!((gain - hp(90.0) * hp(440.0) * lp(14000.0)).abs() < 1e-5);
+    }
+}

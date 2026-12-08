@@ -3,5 +3,25 @@
 version = 4
 
 [[package]]
+name = "nes-apu"
+version = "0.1.0"
+
+[[package]]
 name = "nes-cart"
 version = "0.1.0"
+
+[[package]]
+name = "nes-core"
+version = "0.1.0"
+dependencies = [
+ "nes-apu",
+ "nes-cart",
+]
+
+[[package]]
+name = "nes-headless"
+version = "0.1.0"
+dependencies = [
+ "nes-cart",
+ "nes-core",
+]

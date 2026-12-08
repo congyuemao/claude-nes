@@ -1,0 +1,154 @@
+//! Frame sequencer times are CPU cycles from the effective $4017 reset.
+//! See <https://www.nesdev.org/wiki/APU_Frame_Counter> and blargg's
+//! apu_test/source/{4-jitter,5-len_timing,6-irq_flag_timing}.s.
+
+use crate::Region;
+
+struct Steps {
+    first: u16,
+    second: u16,
+    third: u16,
+    fourth: u16,
+    fifth: u16,
+}
+
+impl Steps {
+    fn for_region(region: Region) -> &'static Self {
+        if region == Region::Pal {
+            &Self {
+                first: 8313,
+                second: 16627,
+                third: 24939,
+                fourth: 33253,
+                fifth: 41565,
+            }
+        } else {
+            &Self {
+                first: 7457,
+                second: 14913,
+                third: 22371,
+                fourth: 29829,
+                fifth: 37281,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Clocks {
+    pub(crate) quarter: bool,
+    pub(crate) half: bool,
+}
+
+pub(crate) struct FrameCounter {
+    // Position to process on the NEXT CPU clock. The extra cycle following
+    // the last step doubles as cycle zero of the next sequence.
+    next: u16,
+    five_step: bool,
+    register: u8,
+    delay: u8,
+    pub(crate) irq: bool,
+    irq_set_now: bool,
+    clear_on_get: bool,
+    previous: Clocks,
+}
+
+impl FrameCounter {
+    pub(crate) fn new() -> Self {
+        Self {
+            next: 0,
+            five_step: false,
+            register: 0,
+            delay: 0,
+            irq: false,
+            irq_set_now: false,
+            clear_on_get: false,
+            previous: Clocks::default(),
+        }
+    }
+
+    pub(crate) fn write(&mut self, value: u8, get: bool) {
+        self.register = value;
+        self.delay = if get { 4 } else { 3 };
+        // IRQ inhibit is on the write strobe, ahead of the sequencer reset.
+        if value & 0x40 != 0 {
+            self.irq = false;
+            self.irq_set_now = false;
+            self.clear_on_get = false;
+        }
+    }
+
+    pub(crate) fn acknowledge(&mut self) {
+        // A coincident set wins the bus read. The read still arms a clear
+        // for the following get. This lets the final read in blargg's
+        // 6-irq_flag_timing clear the flag by the following LDA $4015.
+        if self.irq_set_now {
+            self.clear_on_get = true;
+        } else {
+            self.irq = false;
+        }
+    }
+
+    pub(crate) fn reset(&mut self, next_is_get: bool) -> Clocks {
+        let register = self.register;
+        *self = Self::new();
+        self.register = register;
+        self.five_step = register & 0x80 != 0;
+        self.next = u16::from(!next_is_get);
+        Clocks {
+            quarter: self.five_step,
+            half: self.five_step,
+        }
+    }
+
+    pub(crate) fn set_region(&mut self, region: Region) {
+        let steps = Steps::for_region(region);
+        let period = if self.five_step {
+            steps.fifth
+        } else {
+            steps.fourth
+        } + 1;
+        if self.next > period {
+            self.next %= period;
+        }
+    }
+
+    pub(crate) fn tick(&mut self, region: Region, get: bool) -> Clocks {
+        let steps = Steps::for_region(region);
+        let end = if self.five_step {
+            steps.fifth
+        } else {
+            steps.fourth
+        };
+        let phase = self.next;
+        self.next = if phase == end + 1 { 1 } else { phase + 1 };
+
+        if get && self.clear_on_get {
+            self.irq = false;
+            self.clear_on_get = false;
+        }
+        self.irq_set_now =
+            !self.five_step && self.register & 0x40 == 0 && (end - 1..=end + 1).contains(&phase);
+        self.irq |= self.irq_set_now;
+
+        let half = phase == steps.second || phase == end;
+        let mut clocks = Clocks {
+            quarter: half || phase == steps.first || phase == steps.third,
+            half,
+        };
+        if self.delay != 0 {
+            self.delay -= 1;
+            if self.delay == 0 {
+                self.five_step = self.register & 0x80 != 0;
+                self.next = 1;
+                if self.five_step {
+                    // Overlapping strobes are one rising edge to each unit.
+                    clocks.quarter |= !self.previous.quarter;
+                    clocks.half |= !self.previous.half;
+                }
+            }
+        }
+        self.previous = clocks;
+        clocks
+    }
+}

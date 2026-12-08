@@ -1,0 +1,278 @@
+//! MMC3-family bank decoder (4, 118, 119, 206) and A12-clocked IRQ.
+use super::hv_mirroring;
+use crate::{CartBase, Mapper, Mirroring, NtSource, RomInfo};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Board {
+    Mmc3,
+    Mmc6,
+    Txsrom,
+    Tqrom,
+    Dxrom,
+}
+
+#[derive(Default)]
+struct ScanlineIrq {
+    latch: u8,
+    counter: u8,
+    reload: bool,
+    just_reloaded: bool,
+    enabled: bool,
+    pending: bool,
+    a12: bool,
+    low_clocks: u8,
+    nec: bool,
+}
+
+impl ScanlineIrq {
+    fn request_reload(&mut self) {
+        // $C001 raises counter bits immediately. The reload flip-flop cannot
+        // re-arm in the interval immediately following a forced reload.
+        self.counter |= if self.nec { 0xf0 } else { 0x80 };
+        if !self.just_reloaded {
+            self.reload = true;
+        }
+    }
+
+    fn clock(&mut self) {
+        let previous = self.counter;
+        self.counter = if self.reload || previous == 0 { self.latch } else { previous - 1 };
+        self.just_reloaded = self.reload;
+        self.reload = false;
+        if self.enabled && self.counter == 0 && (!self.nec || previous != 0) {
+            self.pending = true;
+        }
+    }
+
+    fn address(&mut self, addr: u16) {
+        let high = addr & 0x1000 != 0;
+        if high && !self.a12 && self.low_clocks >= 3 {
+            self.clock();
+        }
+        if high {
+            self.low_clocks = 0;
+        }
+        self.a12 = high;
+    }
+}
+
+pub(super) struct Mmc3 {
+    base: CartBase,
+    board: Board,
+    select: u8,
+    regs: [u8; 8],
+    // Unwrapped CHR pin values, including TxSROM/TQROM chip selects.
+    chr_pages: [u8; 8],
+    chr_ram: Vec<u8>,
+    mmc6_protect: u8,
+    irq: ScanlineIrq,
+}
+
+impl Mmc3 {
+    const POWER_ON_BANKS: [u8; 8] = [0, 2, 4, 5, 6, 7, 0, 1];
+
+    pub(super) fn new(info: &RomInfo) -> Self {
+        let board = match (info.mapper, info.submapper) {
+            (4, 1) => Board::Mmc6,
+            (118, _) => Board::Txsrom,
+            (119, _) => Board::Tqrom,
+            (206, _) => Board::Dxrom,
+            _ => Board::Mmc3,
+        };
+        let mut base = CartBase::new(info);
+        if board == Board::Mmc6 {
+            if let Some(trainer) = &info.trainer {
+                base.prg_ram[..0x200].copy_from_slice(trainer);
+            }
+            base.prg_ram.resize(0x400, 0);
+        }
+        base.prg_ram_enabled = match board {
+            Board::Dxrom => info.battery || (info.nes2 && info.total_prg_ram() != 0),
+            _ => false,
+        };
+        let mut cart = Self {
+            base, board, select: 0, regs: Self::POWER_ON_BANKS, chr_pages: [0; 8],
+            chr_ram: if board == Board::Tqrom { vec![0; 0x2000] } else { Vec::new() },
+            mmc6_protect: 0, irq: ScanlineIrq {
+                nec: info.mapper == 4 && info.submapper == 4,
+                ..Default::default()
+            },
+        };
+        cart.sync_banks();
+        cart
+    }
+
+    fn sync_banks(&mut self) {
+        let r = self.regs;
+        if self.board == Board::Dxrom && self.base.submapper == 1 {
+            self.base.set_prg_32k(0);
+        } else {
+            let swap = if self.select & 0x40 == 0 { 0 } else { 2 };
+            self.base.set_prg_8k(swap, r[6] as isize);
+            self.base.set_prg_8k(1, r[7] as isize);
+            self.base.set_prg_8k(swap ^ 2, -2);
+            self.base.set_prg_8k(3, -1);
+        }
+
+        let banks = [r[0] & !1, r[0] | 1, r[1] & !1, r[1] | 1, r[2], r[3], r[4], r[5]];
+        let swap = if self.select & 0x80 == 0 { 0 } else { 4 };
+        for (i, bank) in banks.into_iter().enumerate() {
+            let slot = i ^ swap;
+            self.chr_pages[slot] = bank;
+            let rom_bank = match self.board {
+                Board::Txsrom => bank & 0x7f,
+                Board::Tqrom => bank & 0x3f,
+                _ => bank,
+            };
+            self.base.set_chr_1k(slot, rom_bank as isize);
+            if self.board == Board::Txsrom && slot < 4 {
+                self.base.set_nametable(slot, NtSource::Ciram(bank >> 7));
+            }
+        }
+    }
+
+    fn select_bank(&mut self, value: u8) {
+        self.select = if self.board == Board::Dxrom { value & 7 } else { value };
+        if self.board == Board::Mmc6 && self.select & 0x20 == 0 {
+            self.mmc6_protect = 0;
+        }
+        self.sync_banks();
+    }
+
+    fn bank_data(&mut self, value: u8) {
+        let index = (self.select & 7) as usize;
+        let mask = match (self.board, index) {
+            (Board::Dxrom, 6 | 7) => 0x0f,
+            (Board::Dxrom, _) | (_, 6 | 7) => 0x3f,
+            _ => 0xff,
+        };
+        self.regs[index] = value & mask;
+        self.sync_banks();
+    }
+
+    fn protect(&mut self, value: u8) {
+        if self.board == Board::Mmc6 {
+            if self.select & 0x20 != 0 {
+                self.mmc6_protect = value;
+            }
+        } else {
+            self.base.prg_ram_enabled = value & 0x80 != 0;
+            self.base.prg_ram_writable = value & 0x40 == 0;
+        }
+    }
+
+    fn mmc6_permissions(&self, addr: u16) -> u8 {
+        let shift = if addr & 0x200 == 0 { 4 } else { 6 };
+        (self.mmc6_protect >> shift) & 3
+    }
+
+    fn read_cpu(&self, addr: u16, open_bus: u8) -> u8 {
+        if self.board == Board::Mmc6 && (0x6000..0x8000).contains(&addr) {
+            if addr < 0x7000 || self.mmc6_protect & 0xa0 == 0 { return open_bus; }
+            if self.mmc6_permissions(addr) & 2 == 0 { return 0; }
+            return self.base.prg_ram[addr as usize & 0x3ff];
+        }
+        self.base.cpu_read(addr, open_bus)
+    }
+
+    fn tqrom_offset(&self, addr: u16) -> Option<usize> {
+        if self.board != Board::Tqrom || addr >= 0x2000 { return None; }
+        let bank = self.chr_pages[(addr >> 10) as usize];
+        (bank & 0x40 != 0).then_some((bank as usize & 7) * 0x400 + (addr as usize & 0x3ff))
+    }
+
+    // A13 does not enter the CHR decoder. At $3000 TxSROM therefore
+    // drives CIRAM A10 from the banks selected for pattern table 1.
+    fn txsrom_upper_nt(&self, addr: u16) -> Option<usize> {
+        if self.board != Board::Txsrom || !(0x3000..0x3f00).contains(&addr) { return None; }
+        let page = self.chr_pages[(addr as usize >> 10) & 7] >> 7;
+        Some(page as usize * 0x400 + (addr as usize & 0x3ff))
+    }
+}
+
+impl Mapper for Mmc3 {
+    fn base(&self) -> &CartBase { &self.base }
+    fn base_mut(&mut self) -> &mut CartBase { &mut self.base }
+    fn name(&self) -> &'static str {
+        match self.board {
+            Board::Mmc3 => "MMC3",
+            Board::Mmc6 => "MMC6",
+            Board::Txsrom => "TxSROM",
+            Board::Tqrom => "TQROM",
+            Board::Dxrom => "Namco 108",
+        }
+    }
+
+    fn cpu_read(&mut self, addr: u16, open_bus: u8) -> u8 { self.read_cpu(addr, open_bus) }
+    fn cpu_peek(&self, addr: u16) -> u8 { self.read_cpu(addr, 0) }
+
+    fn cpu_write(&mut self, addr: u16, value: u8) {
+        match addr {
+            0x6000..=0x7fff if self.board == Board::Mmc6 => {
+                if addr >= 0x7000 && self.mmc6_permissions(addr) == 3 {
+                    self.base.prg_ram[addr as usize & 0x3ff] = value;
+                }
+            }
+            0x6000..=0x7fff => self.base.write_prg_ram(addr, value),
+            0x8000..=0xffff => match addr & 0xe001 {
+                0x8000 => self.select_bank(value),
+                0x8001 => self.bank_data(value),
+                _ if self.board == Board::Dxrom => {}
+                0xa000 => {
+                    let hardwired = self.board == Board::Txsrom
+                        || self.base.header_mirroring == Mirroring::FourScreen
+                        || (self.board == Board::Mmc3 && self.base.submapper == 2);
+                    if !hardwired { self.base.set_mirroring(hv_mirroring(value)); }
+                }
+                0xa001 => self.protect(value),
+                0xc000 => self.irq.latch = value,
+                0xc001 => self.irq.request_reload(),
+                0xe000 => {
+                    self.irq.enabled = false;
+                    self.irq.pending = false;
+                }
+                0xe001 => self.irq.enabled = true,
+                _ => unreachable!(),
+            },
+            _ => {}
+        }
+    }
+
+    fn ppu_peek(&self, addr: u16) -> u8 {
+        if let Some(i) = self.tqrom_offset(addr) { self.chr_ram[i] }
+        else if let Some(i) = self.txsrom_upper_nt(addr) { self.base.ciram[i] }
+        else { self.base.ppu_read(addr) }
+    }
+
+    fn ppu_read(&mut self, addr: u16) -> u8 { self.ppu_peek(addr) }
+
+    fn ppu_write(&mut self, addr: u16, value: u8) {
+        if let Some(i) = self.tqrom_offset(addr) { self.chr_ram[i] = value; }
+        else if let Some(i) = self.txsrom_upper_nt(addr) { self.base.ciram[i] = value; }
+        else { self.base.ppu_write(addr, value); }
+    }
+
+    fn ppu_bus_address(&mut self, addr: u16) {
+        if self.board != Board::Dxrom { self.irq.address(addr); }
+    }
+
+    fn cpu_clock(&mut self) {
+        if !self.irq.a12 && self.irq.low_clocks < 3 { self.irq.low_clocks += 1; }
+    }
+
+    fn irq(&self) -> bool { self.irq.pending }
+
+    fn reset(&mut self, soft: bool) {
+        if soft { return; }
+        self.select = 0;
+        self.regs = Self::POWER_ON_BANKS;
+        self.irq = ScanlineIrq { nec: self.irq.nec, ..Default::default() };
+        self.mmc6_protect = 0;
+        if self.board != Board::Dxrom {
+            self.base.prg_ram_enabled = false;
+            self.base.prg_ram_writable = true;
+        }
+        self.base.set_mirroring(self.base.header_mirroring);
+        self.sync_banks();
+    }
+}

@@ -14,6 +14,6 @@ pub use rom::{parse as parse_rom, ConsoleType, Mirroring, RomError, RomInfo, Tim
 /// Parse a ROM image and build its mapper in one step.
 pub fn load(data: &[u8]) -> Result<(RomInfo, Box<dyn Mapper>), String> {
     let info = parse_rom(data).map_err(|e| e.to_string())?;
-    let mapper = create_mapper(&info).map_err(|e| e.to_string())?;
+    let mapper = mappers::create_with_header(&info, data[6]).map_err(|e| e.to_string())?;
     Ok((info, mapper))
 }

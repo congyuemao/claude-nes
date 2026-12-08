@@ -1,0 +1,210 @@
+use super::create;
+use crate::rom::{parse, Mirroring, RomInfo};
+use crate::Mapper;
+
+// Every 8 KiB PRG page and 1 KiB CHR page identifies itself. The last
+// byte of each PRG page is a conflict-safe ($FF) location for latch writes.
+fn image(mapper: u16, sub: u8, prg: u8, chr: u8) -> Vec<u8> {
+    let chr_start = 16 + prg as usize * 0x4000;
+    let mut bytes = vec![0; chr_start + chr as usize * 0x2000];
+    bytes[..4].copy_from_slice(b"NES\x1a");
+    bytes[4] = prg;
+    bytes[5] = chr;
+    bytes[6] = (mapper << 4) as u8;
+    bytes[7] = (mapper as u8 & 0xf0) | 8;
+    bytes[8] = sub << 4 | (mapper >> 8) as u8;
+    if chr == 0 { bytes[11] = 7; }
+    for (i, bank) in bytes[16..chr_start].chunks_exact_mut(0x2000).enumerate() {
+        bank.fill(i as u8);
+        bank[0x1fff] = 0xff;
+    }
+    for (i, bank) in bytes[chr_start..].chunks_exact_mut(0x400).enumerate() {
+        bank.fill(i as u8);
+    }
+    bytes
+}
+
+fn info(mapper: u16, sub: u8, prg: u8, chr: u8) -> RomInfo {
+    parse(&image(mapper, sub, prg, chr)).unwrap()
+}
+
+fn board(mapper: u16, sub: u8, prg: u8, chr: u8) -> Box<dyn Mapper> {
+    create(&info(mapper, sub, prg, chr)).unwrap()
+}
+
+fn prg(cart: &mut dyn Mapper) -> [u8; 4] {
+    [0x8000, 0xa000, 0xc000, 0xe000].map(|addr| cart.cpu_read(addr, 0xad))
+}
+
+fn chr(cart: &mut dyn Mapper) -> [u8; 8] {
+    [0, 1, 2, 3, 4, 5, 6, 7].map(|page| cart.ppu_read(page * 0x400))
+}
+
+#[test]
+fn uxrom_and_cnrom_bus_conflicts_follow_submapper() {
+    for sub in [0, 1, 2] {
+        let mut ux = board(2, sub, 8, 0);
+        ux.cpu_write(0xa000, 3); // ROM drives 1
+        let selected = if sub == 2 { 2 } else { 6 };
+        assert_eq!(prg(&mut *ux), [selected, selected + 1, 14, 15]);
+        let mut cn = board(3, sub, 2, 4);
+        cn.cpu_write(0xa000, 3);
+        assert_eq!(cn.ppu_read(0), if sub == 2 { 8 } else { 24 });
+        assert_eq!(prg(&mut *cn), [0, 1, 2, 3]);
+    }
+}
+
+#[test]
+fn axrom_conflict_applies_to_both_prg_and_ciram() {
+    for sub in [0, 2] {
+        let mut m = board(7, sub, 8, 0);
+        m.ppu_write(0x2000, 0x33);
+        m.cpu_write(0xbfff, 0x13);
+        assert_eq!(prg(&mut *m), [12, 13, 14, 15]);
+        m.ppu_write(0x2c00, 0x44);
+        assert_eq!(m.ppu_read(0x2000), 0x44);
+        m.cpu_write(0x8000, 0x11); // ROM drives 12, clears both select bits
+        assert_eq!(m.cpu_read(0x8000, 0), if sub == 2 { 0 } else { 4 });
+        assert_eq!(m.ppu_read(0x2c00), if sub == 2 { 0x33 } else { 0x44 });
+    }
+}
+
+#[test]
+fn color_dreams_uses_opposite_nibbles_to_gxrom() {
+    let mut m = board(11, 0, 8, 8);
+    m.cpu_write(0x8000, 0x52);
+    assert_eq!((m.cpu_read(0x8000, 0), m.ppu_read(0)), (8, 40));
+    let mut conflict = board(11, 2, 8, 8);
+    conflict.cpu_write(0xa000, 0x53);
+    assert_eq!((conflict.cpu_read(0x8000, 0), conflict.ppu_read(0)), (4, 0));
+}
+
+#[test]
+fn cprom_can_alias_first_page_or_select_any_upper_ram_page() {
+    let mut m = board(13, 0, 2, 0);
+    m.ppu_write(0x40, 0x90);
+    for bank in 1..4 {
+        m.cpu_write(0xffff, bank);
+        m.ppu_write(0x1040, bank);
+        assert_eq!(m.ppu_read(0x40), 0x90);
+    }
+    for bank in 1..4 {
+        m.cpu_write(0xffff, bank);
+        assert_eq!(m.ppu_read(0x1040), bank);
+    }
+    m.cpu_write(0x8000, 3); // ROM drives 0
+    assert_eq!(m.ppu_read(0x1040), 0x90);
+}
+
+#[test]
+fn bnrom_and_nina001_decode_different_writes() {
+    for (sub, chr_size) in [(2, 4), (0, 1), (0, 0)] {
+        let mut m = board(34, sub, 8, chr_size);
+        m.cpu_write(0x7ffd, 1);
+        assert_eq!(m.cpu_read(0x8000, 0), 0);
+        m.cpu_write(0xa000, 3);
+        assert_eq!(prg(&mut *m), [4, 5, 6, 7]);
+    }
+    for (sub, chr_size) in [(1, 1), (0, 4)] {
+        let mut m = board(34, sub, 4, chr_size);
+        m.cpu_write(0x7ffd, 0x81);
+        m.cpu_write(0x7ffe, 0x12);
+        m.cpu_write(0x7fff, 0x15);
+        m.cpu_write(0xffff, 0);
+        assert_eq!(m.cpu_read(0x7ffd, 0), 0x81);
+        assert_eq!(m.cpu_read(0x7fff, 0), 0x15);
+        assert_eq!(m.cpu_read(0x8000, 0), 4);
+        assert_eq!(m.ppu_read(0), 8 % (chr_size * 8));
+        assert_eq!(m.ppu_read(0x1000), 20 % (chr_size * 8));
+    }
+}
+
+#[test]
+fn gxrom_and_jaleco140_decode_their_respective_latches() {
+    for (mapper, right, wrong) in [(66, 0xbfff, 0x6000), (140, 0x7fff, 0xffff)] {
+        let mut m = board(mapper, 0, 8, 4);
+        m.cpu_write(right, 0x32);
+        m.cpu_write(wrong, 0);
+        assert_eq!(prg(&mut *m), [12, 13, 14, 15]);
+        assert_eq!(m.ppu_read(0x400), 17);
+    }
+    let mut gx = board(66, 0, 8, 4);
+    gx.cpu_write(0xa000, 0x33);
+    assert_eq!((gx.cpu_read(0x8000, 0), gx.ppu_read(0)), (0, 8));
+}
+
+#[test]
+fn camerica_fire_hawk_mirroring_and_prg_have_separate_decodes() {
+    for sub in [0, 1] {
+        let mut m = board(71, sub, 8, 0);
+        m.cpu_write(0xc010, 3);
+        m.cpu_write(0x9000, 0x10);
+        assert_eq!(prg(&mut *m), [6, 7, 14, 15]);
+        let mirroring = if sub == 1 { Mirroring::SingleScreenB } else { Mirroring::Horizontal };
+        assert_eq!(m.base().mirroring, mirroring);
+    }
+}
+
+#[test]
+fn nina006_uses_mirrors_in_expansion_space_only() {
+    let mut m = board(79, 0, 4, 8);
+    for addr in [0x4100, 0x5fff] {
+        m.cpu_write(addr, 0x0d);
+        for ignored in [0x4000, 0x5eff, 0x6100, 0xc100] { m.cpu_write(ignored, 0); }
+        assert_eq!((m.cpu_read(0x8000, 0), m.ppu_read(0)), (4, 40));
+        m.cpu_write(addr, 0);
+    }
+}
+
+#[test]
+fn j87_chr_bank_bits_are_swapped() {
+    let mut m = board(87, 0, 2, 4);
+    for (value, bank) in [(0, 0), (1, 2), (2, 1), (3, 3)] {
+        m.cpu_write(0x6123, value);
+        assert_eq!(m.ppu_read(0), bank * 8);
+        assert_eq!(m.cpu_read(0x6123, 0xea), 0xea);
+    }
+}
+
+#[test]
+fn un1rom_and_unrom180_have_distinct_prg_wiring() {
+    let mut un1 = board(94, 0, 8, 0);
+    un1.cpu_write(0xffff, 0xf6);
+    assert_eq!(prg(&mut *un1), [10, 11, 14, 15]);
+    let mut inverted = board(180, 0, 8, 0);
+    inverted.cpu_write(0x9fff, 5);
+    assert_eq!(prg(&mut *inverted), [0, 1, 10, 11]);
+    inverted.cpu_write(0xa000, 7); // ROM drives 1
+    assert_eq!(prg(&mut *inverted), [0, 1, 2, 3]);
+}
+
+#[test]
+fn protected_cnrom_compares_both_pins_after_bus_conflict() {
+    for sub in 4..=7 {
+        let mut m = board(185, sub, 2, 1);
+        for latch in 0..4 {
+            m.cpu_write(0xffff, latch);
+            let expected = if latch == sub - 4 { 1 } else { 0xff };
+            assert_eq!(m.ppu_read(0x400), expected);
+            assert_eq!(m.ppu_peek(0x400), expected);
+        }
+        m.cpu_write(0xa000, 3); // ROM drives 1
+        assert_eq!(m.ppu_read(0x400), if sub == 5 { 1 } else { 0xff });
+        m.ppu_write(0x2000, 0x66);
+        assert_eq!(m.ppu_read(0x2000), 0x66);
+    }
+}
+
+#[test]
+fn unknown_cnrom_security_probe_is_rearmed_on_reset() {
+    let mut m = board(185, 0, 2, 1);
+    for soft in [false, true] {
+        m.reset(soft);
+        assert_eq!(m.ppu_peek(0), 0xff);
+        assert_eq!(m.ppu_read(0x2000), 0);
+        assert_eq!([m.ppu_read(0), m.ppu_read(0), m.ppu_read(0)], [0xff, 0xff, 0]);
+    }
+}
+
+mod mmc;
+mod multicart;
