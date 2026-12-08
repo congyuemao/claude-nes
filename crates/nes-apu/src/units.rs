@@ -29,6 +29,14 @@ pub(crate) struct Length {
     count: u8,
     enabled: bool,
     pub(crate) halt: bool,
+    /// Halt flag written by the CPU; takes effect after the next APU clock
+    /// (blargg 10.len_halt_timing: "write to halt flag is delayed by one clock").
+    new_halt: bool,
+    /// Pending reload from a $4003/$4007/$400B/$400F write and the count at write time.
+    /// Applied after the next clock unless that clock decremented the counter
+    /// (blargg 11.len_reload_timing).
+    reload_value: u8,
+    prev_value: u8,
 }
 
 impl Length {
@@ -40,13 +48,30 @@ impl Length {
         self.enabled = enabled;
         if !enabled {
             self.count = 0;
+            self.reload_value = 0;
         }
     }
 
-    pub(crate) fn load(&mut self, register: u8, blocked: bool) {
-        if self.enabled && !blocked {
-            self.count = LENGTHS[(register >> 3) as usize];
+    pub(crate) fn set_halt(&mut self, halt: bool) {
+        self.new_halt = halt;
+    }
+
+    pub(crate) fn load(&mut self, register: u8, _blocked: bool) {
+        if self.enabled {
+            self.reload_value = LENGTHS[(register >> 3) as usize];
+            self.prev_value = self.count;
         }
+    }
+
+    /// Apply pending register writes; called at the end of every APU clock.
+    pub(crate) fn commit(&mut self) {
+        if self.reload_value != 0 {
+            if self.count == self.prev_value {
+                self.count = self.reload_value;
+            }
+            self.reload_value = 0;
+        }
+        self.halt = self.new_halt;
     }
 
     pub(crate) fn half_frame(&mut self) {

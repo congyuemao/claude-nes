@@ -42,7 +42,7 @@ impl Noise {
     pub(crate) fn write(&mut self, register: u16, value: u8, blocked: bool) {
         match register {
             0 => {
-                self.length.halt = value & 0x20 != 0;
+                self.length.set_halt(value & 0x20 != 0);
                 self.envelope.configure(value);
             }
             2 => {

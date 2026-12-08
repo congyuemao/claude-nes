@@ -105,7 +105,7 @@ impl Dmc {
             self.restart();
             if self.buffer.is_none() {
                 // Load halt: GET in the second APU cycle following the write.
-                self.request_delay = Some(if get { 4 } else { 3 });
+                self.request_delay = Some(if get { 3 } else { 2 });
             }
         }
     }
@@ -180,7 +180,7 @@ impl Dmc {
                 self.shift = byte;
                 if self.active() {
                     // Reload halt: PUT immediately after the transfer to the shifter.
-                    self.request_delay = Some(1);
+                    self.request_delay = Some(0);
                 }
             }
         }

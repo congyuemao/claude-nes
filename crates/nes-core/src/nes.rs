@@ -102,6 +102,8 @@ pub struct Nes {
     pub apu: Apu,
     pub cart: Box<dyn Mapper>,
     pub controllers: [Controller; 2],
+    last_ctrl_read: [u64; 2],
+    last_ctrl_value: [u8; 2],
     pub region: Region,
     pub mapper_id: u16,
     pub submapper: u8,
@@ -150,6 +152,8 @@ impl Nes {
             apu: Apu::new(region.apu_region()),
             cart,
             controllers: [Controller::default(), Controller::default()],
+            last_ctrl_read: [u64::MAX - 1; 2],
+            last_ctrl_value: [0; 2],
             region,
             mapper_id: info.mapper,
             submapper: info.submapper,
@@ -288,8 +292,19 @@ impl Nes {
                 // Internal to the 2A03: does not drive the external data bus.
                 return (self.apu.read_status() & !0x20) | (self.open_bus & 0x20);
             }
-            0x4016 => (self.open_bus & 0xE0) | self.controllers[0].read(),
-            0x4017 => (self.open_bus & 0xE0) | self.controllers[1].read(),
+            0x4016 | 0x4017 => {
+                // Back-to-back reads of the same port (e.g. DMA halt/dummy cycles) keep the
+                // controller's /OE asserted, so the shift register is clocked only once.
+                let port = (addr & 1) as usize;
+                let bit = if self.last_ctrl_read[port] == self.cycle_count.wrapping_sub(1) {
+                    self.last_ctrl_value[port]
+                } else {
+                    self.controllers[port].read()
+                };
+                self.last_ctrl_read[port] = self.cycle_count;
+                self.last_ctrl_value[port] = bit;
+                (self.open_bus & 0xE0) | bit
+            }
             0x4000..=0x401F => self.open_bus,
             _ => self.cart.cpu_read(addr, self.open_bus),
         };
@@ -375,7 +390,7 @@ impl Nes {
         let mut read_value: u8 = 0;
 
         while self.dmc_dma_running || self.sprite_dma_transfer {
-            let get_cycle = (self.cycle_count & 1) == 0;
+            let get_cycle = (self.cycle_count & 1) == 1;
             if get_cycle {
                 if self.dmc_dma_running && !self.need_halt && !self.need_dummy_read {
                     self.dma_process_cycle();

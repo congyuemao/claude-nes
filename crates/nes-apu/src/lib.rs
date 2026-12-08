@@ -96,6 +96,10 @@ impl Apu {
         }
         let clocks = self.frame.tick(self.region, get);
         self.frame_clocks(clocks);
+        self.pulse[0].length.commit();
+        self.pulse[1].length.commit();
+        self.triangle.length.commit();
+        self.noise.length.commit();
     }
 
     fn frame_clocks(&mut self, clocks: Clocks) {

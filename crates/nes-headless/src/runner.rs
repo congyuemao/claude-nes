@@ -77,6 +77,16 @@ pub fn screen_text(nes: &Nes) -> String {
 
 fn screen_verdict(text: &str) -> Option<Status> {
     let up = text.to_ascii_uppercase();
+    // blargg's 2005-era tests print only a result code: "$01" = passed, "$NN" = failed test NN.
+    let trimmed = up.trim();
+    if trimmed.len() == 3 && trimmed.starts_with('$') {
+        if let Ok(code) = u8::from_str_radix(&trimmed[1..], 16) {
+            return Some(if code == 1 { Status::Pass } else { Status::Fail(code) });
+        }
+    }
+    if up.contains("ALL TESTS COMPLETE") && !up.contains("FAIL") && !up.contains("ERROR") {
+        return Some(Status::Pass);
+    }
     if up.contains("FAIL") {
         // Try to extract an error number like "#3" / "FAILED: 3"
         let code = up
@@ -110,6 +120,7 @@ pub fn run_test_rom(path: &Path, max_frames: u32, png_out: Option<&str>) -> Test
         }
     };
     let mut reset_at: Option<u32> = None;
+    let mut reset_done = false;
     let mut saw_signature = false;
     let mut last_screen = String::new();
     let mut stable_frames = 0;
@@ -120,10 +131,14 @@ pub fn run_test_rom(path: &Path, max_frames: u32, png_out: Option<&str>) -> Test
             saw_signature = true;
             res.method = "$6000";
             let st = nes.peek(0x6000);
+            if st != 0x81 {
+                reset_done = false;
+            }
             match st {
                 0x80 => {}
                 0x81 => {
-                    if reset_at.is_none() {
+                    // One reset per request: wait until the ROM clears $81 before honoring another.
+                    if reset_at.is_none() && !reset_done {
                         reset_at = Some(frame + 8);
                     }
                 }
@@ -138,6 +153,7 @@ pub fn run_test_rom(path: &Path, max_frames: u32, png_out: Option<&str>) -> Test
                 if frame >= r {
                     nes.reset();
                     reset_at = None;
+                    reset_done = true;
                 }
             }
         } else if !saw_signature && frame % 15 == 0 && frame >= 30 {

@@ -11,6 +11,8 @@ pub(crate) struct Triangle {
     linear: u8,
     reload_value: u8,
     reload: bool,
+    /// Linear counter control flag (same bit as length halt, but takes effect immediately).
+    control: bool,
 }
 
 impl Triangle {
@@ -23,7 +25,8 @@ impl Triangle {
     pub(crate) fn write(&mut self, register: u16, value: u8, blocked: bool) {
         match register {
             0 => {
-                self.length.halt = value & 0x80 != 0; // Also the linear control flag.
+                self.control = value & 0x80 != 0;
+                self.length.set_halt(self.control);
                 self.reload_value = value & 0x7f;
             }
             2 => self.period = (self.period & 0x700) | u16::from(value),
@@ -42,7 +45,7 @@ impl Triangle {
         } else {
             self.linear = self.linear.saturating_sub(1);
         }
-        if !self.length.halt {
+        if !self.control {
             self.reload = false;
         }
     }

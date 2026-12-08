@@ -39,7 +39,7 @@ impl Pulse {
         match register {
             0 => {
                 self.envelope.configure(value);
-                self.length.halt = value & 0x20 != 0;
+                self.length.set_halt(value & 0x20 != 0);
                 self.duty = value >> 6;
             }
             1 => {

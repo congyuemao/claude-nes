@@ -643,7 +643,7 @@ impl Ppu {
                     ((s.lo << shift) & 0x80) >> 7 | ((s.hi << shift) & 0x80) >> 6
                 };
                 if color != 0 {
-                    if s.is_sprite0 && bg_raw != 0 && dot != 256 && show_bg && !self.sprite0_hit {
+                    if s.is_sprite0 && bg_raw != 0 && dot != 256 && show_bg && show_sp && !self.sprite0_hit {
                         self.sprite0_hit = true;
                     }
                     if show_sp && (bg == 0 || s.attr & 0x20 == 0) {
