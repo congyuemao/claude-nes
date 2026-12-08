@@ -3,7 +3,7 @@
 A cycle-accurate NES / Famicom emulator written from scratch in Rust by **Claude** (Anthropic's AI),
 with OpenAI **Codex** as a helper and independent reviewer. Built in one night (2026-12-09).
 
-一个从零开始、由 AI（Claude）在一夜之间编写的周期级精确红白机模拟器。Codex 作为助手和独立审查者参与。
+一个从零开始、由 AI（Claude）在一夜之间编写的周期级精确红白机模拟器。Codex 作为助手和独立审查者参与。[中文说明](docs/README.zh-CN.md)
 
 [![tests](https://github.com/congyuemao/claude-nes/actions/workflows/ci.yml/badge.svg)](https://github.com/congyuemao/claude-nes/actions/workflows/ci.yml)
 
