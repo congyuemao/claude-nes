@@ -206,6 +206,10 @@ fn status_bits_and_independent_irq_acknowledgements() {
     assert_eq!(apu.peek_status(), 0xcf);
     assert_eq!(apu.read_status(), 0xcf);
     assert!(apu.irq());
+    // A status read arms the frame flag clear for the next get cycle.
+    assert_eq!(apu.peek_status(), 0xcf);
+    let clocks_to_get = 1 + (apu.next_cycle & 1) as usize;
+    advance(&mut apu, clocks_to_get);
     assert_eq!(apu.peek_status(), 0x8f);
     apu.write(0x4015, 5);
     assert_eq!(apu.read_status(), 5);

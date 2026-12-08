@@ -77,10 +77,21 @@ pub struct RomInfo {
     pub warnings: Vec<String>,
 }
 
+const ASSUMED_PRG_NVRAM: &str = "battery flag set but no PRG NVRAM size; assuming 8 KiB";
+
 impl RomInfo {
     /// Total PRG RAM (volatile + battery) a mapper should allocate.
     pub fn total_prg_ram(&self) -> usize {
         self.prg_ram_size + self.prg_nvram_size
+    }
+    /// Distinguish an empty NES 2.0 RAM field from the generic parser fallback
+    /// on boards which can put the battery on internal chip RAM alone.
+    pub(crate) fn declared_prg_ram(&self) -> usize {
+        if self.nes2 && self.warnings.iter().any(|warning| warning == ASSUMED_PRG_NVRAM) {
+            0
+        } else {
+            self.total_prg_ram()
+        }
     }
     pub fn total_chr_ram(&self) -> usize {
         self.chr_ram_size + self.chr_nvram_size
@@ -265,7 +276,7 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     }
     if nes2 && prg_ram_size == 0 && prg_nvram_size == 0 && battery {
         prg_nvram_size = 0x2000;
-        warnings.push("battery flag set but no PRG NVRAM size; assuming 8 KiB".into());
+        warnings.push(ASSUMED_PRG_NVRAM.into());
     }
     if !nes2 && prg_ram_size == 0 && prg_nvram_size == 0 {
         prg_ram_size = 0x2000;

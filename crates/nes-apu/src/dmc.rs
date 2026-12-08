@@ -1,6 +1,6 @@
 //! <https://www.nesdev.org/wiki/APU_DMC> and <https://www.nesdev.org/wiki/DMA>.
 
-use crate::{units::Divider, Region};
+use crate::Region;
 
 const NTSC: [u16; 16] = [
     428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54,
@@ -24,10 +24,13 @@ pub(crate) struct Dmc {
     // until completion, including across a stop/restart during a failed halt.
     request_delay: Option<u8>,
     transfer: Option<Transfer>,
+    active_at_get: bool,
+    pub(crate) halt_pulse: bool,
     pub(crate) irq: bool,
 
     buffer: Option<u8>,
-    timer: Divider,
+    // None between the output clock and the end of that cycle's register write.
+    timer: Option<u16>,
     shift: u8,
     bits: u8,
     silent: bool,
@@ -44,9 +47,11 @@ impl Dmc {
             remaining: 0,
             request_delay: None,
             transfer: None,
+            active_at_get: false,
+            halt_pulse: false,
             irq: false,
             buffer: None,
-            timer: Divider::default(),
+            timer: Some(0),
             shift: 0,
             bits: 8,
             silent: true,
@@ -55,11 +60,13 @@ impl Dmc {
     }
 
     pub(crate) fn reset(&mut self) {
-        self.timer = Divider::default();
+        self.timer = Some(0);
         self.address = self.start_address;
         self.remaining = 0;
         self.request_delay = None;
         self.transfer = None;
+        self.active_at_get = false;
+        self.halt_pulse = false;
         self.irq = false;
         self.buffer = None;
         self.shift = 0;
@@ -103,15 +110,14 @@ impl Dmc {
             // A $4015 stop leaves both the sample buffer and shifter playing.
         } else if !self.active() {
             self.restart();
-            if self.buffer.is_none() {
-                // Load halt: GET in the second APU cycle following the write.
-                self.request_delay = Some(if get { 3 } else { 2 });
-            }
+            // Enabling the reader takes two APU cycles, even if the buffer
+            // is still full and the shifter empties it during that delay.
+            self.request_delay = Some(if get { 3 } else { 2 });
         }
     }
 
     pub(crate) fn poll(&mut self) -> bool {
-        if self.request_delay != Some(0) || self.transfer.is_some() {
+        if self.request_delay != Some(0) || self.transfer.is_some() || self.buffer.is_some() {
             return false;
         }
         self.request_delay = None;
@@ -151,16 +157,24 @@ impl Dmc {
         if let Some(delay) = &mut self.request_delay {
             *delay = delay.saturating_sub(1);
         }
+        self.halt_pulse = false;
+        let was_active = self.active_at_get;
+        if get {
+            self.active_at_get = self.active();
+        }
+        let timer = self.timer.get_or_insert_with(|| {
+            let periods = if region == Region::Pal { &PAL } else { &NTSC };
+            periods[(self.control & 15) as usize] / 2 - 1
+        });
         if !get {
             return;
         }
-        let periods = if region == Region::Pal { &PAL } else { &NTSC };
-        if !self
-            .timer
-            .tick(periods[(self.control & 15) as usize] / 2 - 1)
-        {
+        if *timer != 0 {
+            *timer -= 1;
             return;
         }
+        // A $4010 write on the output clock supplies the new reload period.
+        self.timer = None;
         if !self.silent {
             // Saturation skips the step entirely, preserving DAC bit zero.
             if self.shift & 1 != 0 {
@@ -180,7 +194,11 @@ impl Dmc {
                 self.shift = byte;
                 if self.active() {
                     // Reload halt: PUT immediately after the transfer to the shifter.
-                    self.request_delay = Some(0);
+                    self.request_delay.get_or_insert(0);
+                } else {
+                    // The reader enable was sampled one APU cycle earlier.
+                    // A stop in that interval leaves a single RDY pulse.
+                    self.halt_pulse = was_active;
                 }
             }
         }

@@ -224,7 +224,8 @@ fn unknown_cnrom_security_probe_is_rearmed_on_reset() {
     }
 }
 
+mod asic;
+mod expansion;
+mod latch_boards;
 mod mmc;
 mod multicart;
-mod expansion;
-mod asic;

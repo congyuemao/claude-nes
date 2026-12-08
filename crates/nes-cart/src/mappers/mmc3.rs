@@ -1,4 +1,4 @@
-//! MMC3-family bank decoder (4, 118, 119, 206) and A12-clocked IRQ.
+//! MMC3-family bank decoder, Namco 108 derivatives, and A12-clocked IRQ.
 use super::hv_mirroring;
 use crate::{CartBase, Mapper, Mirroring, NtSource, RomInfo};
 
@@ -50,6 +50,7 @@ impl ScanlineIrq {
 
     fn address(&mut self, addr: u16) {
         let high = addr & 0x1000 != 0;
+        // M2 qualifies an A12 rise after three low clocks.
         // A12 must have been low across at least 4 CPU-cycle starts (more than ~10 PPU
         // dots). The 8-9 dot low gap of the nametable fetches between two $1000 background
         // pattern fetches (dots 337..4) must not clock the counter (mmc3_test_2 4-scanline_timing).
@@ -160,7 +161,8 @@ impl Mmc3 {
             };
             self.base.set_chr_1k(slot, rom_bank as isize);
             if self.base.mapper_id == 95 && slot < 4 {
-                self.base.set_nametable(slot, NtSource::Ciram((bank >> 5) & 1));
+                self.base
+                    .set_nametable(slot, NtSource::Ciram((bank >> 5) & 1));
             }
             if self.board == Board::Txsrom && slot < 4 {
                 self.base.set_nametable(slot, NtSource::Ciram(bank >> 7));
@@ -231,7 +233,9 @@ impl Mmc3 {
     // A13 does not enter the CHR decoder. At $3000 TxSROM therefore
     // drives CIRAM A10 from the banks selected for pattern table 1.
     fn txsrom_upper_nt(&self, addr: u16) -> Option<usize> {
-        if !(self.board == Board::Txsrom || self.base.mapper_id == 95) || !(0x3000..0x3f00).contains(&addr) {
+        if !(self.board == Board::Txsrom || self.base.mapper_id == 95)
+            || !(0x3000..0x3f00).contains(&addr)
+        {
             return None;
         }
         let bit = if self.base.mapper_id == 95 { 5 } else { 7 };
@@ -266,7 +270,8 @@ impl Mapper for Mmc3 {
 
     fn cpu_write(&mut self, addr: u16, value: u8) {
         if self.base.mapper_id == 154 && addr >= 0x8000 {
-            self.base.set_mirroring(super::single_screen(value & 64 != 0));
+            self.base
+                .set_mirroring(super::single_screen(value & 64 != 0));
         }
         match addr {
             0x6000..=0x7fff if self.board == Board::Mmc6 => {

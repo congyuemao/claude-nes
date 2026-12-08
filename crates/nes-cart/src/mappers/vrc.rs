@@ -3,7 +3,11 @@ use super::{hv_mirroring, single_screen};
 use crate::{CartBase, Mapper, Mirroring, RomInfo};
 
 pub(super) fn mirroring(value: u8) -> Mirroring {
-    if value & 2 == 0 { hv_mirroring(value) } else { single_screen(value & 1 != 0) }
+    if value & 2 == 0 {
+        hv_mirroring(value)
+    } else {
+        single_screen(value & 1 != 0)
+    }
 }
 
 #[derive(Default)]
@@ -29,10 +33,14 @@ impl VrcIrq {
         self.control = (self.control & !2) | ((self.control & 1) << 1);
     }
     pub fn clock(&mut self) {
-        if self.control & 2 == 0 { return; }
+        if self.control & 2 == 0 {
+            return;
+        }
         if self.control & 4 == 0 {
             self.prescaler -= 3;
-            if self.prescaler > 0 { return; }
+            if self.prescaler > 0 {
+                return;
+            }
             self.prescaler += 341;
         }
         if self.counter == 255 {
@@ -75,8 +83,17 @@ impl Vrc24 {
         let mut base = CartBase::new(info);
         base.prg_ram_enabled = vrc2 && has_ram;
         base.set_prg_16k(1, -1);
-        Self { base, pins, vrc2, microwire, latch: 0, chr: [0; 8],
-            prg: 0, swap: 0, irq: VrcIrq::default() }
+        Self {
+            base,
+            pins,
+            vrc2,
+            microwire,
+            latch: 0,
+            chr: std::array::from_fn(|slot| (slot as u16) << usize::from(info.mapper == 22)),
+            prg: 0,
+            swap: 0,
+            irq: VrcIrq::default(),
+        }
     }
     fn read(&self, addr: u16, bus: u8) -> u8 {
         if self.microwire && (0x6000..0x7000).contains(&addr) {
@@ -90,16 +107,32 @@ impl Vrc24 {
 }
 
 impl Mapper for Vrc24 {
-    fn base(&self) -> &CartBase { &self.base }
-    fn base_mut(&mut self) -> &mut CartBase { &mut self.base }
-    fn name(&self) -> &'static str { if self.vrc2 { "VRC2" } else { "VRC4" } }
-    fn cpu_read(&mut self, addr: u16, bus: u8) -> u8 { self.read(addr, bus) }
-    fn cpu_peek(&self, addr: u16) -> u8 { self.read(addr, 0) }
+    fn base(&self) -> &CartBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut CartBase {
+        &mut self.base
+    }
+    fn name(&self) -> &'static str {
+        if self.vrc2 {
+            "VRC2"
+        } else {
+            "VRC4"
+        }
+    }
+    fn cpu_read(&mut self, addr: u16, bus: u8) -> u8 {
+        self.read(addr, bus)
+    }
+    fn cpu_peek(&self, addr: u16) -> u8 {
+        self.read(addr, 0)
+    }
     fn cpu_write(&mut self, addr: u16, value: u8) {
         let port = usize::from(addr & self.pins.0 != 0) + 2 * usize::from(addr & self.pins.1 != 0);
         match addr >> 12 {
             6 if self.microwire => self.latch = value & 1,
-            6 | 7 if addr < 0x7000 || self.base.prg_ram.len() >= 8192 => self.base.write_prg_ram(addr, value),
+            6 | 7 if addr < 0x7000 || self.base.prg_ram.len() >= 8192 => {
+                self.base.write_prg_ram(addr, value)
+            }
             8 => {
                 self.prg = value & 31;
                 self.base.set_prg_8k(self.swap, self.prg as isize);
@@ -122,7 +155,10 @@ impl Mapper for Vrc24 {
                     let mask = if self.vrc2 { 15 } else { 31 };
                     *bank = (*bank & 15) | (((value & mask) as u16) << 4);
                 }
-                self.base.set_chr_1k(slot, (*bank >> usize::from(self.base.mapper_id == 22)) as isize);
+                self.base.set_chr_1k(
+                    slot,
+                    (*bank >> usize::from(self.base.mapper_id == 22)) as isize,
+                );
             }
             15 if !self.vrc2 => match port {
                 0 => self.irq.latch = (self.irq.latch & 0xf0) | (value & 15),
@@ -133,7 +169,13 @@ impl Mapper for Vrc24 {
             _ => {}
         }
     }
-    fn cpu_clock(&mut self) { self.irq.clock(); }
-    fn irq(&self) -> bool { self.irq.pending }
-    fn reset(&mut self, _: bool) { self.irq = VrcIrq::default(); }
+    fn cpu_clock(&mut self) {
+        self.irq.clock();
+    }
+    fn irq(&self) -> bool {
+        self.irq.pending
+    }
+    fn reset(&mut self, _: bool) {
+        self.irq = VrcIrq::default();
+    }
 }

@@ -19,10 +19,11 @@ pub struct Controller {
 
 impl Controller {
     pub fn write_strobe(&mut self, value: u8) {
-        self.strobe = value & 1 != 0;
-        if self.strobe {
+        let high = value & 1 != 0;
+        if high || self.strobe {
             self.shift = self.buttons;
         }
+        self.strobe = high;
     }
 
     /// Returns the next serial bit (bit 0); after 8 reads an official controller returns 1s.

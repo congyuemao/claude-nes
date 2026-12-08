@@ -1,90 +1,260 @@
-use super::{a12::A12,hv_mirroring};
-use crate::{CartBase,Mapper,NtSource,RomInfo};
+use super::{a12::A12, hv_mirroring};
+use crate::{CartBase, Mapper, NtSource, RomInfo};
 
-pub(super) struct Tc0190 {base:CartBase,edge:A12,latch:u8,count:u8,reload:bool,enabled:bool,delay:u8,pending:bool}
+pub(super) struct Tc0190 {
+    base: CartBase,
+    edge: A12,
+    latch: u8,
+    count: u8,
+    reload: bool,
+    enabled: bool,
+    delay: u8,
+    pending: bool,
+}
 impl Tc0190 {
-    pub fn new(i:&RomInfo)->Self{let mut base=CartBase::new(i);base.set_prg_16k(1,-1);base.prg_ram_enabled=i.nes2||i.battery;
-        Self{base,edge:Default::default(),latch:0,count:0,reload:false,enabled:false,delay:0,pending:false}}
+    pub fn new(i: &RomInfo) -> Self {
+        let mut base = CartBase::new(i);
+        base.set_prg_16k(1, -1);
+        base.prg_ram_enabled = i.nes2 || i.battery;
+        Self {
+            base,
+            edge: Default::default(),
+            latch: 0,
+            count: 0,
+            reload: false,
+            enabled: false,
+            delay: 0,
+            pending: false,
+        }
+    }
 }
 impl Mapper for Tc0190 {
-    fn base(&self)->&CartBase{&self.base}
-fn base_mut(&mut self)->&mut CartBase{&mut self.base}
-fn name(&self)->&'static str{if self.base.mapper_id==33 {"Taito TC0190"} else {"Taito TC0690"}}
-    fn cpu_write(&mut self,a:u16,v:u8){
-        if a<0x8000 {if a>=0x6000 {self.base.write_prg_ram(a,v);}return;}
-        match a&0xe003{
-            0x8000|0x8001=>{self.base.set_prg_8k((a&1)as usize,(v&63) as isize);
-                if self.base.mapper_id==33 && a&1==0 {self.base.set_mirroring(hv_mirroring(v>>6));}}
-            0x8002|0x8003=>self.base.set_chr_2k((a&1)as usize,v as isize),
-            0xa000..=0xa003=>self.base.set_chr_1k(4+(a&3)as usize,v as isize),
-            _ if self.base.mapper_id==33=>{}
-            0xc000=>self.latch=!v,
-            0xc001=>{self.reload=true;self.pending=false;self.delay=0;}
-            0xc002=>self.enabled=true,
-            0xc003=>{self.enabled=false;self.delay=0;self.pending=false;}
-            0xe000=>self.base.set_mirroring(hv_mirroring(v>>6)),
-            _=>{}
+    fn base(&self) -> &CartBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut CartBase {
+        &mut self.base
+    }
+    fn name(&self) -> &'static str {
+        if self.base.mapper_id == 33 {
+            "Taito TC0190"
+        } else {
+            "Taito TC0690"
         }
     }
-    fn cpu_clock(&mut self){self.edge.clock();if self.delay>0 {self.delay-=1;if self.delay==0 {self.pending=true;}}}
-    fn ppu_bus_address(&mut self,a:u16){
-        if self.base.mapper_id==48 && self.edge.address(a,3) {
-            self.count=if self.reload || self.count==0 {self.latch} else {self.count-1};self.reload=false;
-            if self.count==0 && self.enabled {self.delay=4;}
+    fn cpu_write(&mut self, a: u16, v: u8) {
+        if a < 0x8000 {
+            if a >= 0x6000 {
+                self.base.write_prg_ram(a, v);
+            }
+            return;
+        }
+        match a & 0xe003 {
+            0x8000 | 0x8001 => {
+                self.base.set_prg_8k((a & 1) as usize, (v & 63) as isize);
+                if self.base.mapper_id == 33 && a & 1 == 0 {
+                    self.base.set_mirroring(hv_mirroring(v >> 6));
+                }
+            }
+            0x8002 | 0x8003 => self.base.set_chr_2k((a & 1) as usize, v as isize),
+            0xa000..=0xa003 => self.base.set_chr_1k(4 + (a & 3) as usize, v as isize),
+            _ if self.base.mapper_id == 33 => {}
+            0xc000 => self.latch = !v,
+            0xc001 => {
+                self.reload = true;
+                self.pending = false;
+                self.delay = 0;
+            }
+            0xc002 => self.enabled = true,
+            0xc003 => {
+                self.enabled = false;
+                self.delay = 0;
+                self.pending = false;
+            }
+            0xe000 => self.base.set_mirroring(hv_mirroring(v >> 6)),
+            _ => {}
         }
     }
-    fn irq(&self)->bool{self.pending}
-    fn reset(&mut self,_:bool){self.delay=0;self.enabled=false;self.pending=false;}
+    fn cpu_clock(&mut self) {
+        self.edge.clock();
+        if self.delay > 0 {
+            self.delay -= 1;
+            if self.delay == 0 {
+                self.pending = true;
+            }
+        }
+    }
+    fn ppu_bus_address(&mut self, a: u16) {
+        if self.base.mapper_id == 48 && self.edge.address(a, 3) {
+            self.count = if self.reload || self.count == 0 {
+                self.latch
+            } else {
+                self.count - 1
+            };
+            self.reload = false;
+            if self.count == 0 && self.enabled {
+                self.delay = 4;
+            }
+        }
+    }
+    fn irq(&self) -> bool {
+        self.pending
+    }
+    fn reset(&mut self, _: bool) {
+        self.delay = 0;
+        self.enabled = false;
+        self.pending = false;
+    }
 }
 
-pub(super) struct X1 {base:CartBase,chr:[u8;6],swap:usize,ram:[bool;3],latch:u8,counter:u16,control:u8}
+pub(super) struct X1 {
+    base: CartBase,
+    chr: [u8; 6],
+    swap: usize,
+    ram: [bool; 3],
+    latch: u8,
+    counter: u16,
+    control: u8,
+}
 impl X1 {
-    pub fn new(i:&RomInfo)->Self{let mut base=CartBase::new(i);base.set_prg_8k(3,-1);base.prg_ram_enabled=false;
-        base.prg_ram.resize(if i.mapper==82 {5120} else {128},0);
-        Self{base,chr:[0;6],swap:0,ram:[false;3],latch:0,counter:17,control:0}}
-    fn sync(&mut self){
-        for i in 0..8 {
-            let bank=if i<4 {(self.chr[i/2]&!1)|(i as u8&1)} else {self.chr[i-2]};
-            self.base.set_chr_1k(i^self.swap,bank as isize);
-            if i<4 && self.base.mapper_id==207 {self.base.set_nametable(i,NtSource::Ciram(bank>>7));}
+    pub fn new(i: &RomInfo) -> Self {
+        let mut base = CartBase::new(i);
+        base.set_prg_8k(3, -1);
+        base.prg_ram_enabled = false;
+        base.prg_ram
+            .resize(if i.mapper == 82 { 5120 } else { 128 }, 0);
+        Self {
+            base,
+            chr: [0; 6],
+            swap: 0,
+            ram: [false; 3],
+            latch: 0,
+            counter: 17,
+            control: 0,
         }
     }
-    fn ram_index(&self,a:u16)->Option<usize>{
-        if self.base.mapper_id==82 {
-            if (0x6000..0x7400).contains(&a) && self.ram[((a-0x6000)>>11) as usize] {Some((a-0x6000)as usize)} else {None}
-        } else if a>>8==0x7f && self.ram[0] {Some((a&127)as usize)} else {None}
+    fn sync(&mut self) {
+        for i in 0..8 {
+            let bank = if i < 4 {
+                (self.chr[i / 2] & !1) | (i as u8 & 1)
+            } else {
+                self.chr[i - 2]
+            };
+            self.base.set_chr_1k(i ^ self.swap, bank as isize);
+            if i < 4 && self.base.mapper_id == 207 {
+                self.base.set_nametable(i, NtSource::Ciram(bank >> 7));
+            }
+        }
     }
-    fn read(&self,a:u16,b:u8)->u8{
-        if a>=0x8000 {return self.base.read_prg(a);}
-        self.ram_index(a).map_or(if self.base.mapper_id==82 {0} else {b},|i|self.base.prg_ram[i])
+    fn ram_index(&self, a: u16) -> Option<usize> {
+        if self.base.mapper_id == 82 {
+            if (0x6000..0x7400).contains(&a) && self.ram[((a - 0x6000) >> 11) as usize] {
+                Some((a - 0x6000) as usize)
+            } else {
+                None
+            }
+        } else if a >> 8 == 0x7f && self.ram[0] {
+            Some((a & 127) as usize)
+        } else {
+            None
+        }
     }
-    fn reload(&mut self,extra:bool){self.counter=(if self.latch==0 {1} else {(u16::from(self.latch)+1)*16})+if extra {16} else {0};}
+    fn read(&self, a: u16, b: u8) -> u8 {
+        if a >= 0x8000 {
+            return self.base.read_prg(a);
+        }
+        self.ram_index(a)
+            .map_or(if self.base.mapper_id == 82 { 0 } else { b }, |i| {
+                self.base.prg_ram[i]
+            })
+    }
+    fn reload(&mut self, extra: bool) {
+        self.counter = (if self.latch == 0 {
+            1
+        } else {
+            (u16::from(self.latch) + 1) * 16
+        }) + if extra { 16 } else { 0 };
+    }
 }
 impl Mapper for X1 {
-    fn base(&self)->&CartBase{&self.base}
-fn base_mut(&mut self)->&mut CartBase{&mut self.base}
-fn name(&self)->&'static str{if self.base.mapper_id==82 {"Taito X1-017"} else {"Taito X1-005"}}
-    fn cpu_read(&mut self,a:u16,b:u8)->u8{self.read(a,b)}
-    fn cpu_peek(&self,a:u16)->u8{self.read(a,0)}
-    fn cpu_write(&mut self,a:u16,v:u8){
-        if let Some(i)=self.ram_index(a){self.base.prg_ram[i]=v;return;}
-        let x17=self.base.mapper_id==82;
-        let addr=if x17 {a} else {a|0x80};
-        match addr {
-            0x7ef0..=0x7ef5=>{self.chr[(addr&15)as usize]=v;self.sync();}
-            0x7ef6=>{if self.base.mapper_id!=207 {self.base.set_mirroring(hv_mirroring(v^1));}
-                if x17 {self.swap=((v&2)*2)as usize;self.sync();}}
-            0x7ef7..=0x7ef9 if x17=>{let i=(addr-0x7ef7)as usize;self.ram[i]=v==[0xca,0x69,0x84][i];}
-            0x7ef8|0x7ef9=>self.ram[0]=v==0xa3,
-            0x7efa..=0x7eff if !x17=>self.base.set_prg_8k(((addr-0x7efa)/2) as usize,(v&63) as isize),
-            0x7efa..=0x7efc=>self.base.set_prg_8k((addr-0x7efa)as usize,((v>>2)&15) as isize),
-            0x7efd=>{self.latch=v;if self.control&1==0 {self.reload(true);}}
-            0x7efe=>{self.control=v;if v&1==0 {self.reload(true);}}
-            0x7eff=>self.reload(false),
-            _=>{}
+    fn base(&self) -> &CartBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut CartBase {
+        &mut self.base
+    }
+    fn name(&self) -> &'static str {
+        if self.base.mapper_id == 82 {
+            "Taito X1-017"
+        } else {
+            "Taito X1-005"
         }
     }
-    fn cpu_clock(&mut self){if self.control&5==1 {self.counter=self.counter.saturating_sub(1);}}
-    fn irq(&self)->bool{self.control&2!=0 && self.counter==0}
-    fn reset(&mut self,_:bool){self.control=0;self.ram=[false;3];self.reload(true);}
+    fn cpu_read(&mut self, a: u16, b: u8) -> u8 {
+        self.read(a, b)
+    }
+    fn cpu_peek(&self, a: u16) -> u8 {
+        self.read(a, 0)
+    }
+    fn cpu_write(&mut self, a: u16, v: u8) {
+        if let Some(i) = self.ram_index(a) {
+            self.base.prg_ram[i] = v;
+            return;
+        }
+        let x17 = self.base.mapper_id == 82;
+        let addr = if x17 { a } else { a | 0x80 };
+        match addr {
+            0x7ef0..=0x7ef5 => {
+                self.chr[(addr & 15) as usize] = v;
+                self.sync();
+            }
+            0x7ef6 => {
+                if self.base.mapper_id != 207 {
+                    self.base.set_mirroring(hv_mirroring(v ^ 1));
+                }
+                if x17 {
+                    self.swap = ((v & 2) * 2) as usize;
+                    self.sync();
+                }
+            }
+            0x7ef7..=0x7ef9 if x17 => {
+                let i = (addr - 0x7ef7) as usize;
+                self.ram[i] = v == [0xca, 0x69, 0x84][i];
+            }
+            0x7ef8 | 0x7ef9 => self.ram[0] = v == 0xa3,
+            0x7efa..=0x7eff if !x17 => self
+                .base
+                .set_prg_8k(((addr - 0x7efa) / 2) as usize, (v & 63) as isize),
+            0x7efa..=0x7efc => self
+                .base
+                .set_prg_8k((addr - 0x7efa) as usize, ((v >> 2) & 15) as isize),
+            0x7efd => {
+                self.latch = v;
+                if self.control & 1 == 0 {
+                    self.reload(true);
+                }
+            }
+            0x7efe => {
+                self.control = v;
+                if v & 1 == 0 {
+                    self.reload(true);
+                }
+            }
+            0x7eff => self.reload(false),
+            _ => {}
+        }
+    }
+    fn cpu_clock(&mut self) {
+        if self.control & 5 == 1 {
+            self.counter = self.counter.saturating_sub(1);
+        }
+    }
+    fn irq(&self) -> bool {
+        self.control & 2 != 0 && self.counter == 0
+    }
+    fn reset(&mut self, _: bool) {
+        self.control = 0;
+        self.ram = [false; 3];
+        self.reload(true);
+    }
 }

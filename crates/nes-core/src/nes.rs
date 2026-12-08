@@ -98,10 +98,12 @@ pub struct Nes {
     // ---- devices
     pub ram: Vec<u8>,
     pub open_bus: u8,
+    internal_bus: u8,
     pub ppu: Ppu,
     pub apu: Apu,
     pub cart: Box<dyn Mapper>,
     pub controllers: [Controller; 2],
+    pending_strobe: Option<u8>,
     last_ctrl_read: [u64; 2],
     last_ctrl_value: [u8; 2],
     pub region: Region,
@@ -148,10 +150,12 @@ impl Nes {
             ppu_offset: 1,
             ram: vec![0u8; 0x800],
             open_bus: 0,
+            internal_bus: 0,
             ppu: Ppu::new(region),
             apu: Apu::new(region.apu_region()),
             cart,
             controllers: [Controller::default(), Controller::default()],
+            pending_strobe: None,
             last_ctrl_read: [u64::MAX - 1; 2],
             last_ctrl_value: [0; 2],
             region,
@@ -229,6 +233,14 @@ impl Nes {
         self.master_clock += if for_read { self.start_clocks - 1 } else { self.start_clocks + 1 };
         self.cycle_count = self.cycle_count.wrapping_add(1);
         self.ppu.run_until(self.master_clock - self.ppu_offset, &mut *self.cart);
+        // The 2A03 transfers its $4016 output latch to the pins when a put cycle begins.
+        if self.cycle_count & 1 != 0 {
+            if let Some(value) = self.pending_strobe.take() {
+                for controller in &mut self.controllers {
+                    controller.write_strobe(value);
+                }
+            }
+        }
         self.apu.clock();
         if self.apu.dmc_dma_pending() {
             self.start_dmc_dma();
@@ -285,36 +297,53 @@ impl Nes {
 
     /// Memory map read (no clocking).
     pub(crate) fn bus_read(&mut self, addr: u16) -> u8 {
-        let v = match addr {
+        self.read_bus(addr, addr)
+    }
+
+    fn read_controller(&mut self, port: usize) -> u8 {
+        // /OE stays asserted throughout contiguous reads of the port, including
+        // a DMA get whose low five address bits select the same controller.
+        if self.last_ctrl_read[port] != self.cycle_count.wrapping_sub(1) {
+            self.last_ctrl_value[port] = self.controllers[port].read();
+        }
+        self.last_ctrl_read[port] = self.cycle_count;
+        (self.open_bus & 0xE0) | self.last_ctrl_value[port]
+    }
+
+    // The external address belongs to the current bus master. The 2A03's
+    // internal register select can still come from the halted CPU.
+    fn read_bus(&mut self, addr: u16, internal: u16) -> u8 {
+        let floating = if matches!(internal, 0x4016 | 0x4017) {
+            self.read_controller((internal & 1) as usize)
+        } else {
+            self.open_bus
+        };
+        let external = match addr {
             0x0000..=0x1FFF => self.ram[(addr & 0x7FF) as usize],
             0x2000..=0x3FFF => self.ppu.read_register(addr, &mut *self.cart),
-            0x4015 => {
-                // Internal to the 2A03: does not drive the external data bus.
-                return (self.apu.read_status() & !0x20) | (self.open_bus & 0x20);
-            }
-            0x4016 | 0x4017 => {
-                // Back-to-back reads of the same port (e.g. DMA halt/dummy cycles) keep the
-                // controller's /OE asserted, so the shift register is clocked only once.
-                let port = (addr & 1) as usize;
-                let bit = if self.last_ctrl_read[port] == self.cycle_count.wrapping_sub(1) {
-                    self.last_ctrl_value[port]
-                } else {
-                    self.controllers[port].read()
-                };
-                self.last_ctrl_read[port] = self.cycle_count;
-                self.last_ctrl_value[port] = bit;
-                (self.open_bus & 0xE0) | bit
-            }
-            0x4000..=0x401F => self.open_bus,
-            _ => self.cart.cpu_read(addr, self.open_bus),
+            0x4000..=0x401F => floating,
+            _ => self.cart.cpu_read(addr, floating),
         };
-        self.open_bus = v;
-        v
+        self.open_bus = external;
+        self.internal_bus = match internal {
+            // APU status is internal. Its floating bit retains the 2A03's
+            // last value, even if a simultaneous DMA read drives the pins.
+            0x4015 => self.apu.read_status() | (self.internal_bus & 0x20),
+            0x4016 | 0x4017 => {
+                // DMA samples both drivers. Once the memory releases the bus,
+                // the controller's driven bits are what the next read sees.
+                self.open_bus = (external & 0xE0) | (floating & 0x1F);
+                self.open_bus & external
+            }
+            _ => external,
+        };
+        self.internal_bus
     }
 
     /// Memory map write (no clocking).
     pub(crate) fn bus_write(&mut self, addr: u16, value: u8) {
         self.open_bus = value;
+        self.internal_bus = value;
         match addr {
             0x0000..=0x1FFF => self.ram[(addr & 0x7FF) as usize] = value,
             0x2000..=0x3FFF => {
@@ -329,8 +358,7 @@ impl Nes {
             }
             0x4016 => {
                 self.cart.snoop_cpu_write(addr, value);
-                self.controllers[0].write_strobe(value);
-                self.controllers[1].write_strobe(value);
+                self.pending_strobe = Some(value);
             }
             0x4000..=0x4013 | 0x4015 | 0x4017 => {
                 self.cart.snoop_cpu_write(addr, value);
@@ -360,26 +388,14 @@ impl Nes {
     /// OAM / DMC DMA, executed when the CPU is about to perform a read cycle.
     /// Mirrors the behavior documented on nesdev ("DMA") and implemented by Mesen.
     fn process_pending_dma(&mut self, read_addr: u16) {
-        if !self.need_halt {
+        if !self.need_halt && !self.apu.dmc_halt_pulse() {
             return;
         }
-        let mut prev_read_addr = read_addr;
         let enable_internal_reg_reads = (read_addr & 0xFFE0) == 0x4000;
         let ntsc_input = self.region != Region::Pal;
-        let mut skip_first_input_clock = false;
-        if enable_internal_reg_reads
-            && self.dmc_dma_running
-            && (read_addr == 0x4016 || read_addr == 0x4017)
-        {
-            let dmc_addr = self.apu.dmc_dma_address();
-            if (dmc_addr & 0x1F) == (read_addr & 0x1F) {
-                skip_first_input_clock = true;
-            }
-        }
-
         // Halt cycle: the CPU's read is repeated and discarded.
         self.start_cycle(true);
-        if ntsc_input && !skip_first_input_clock {
+        if ntsc_input {
             self.bus_read(read_addr);
         }
         self.end_cycle(true);
@@ -395,16 +411,14 @@ impl Nes {
                 if self.dmc_dma_running && !self.need_halt && !self.need_dummy_read {
                     self.dma_process_cycle();
                     let a = self.apu.dmc_dma_address();
-                    read_value =
-                        self.dma_read(a, &mut prev_read_addr, enable_internal_reg_reads, ntsc_input);
+                    read_value = self.dma_read(a, enable_internal_reg_reads);
                     self.end_cycle(true);
                     self.dmc_dma_running = false;
                     self.apu.dmc_dma_complete(read_value);
                 } else if self.sprite_dma_transfer {
                     self.dma_process_cycle();
                     let a = (self.sprite_dma_offset as u16) << 8 | sprite_read_addr as u16;
-                    read_value =
-                        self.dma_read(a, &mut prev_read_addr, enable_internal_reg_reads, ntsc_input);
+                    read_value = self.dma_read(a, enable_internal_reg_reads);
                     self.end_cycle(true);
                     sprite_read_addr = sprite_read_addr.wrapping_add(1);
                     sprite_dma_counter += 1;
@@ -447,51 +461,11 @@ impl Nes {
         self.start_cycle(true);
     }
 
-    fn dma_read(
-        &mut self,
-        addr: u16,
-        prev_read_addr: &mut u16,
-        enable_internal_reg_reads: bool,
-        ntsc_input: bool,
-    ) -> u8 {
-        if !enable_internal_reg_reads {
-            let v = if (0x4000..=0x401F).contains(&addr) {
-                self.open_bus
-            } else {
-                self.bus_read(addr)
-            };
-            *prev_read_addr = addr;
-            return v;
-        }
-        // The CPU was halted while reading $4000-$401F: the 2A03's internal registers respond
-        // to the DMA's address (bits 0-4) at the same time as the external bus.
+    fn dma_read(&mut self, addr: u16, enable_internal_reg_reads: bool) -> u8 {
         let internal = 0x4000 | (addr & 0x1F);
-        let same = internal == addr;
-        let v = match internal {
-            0x4015 => {
-                let v = self.bus_read(internal);
-                if !same {
-                    self.bus_read(addr);
-                }
-                v
-            }
-            0x4016 | 0x4017 => {
-                let mut v = if self.region == Region::Pal || (ntsc_input && *prev_read_addr == internal) {
-                    self.open_bus
-                } else {
-                    self.bus_read(internal)
-                };
-                if !same {
-                    let ob_mask = 0xE0u8;
-                    let ext = self.bus_read(addr);
-                    v = (ext & ob_mask) | ((v & !ob_mask) & (ext & !ob_mask));
-                }
-                v
-            }
-            _ => self.bus_read(addr),
-        };
-        *prev_read_addr = internal;
-        v
+        let controller = matches!(internal, 0x4016 | 0x4017);
+        let select = enable_internal_reg_reads && !(controller && self.region == Region::Pal);
+        self.read_bus(addr, if select { internal } else { 0 })
     }
 
     // ================================================================== running

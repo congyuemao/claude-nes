@@ -47,7 +47,9 @@ pub(crate) struct FrameCounter {
     five_step: bool,
     register: u8,
     delay: u8,
+    // The interrupt output and the bit sampled by $4015 have different timing.
     pub(crate) irq: bool,
+    pub(crate) status_flag: bool,
     irq_set_now: bool,
     clear_on_get: bool,
     previous: Clocks,
@@ -61,6 +63,7 @@ impl FrameCounter {
             register: 0,
             delay: 0,
             irq: false,
+            status_flag: false,
             irq_set_now: false,
             clear_on_get: false,
             previous: Clocks::default(),
@@ -74,17 +77,15 @@ impl FrameCounter {
         if value & 0x40 != 0 {
             self.irq = false;
             self.irq_set_now = false;
+            self.status_flag = false;
             self.clear_on_get = false;
         }
     }
 
     pub(crate) fn acknowledge(&mut self) {
-        // A coincident set wins the bus read. The read still arms a clear
-        // for the following get. This lets the final read in blargg's
-        // 6-irq_flag_timing clear the flag by the following LDA $4015.
-        if self.irq_set_now {
-            self.clear_on_get = true;
-        } else {
+        // The status latch sees the read acknowledgement on the next get.
+        self.clear_on_get = true;
+        if !self.irq_set_now {
             self.irq = false;
         }
     }
@@ -125,11 +126,17 @@ impl FrameCounter {
 
         if get && self.clear_on_get {
             self.irq = false;
+            self.status_flag = false;
             self.clear_on_get = false;
         }
-        self.irq_set_now =
-            !self.five_step && self.register & 0x40 == 0 && (end - 1..=end + 1).contains(&phase);
+        let final_step = !self.five_step && (end - 1..=end + 1).contains(&phase);
+        self.irq_set_now = final_step && self.register & 0x40 == 0;
         self.irq |= self.irq_set_now;
+        if final_step {
+            // Inhibit masks the interrupt output, but the first two strobes
+            // still appear on the status bus. The third latches the result.
+            self.status_flag = phase <= end || self.irq_set_now;
+        }
 
         let half = phase == steps.second || phase == end;
         let mut clocks = Clocks {

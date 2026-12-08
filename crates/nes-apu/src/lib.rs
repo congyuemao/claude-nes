@@ -172,7 +172,7 @@ impl Apu {
     pub fn peek_status(&self) -> u8 {
         self.length_status()
             | (u8::from(self.dmc.active()) << 4)
-            | (u8::from(self.frame.irq) << 6)
+            | (u8::from(self.frame.status_flag) << 6)
             | (u8::from(self.dmc.irq) << 7)
     }
 
@@ -185,6 +185,11 @@ impl Apu {
     /// poll the CPU owns halt retries and alignment until it delivers the byte.
     pub fn dmc_dma_pending(&mut self) -> bool {
         self.dmc.poll()
+    }
+
+    /// A reload aborted by a sample stop holds RDY for just the next CPU cycle.
+    pub fn dmc_halt_pulse(&self) -> bool {
+        self.dmc.halt_pulse
     }
 
     /// Address of the claimed fetch. It stays stable until completion.

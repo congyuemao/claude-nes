@@ -19,13 +19,21 @@ impl Oscillator {
             _ => {
                 self.period = (self.period & 255) | (u16::from(value & 15) << 8);
                 self.enabled = value & 128 != 0;
-                if !self.enabled { self.step = 0; self.accumulator = 0; }
+                if !self.enabled {
+                    self.step = 0;
+                    self.accumulator = 0;
+                }
             }
         }
     }
     fn clock(&mut self, shift: u8, saw: bool) {
-        if !self.enabled { return; }
-        if self.timer != 0 { self.timer -= 1; return; }
+        if !self.enabled {
+            return;
+        }
+        if self.timer != 0 {
+            self.timer -= 1;
+            return;
+        }
         self.timer = self.period >> shift;
         if saw {
             self.step += 1;
@@ -42,7 +50,9 @@ impl Oscillator {
     fn pulse(&self) -> u8 {
         if self.enabled && (self.control & 128 != 0 || self.step <= (self.control >> 4) & 7) {
             self.control & 15
-        } else { 0 }
+        } else {
+            0
+        }
     }
 }
 
@@ -60,7 +70,14 @@ impl Vrc6 {
         let mut base = CartBase::new(info);
         base.prg_ram_enabled = false;
         base.set_prg_8k(3, -1);
-        let mut m = Self { base, irq: VrcIrq::default(), mode: 0, banks: [0; 8], audio: Default::default(), speed: 0 };
+        let mut m = Self {
+            base,
+            irq: VrcIrq::default(),
+            mode: 0,
+            banks: [0; 8],
+            audio: Default::default(),
+            speed: 0,
+        };
         m.sync();
         m
     }
@@ -68,9 +85,17 @@ impl Vrc6 {
         let mode = self.mode & 3;
         for slot in 0..8 {
             let pair = mode == 1 || (mode >= 2 && slot >= 4);
-            let register = if mode == 1 { slot / 2 } else if pair { 4 + (slot - 4) / 2 } else { slot };
+            let register = if mode == 1 {
+                slot / 2
+            } else if pair {
+                4 + (slot - 4) / 2
+            } else {
+                slot
+            };
             let mut bank = self.banks[register];
-            if pair && self.mode & 0x20 != 0 { bank = (bank & !1) | (slot as u8 & 1); }
+            if pair && self.mode & 0x20 != 0 {
+                bank = (bank & !1) | (slot as u8 & 1);
+            }
             self.base.set_chr_1k(slot, bank as isize);
         }
         let nt_layout = match self.mode & 0x2f {
@@ -99,17 +124,31 @@ impl Vrc6 {
                 Some(layout) => (bank & !1) | (layout & 1),
                 None => bank,
             };
-            let source = if self.mode & 16 != 0 { NtSource::Chr(bank as u32) } else { NtSource::Ciram(bank & 1) };
+            let source = if self.mode & 16 != 0 {
+                NtSource::Chr(bank as u32)
+            } else {
+                NtSource::Ciram(bank & 1)
+            };
             self.base.set_nametable(slot, source);
         }
     }
 }
 impl Mapper for Vrc6 {
-    fn base(&self) -> &CartBase { &self.base }
-    fn base_mut(&mut self) -> &mut CartBase { &mut self.base }
-    fn name(&self) -> &'static str { "VRC6" }
+    fn base(&self) -> &CartBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut CartBase {
+        &mut self.base
+    }
+    fn name(&self) -> &'static str {
+        "VRC6"
+    }
     fn cpu_write(&mut self, addr: u16, value: u8) {
-        let port = if self.base.mapper_id == 26 { ((addr & 1) << 1) | ((addr >> 1) & 1) } else { addr & 3 };
+        let port = if self.base.mapper_id == 26 {
+            ((addr & 1) << 1) | ((addr >> 1) & 1)
+        } else {
+            addr & 3
+        };
         match addr >> 12 {
             6 | 7 => self.base.write_prg_ram(addr, value),
             8 => self.base.set_prg_16k(0, (value & 15) as isize),
@@ -137,14 +176,27 @@ impl Mapper for Vrc6 {
     fn cpu_clock(&mut self) {
         self.irq.clock();
         if self.speed & 1 == 0 {
-            let shift = if self.speed & 4 != 0 { 8 } else { (self.speed & 2) * 2 };
-            for (i, osc) in self.audio.iter_mut().enumerate() { osc.clock(shift, i == 2); }
+            let shift = if self.speed & 4 != 0 {
+                8
+            } else {
+                (self.speed & 2) * 2
+            };
+            for (i, osc) in self.audio.iter_mut().enumerate() {
+                osc.clock(shift, i == 2);
+            }
         }
     }
     fn audio_output(&self) -> f32 {
         // Common DAC step for all three voices. One full pulse approximates one 2A03 pulse.
-        f32::from(self.audio[0].pulse() + self.audio[1].pulse() + (self.audio[2].accumulator >> 3)) * (0.15 / 15.0)
+        f32::from(self.audio[0].pulse() + self.audio[1].pulse() + (self.audio[2].accumulator >> 3))
+            * (0.15 / 15.0)
     }
-    fn irq(&self) -> bool { self.irq.pending }
-    fn reset(&mut self, _: bool) { self.irq = VrcIrq::default(); self.audio = Default::default(); self.speed = 0; }
+    fn irq(&self) -> bool {
+        self.irq.pending
+    }
+    fn reset(&mut self, _: bool) {
+        self.irq = VrcIrq::default();
+        self.audio = Default::default();
+        self.speed = 0;
+    }
 }

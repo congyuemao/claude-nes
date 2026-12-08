@@ -2,26 +2,67 @@ use super::vrc::mirroring;
 use crate::{CartBase, Mapper, RomInfo};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Phase { Idle, Device, Address, Write, Read, SlaveAck, MasterAck }
+enum Phase {
+    Idle,
+    Device,
+    Address,
+    Write,
+    Read,
+    SlaveAck,
+    MasterAck,
+}
 
 struct Eeprom {
-    small: bool, phase: Phase, next: Phase, scl: bool, sda: bool, drive_low: bool,
-    bit: u8, byte: u8, address: u8, ack_clock: bool,
-    page: [Option<u8>;8], page_base: u8,
+    small: bool,
+    phase: Phase,
+    next: Phase,
+    scl: bool,
+    sda: bool,
+    drive_low: bool,
+    bit: u8,
+    byte: u8,
+    address: u8,
+    ack_clock: bool,
+    page: [Option<u8>; 8],
+    page_base: u8,
 }
 impl Eeprom {
     fn new(small: bool) -> Self {
-        Self { small, phase:Phase::Idle, next:Phase::Idle, scl:true, sda:true, drive_low:false,
-            bit:0, byte:0, address:0, ack_clock:false, page:[None;8],page_base:0 }
+        Self {
+            small,
+            phase: Phase::Idle,
+            next: Phase::Idle,
+            scl: true,
+            sda: true,
+            drive_low: false,
+            bit: 0,
+            byte: 0,
+            address: 0,
+            ack_clock: false,
+            page: [None; 8],
+            page_base: 0,
+        }
     }
     fn byte_received(&mut self) -> Phase {
         match self.phase {
             Phase::Device => {
-                if self.small { self.address = self.byte >> 1; }
-                else if self.byte & 0xfe != 0xa0 { return Phase::Idle; }
-                if self.byte & 1 != 0 { Phase::Read } else if self.small { Phase::Write } else { Phase::Address }
+                if self.small {
+                    self.address = self.byte >> 1;
+                } else if self.byte & 0xfe != 0xa0 {
+                    return Phase::Idle;
+                }
+                if self.byte & 1 != 0 {
+                    Phase::Read
+                } else if self.small {
+                    Phase::Write
+                } else {
+                    Phase::Address
+                }
             }
-            Phase::Address => { self.address = self.byte; Phase::Write }
+            Phase::Address => {
+                self.address = self.byte;
+                Phase::Write
+            }
             Phase::Write => {
                 let mask = if self.small { 3 } else { 7 };
                 self.page_base = self.address & !mask;
@@ -29,18 +70,25 @@ impl Eeprom {
                 self.address = self.page_base | (self.address.wrapping_add(1) & mask);
                 Phase::Write
             }
-            _ => unreachable!()
+            _ => unreachable!(),
         }
     }
-    fn lines(&mut self, scl:bool,sda:bool, mem:&mut [u8]) {
+    fn lines(&mut self, scl: bool, sda: bool, mem: &mut [u8]) {
         if self.scl && scl && sda != self.sda {
             if sda {
                 for (i, byte) in self.page.iter_mut().enumerate() {
-                    if let Some(value) = byte.take() { mem[self.page_base as usize + i] = value; }
+                    if let Some(value) = byte.take() {
+                        mem[self.page_base as usize + i] = value;
+                    }
                 }
                 self.phase = Phase::Idle;
-            } else { self.phase = Phase::Device; self.page = [None;8]; }
-            self.bit = 0; self.byte = 0; self.drive_low = false;
+            } else {
+                self.phase = Phase::Device;
+                self.page = [None; 8];
+            }
+            self.bit = 0;
+            self.byte = 0;
+            self.drive_low = false;
         } else if !self.scl && scl {
             match self.phase {
                 Phase::Device | Phase::Address | Phase::Write => {
@@ -50,7 +98,8 @@ impl Eeprom {
                         self.next = self.byte_received();
                         self.phase = Phase::SlaveAck;
                         self.ack_clock = false;
-                        self.bit = 0; self.byte = 0;
+                        self.bit = 0;
+                        self.byte = 0;
                     }
                 }
                 Phase::SlaveAck => self.ack_clock = true,
@@ -65,96 +114,232 @@ impl Eeprom {
             match self.phase {
                 Phase::SlaveAck if !self.ack_clock => self.drive_low = self.next != Phase::Idle,
                 Phase::SlaveAck | Phase::MasterAck if self.ack_clock => {
-                    self.phase = self.next; self.drive_low = false; self.bit = 0;
+                    self.phase = self.next;
+                    self.drive_low = false;
+                    self.bit = 0;
                 }
                 Phase::Read if self.bit == 8 => {
-                    self.address = self.address.wrapping_add(1) & if self.small { 127 } else { 255 };
-                    self.phase = Phase::MasterAck; self.ack_clock = false; self.drive_low = false;
+                    self.address =
+                        self.address.wrapping_add(1) & if self.small { 127 } else { 255 };
+                    self.phase = Phase::MasterAck;
+                    self.ack_clock = false;
+                    self.drive_low = false;
                 }
                 _ => {}
             }
-            if self.phase == Phase::Read { self.drive_low = mem[self.address as usize] & (128 >> self.bit) == 0; }
+            if self.phase == Phase::Read {
+                self.drive_low = mem[self.address as usize] & (128 >> self.bit) == 0;
+            }
         }
-        self.scl = scl; self.sda = sda;
+        self.scl = scl;
+        self.sda = sda;
     }
 }
 pub(super) struct Bandai {
-    base: CartBase, board:u16, fcg:bool, both:bool, prg:u8, outer:[u8;4], ppu_slot:usize,
-    latch:u16, count:u16, enabled:bool, pending:bool,
-    eeprom:Option<Eeprom>, extra:Option<Eeprom>, pins:u8, extra_clock:bool,
+    base: CartBase,
+    board: u16,
+    fcg: bool,
+    both: bool,
+    prg: u8,
+    chr_select: [u8; 4],
+    ppu_slot: usize,
+    latch: u16,
+    count: u16,
+    enabled: bool,
+    pending: bool,
+    eeprom: Option<Eeprom>,
+    extra: Option<Eeprom>,
+    pins: u8,
+    barcode_high: bool,
 }
 impl Bandai {
-    pub fn new(info:&RomInfo)->Self {
-        let board = match (info.mapper,info.submapper) { (16,1)=>159,(16,2)=>157,(16,3)=>153,_=>info.mapper };
-        let fcg = board==16 && info.submapper==4;
-        let both = board==16 && info.submapper==0;
-        let mut base=CartBase::new(info);
-        let small = board==159 || (both && info.prg_nvram_size==128);
-        let chip = small || board==157 || (board==16 && !fcg && (info.prg_nvram_size==256 || !info.nes2));
-        let extra = board==157 && (!info.nes2 || info.prg_nvram_size==128);
-        base.prg_ram_enabled=false;
+    pub fn new(info: &RomInfo) -> Self {
+        let board = match (info.mapper, info.submapper) {
+            (16, 1) => 159,
+            (16, 2) => 157,
+            (16, 3) => 153,
+            _ => info.mapper,
+        };
+        let fcg = board == 16 && info.submapper == 4;
+        let both = board == 16 && info.submapper == 0;
+        let mut base = CartBase::new(info);
+        let small = board == 159 || (both && info.prg_nvram_size == 128);
+        let chip = small
+            || board == 157
+            || (board == 16 && !fcg && (info.prg_nvram_size == 256 || !info.nes2));
+        let extra = board == 157 && (!info.nes2 || info.prg_nvram_size == 128);
+        base.prg_ram_enabled = false;
         if chip {
-            base.prg_ram=vec![0xff; if small {128} else if extra {384} else {256}];
-            if board==157 {base.battery=true;}
-        } else if board==153 {base.prg_ram.resize(8192,0);}
-        base.set_prg_16k(1,if board==153 {15} else {-1});
-        Self {base,board,fcg,both,prg:0,outer:[0;4],ppu_slot:0,latch:0,count:0,enabled:false,
-            pending:false,eeprom:chip.then(||Eeprom::new(small)),extra:extra.then(||Eeprom::new(true)),pins:0x60,extra_clock:true}
+            base.prg_ram = vec![
+                0xff;
+                if small {
+                    128
+                } else if extra {
+                    384
+                } else {
+                    256
+                }
+            ];
+            if board == 157 {
+                base.battery = true;
+            }
+        } else if board == 153 {
+            base.prg_ram.resize(8192, 0);
+        }
+        base.set_prg_16k(1, if board == 153 { 15 } else { -1 });
+        Self {
+            base,
+            board,
+            fcg,
+            both,
+            prg: 0,
+            chr_select: if board == 157 { [8; 4] } else { [0; 4] },
+            ppu_slot: 0,
+            latch: 0,
+            count: 0,
+            enabled: false,
+            pending: false,
+            eeprom: chip.then(|| Eeprom::new(small)),
+            extra: extra.then(|| Eeprom::new(true)),
+            pins: 0x60,
+            barcode_high: false,
+        }
     }
     fn sync(&mut self) {
-        let outer=isize::from(self.outer[self.ppu_slot]&1)<<4;
-        self.base.set_prg_16k(0,outer | isize::from(self.prg));
-        if self.board==153 {self.base.set_prg_16k(1,outer|15);}
+        let outer = if self.board == 153 {
+            isize::from(self.chr_select[self.ppu_slot] & 1) << 4
+        } else {
+            0
+        };
+        self.base.set_prg_16k(0, outer | isize::from(self.prg));
+        if self.board == 153 {
+            self.base.set_prg_16k(1, outer | 15);
+        }
     }
     fn serial(&mut self) {
-        let sda=self.pins & 0xc0 != 0;
-        if let Some(e)= &mut self.eeprom {e.lines(self.pins & 32 != 0,sda,&mut self.base.prg_ram);}
-        if let Some(e)= &mut self.extra {e.lines(self.extra_clock,sda,&mut self.base.prg_ram[256..]);}
+        let sda = self.pins & 0xc0 != 0;
+        if let Some(e) = &mut self.eeprom {
+            e.lines(self.pins & 32 != 0, sda, &mut self.base.prg_ram);
+        }
+        if let Some(e) = &mut self.extra {
+            e.lines(
+                self.chr_select[self.ppu_slot] & 8 != 0,
+                sda,
+                &mut self.base.prg_ram[256..],
+            );
+        }
     }
-    fn read(&self,addr:u16,bus:u8)->u8 {
-        if !(0x6000..0x8000).contains(&addr) || self.board==153 {return self.base.cpu_read(addr,bus);}
-        let Some(e)= &self.eeprom else {return bus};
-        let high = !e.drive_low && self.extra.as_ref().is_none_or(|e|!e.drive_low) && self.pins & 0xc0 != 0;
-        let mask=if self.board==157 {0x18} else {0x10};
-        (bus & !mask) | (u8::from(high)<<4)
+    fn read(&self, addr: u16, bus: u8) -> u8 {
+        if !(0x6000..0x8000).contains(&addr) || self.board == 153 {
+            return self.base.cpu_read(addr, bus);
+        }
+        let Some(e) = &self.eeprom else { return bus };
+        let high = !e.drive_low
+            && self.extra.as_ref().is_none_or(|e| !e.drive_low)
+            && self.pins & 0xc0 != 0;
+        let mask = if self.board == 157 { 0x18 } else { 0x10 };
+        (bus & !mask) | (u8::from(high) << 4) | (u8::from(self.barcode_high) << 3)
     }
 }
 impl Mapper for Bandai {
-    fn base(&self)->&CartBase {&self.base}
-    fn base_mut(&mut self)->&mut CartBase {&mut self.base}
-    fn name(&self)->&'static str {if self.fcg {"Bandai FCG"} else {"Bandai LZ93D50"}}
-    fn cpu_peek(&self,a:u16)->u8 {self.read(a,0)}
-    fn cpu_read(&mut self,a:u16,b:u8)->u8 {self.read(a,b)}
-    fn cpu_write(&mut self,addr:u16,v:u8) {
-        if addr<0x6000 {return;}
-        let low=addr<0x8000;
-        if low && self.board==153 {self.base.write_prg_ram(addr,v);return;}
-        if !self.both && low!=self.fcg {return;}
-        let port=(addr&15) as usize;
-        match port {
-            0..=3 if self.board==153 => {self.outer[port]=v;self.sync();}
-            0..=3 if self.board==157 => {self.extra_clock=v&8!=0;self.serial();}
-            0..=7 if !matches!(self.board,153|157) => self.base.set_chr_1k(port,v as isize),
-            8=>{self.prg=v&15;self.sync();}
-            9=>self.base.set_mirroring(mirroring(v)),
-            10=>{self.enabled=v&1!=0;self.pending=false;if !low {self.count=self.latch;}}
-            11|12=>{
-                let dst=if low {&mut self.count} else {&mut self.latch};
-                let shift=(port-11)*8;
-                *dst=(*dst & !(255<<shift)) | (u16::from(v)<<shift);
-            }
-            13 if self.board==153 => self.base.prg_ram_enabled=v&32!=0,
-            13=>{self.pins=v;self.serial();}
-            _=>{}
+    fn base(&self) -> &CartBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut CartBase {
+        &mut self.base
+    }
+    fn name(&self) -> &'static str {
+        if self.fcg {
+            "Bandai FCG"
+        } else {
+            "Bandai LZ93D50"
         }
     }
-    fn ppu_bus_address(&mut self,a:u16) {
-        let slot=(a as usize>>10)&3;
-        if self.board==153 && slot!=self.ppu_slot {self.ppu_slot=slot;self.sync();}
+    fn cpu_peek(&self, a: u16) -> u8 {
+        self.read(a, 0)
+    }
+    fn cpu_read(&mut self, a: u16, b: u8) -> u8 {
+        self.read(a, b)
+    }
+    fn cpu_write(&mut self, addr: u16, v: u8) {
+        if addr < 0x6000 {
+            return;
+        }
+        let low = addr < 0x8000;
+        if low && self.board == 153 {
+            self.base.write_prg_ram(addr, v);
+            return;
+        }
+        if !self.both && low != self.fcg {
+            return;
+        }
+        let port = (addr & 15) as usize;
+        match port {
+            0..=3 if self.board == 153 => {
+                self.chr_select[port] = v;
+                self.sync();
+            }
+            0..=3 if self.board == 157 => {
+                self.chr_select[port] = v;
+                self.serial();
+            }
+            0..=7 if !matches!(self.board, 153 | 157) => self.base.set_chr_1k(port, v as isize),
+            8 => {
+                self.prg = v & 15;
+                self.sync();
+            }
+            9 => self.base.set_mirroring(mirroring(v)),
+            10 => {
+                self.enabled = v & 1 != 0;
+                self.pending = false;
+                if !low {
+                    self.count = self.latch;
+                }
+            }
+            11 | 12 => {
+                let dst = if low {
+                    &mut self.count
+                } else {
+                    &mut self.latch
+                };
+                let shift = (port - 11) * 8;
+                *dst = (*dst & !(255 << shift)) | (u16::from(v) << shift);
+            }
+            13 if self.board == 153 => self.base.prg_ram_enabled = v & 32 != 0,
+            13 => {
+                self.pins = v;
+                self.serial();
+            }
+            _ => {}
+        }
+    }
+    fn ppu_bus_address(&mut self, a: u16) {
+        let slot = (a as usize >> 10) & 3;
+        if matches!(self.board, 153 | 157) && slot != self.ppu_slot {
+            self.ppu_slot = slot;
+            if self.board == 153 {
+                self.sync();
+            } else {
+                self.serial();
+            }
+        }
+    }
+    fn set_barcode_sensor(&mut self, high: bool) {
+        self.barcode_high = self.board == 157 && high;
     }
     fn cpu_clock(&mut self) {
-        if self.enabled {if self.count==0 {self.pending=true;} self.count=self.count.wrapping_sub(1);}
+        if self.enabled {
+            if self.count == 0 {
+                self.pending = true;
+            }
+            self.count = self.count.wrapping_sub(1);
+        }
     }
-    fn irq(&self)->bool {self.pending}
-    fn reset(&mut self,_:bool){self.pending=false;self.enabled=false;}
+    fn irq(&self) -> bool {
+        self.pending
+    }
+    fn reset(&mut self, _: bool) {
+        self.pending = false;
+        self.enabled = false;
+    }
 }

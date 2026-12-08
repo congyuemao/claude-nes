@@ -136,3 +136,41 @@
 ../test-roms/ntr/mmc3_irq_tests/4.Scanline_timing.nes 600
 ../test-roms/ntr/mmc3_irq_tests/5.MMC3_rev_A.nes 600 exclusive
 ../test-roms/ntr/mmc3_irq_tests/6.MMC3_rev_B.nes 600
+# CPU instructions (older suites)
+../test-roms/ntr/instr_test-v3/rom_singles/01-implied.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/02-immediate.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/03-zero_page.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/04-zp_xy.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/05-absolute.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/06-abs_xy.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/07-ind_x.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/08-ind_y.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/09-branches.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/10-stack.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/11-jmp_jsr.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/12-rts.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/13-rti.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/14-brk.nes 2400
+../test-roms/ntr/instr_test-v3/rom_singles/15-special.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/01-implied.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/02-immediate.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/03-zero_page.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/04-zp_xy.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/05-absolute.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/06-abs_xy.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/07-ind_x.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/08-ind_y.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/09-branches.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/10-stack.nes 2400
+../test-roms/ntr/nes_instr_test/rom_singles/11-special.nes 2400
+# APU (PAL)
+../test-roms/ntr/pal_apu_tests/01.len_ctr.nes 1200 pal
+../test-roms/ntr/pal_apu_tests/02.len_table.nes 1200 pal
+../test-roms/ntr/pal_apu_tests/03.irq_flag.nes 1200 pal
+../test-roms/ntr/pal_apu_tests/04.clock_jitter.nes 1200 pal
+../test-roms/ntr/pal_apu_tests/05.len_timing_mode0.nes 1200 pal
+../test-roms/ntr/pal_apu_tests/06.len_timing_mode1.nes 1200 pal
+../test-roms/ntr/pal_apu_tests/07.irq_flag_timing.nes 1200 pal
+../test-roms/ntr/pal_apu_tests/08.irq_timing.nes 1200 pal
+../test-roms/ntr/pal_apu_tests/10.len_halt_timing.nes 1200 pal
+../test-roms/ntr/pal_apu_tests/11.len_reload_timing.nes 1200 pal

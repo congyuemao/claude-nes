@@ -104,9 +104,34 @@ fn screen_verdict(text: &str) -> Option<Status> {
 }
 
 pub fn run_test_rom(path: &Path, max_frames: u32, png_out: Option<&str>) -> TestResult {
+    run_test_rom_ex(path, max_frames, png_out, false)
+}
+
+/// Rewrite an iNES header as NES 2.0 with PAL timing (keeping mapper bits and giving
+/// 8 KiB PRG RAM), for PAL-only test ROMs whose headers don't declare the region.
+fn force_pal_header(data: &mut [u8]) {
+    if data.len() >= 16 {
+        data[7] = (data[7] & 0xF0) | 0x08;
+        data[8] = 0;
+        data[9] = 0;
+        data[10] = 0x07;
+        data[11] = if data[5] == 0 { 0x07 } else { 0 };
+        data[12] = 0x01;
+        for b in &mut data[13..16] {
+            *b = 0;
+        }
+    }
+}
+
+pub fn run_test_rom_ex(path: &Path, max_frames: u32, png_out: Option<&str>, pal: bool) -> TestResult {
     let mut res = TestResult { path: path.to_path_buf(), status: Status::Timeout, text: String::new(), frames: 0, method: "?" };
     let data = match std::fs::read(path) {
-        Ok(d) => d,
+        Ok(mut d) => {
+            if pal {
+                force_pal_header(&mut d);
+            }
+            d
+        }
         Err(e) => {
             res.status = Status::Error(e.to_string());
             return res;
@@ -384,6 +409,8 @@ pub struct SuiteEntry {
     /// Expected CRC32 of the final frame, for tests whose on-screen result was verified
     /// visually and that cannot be graded from text.
     pub frame_crc: Option<u32>,
+    /// Run with PAL timing (tag "pal").
+    pub pal: bool,
 }
 
 pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
@@ -405,15 +432,17 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
         let frames = parts.next().and_then(|s| s.parse().ok()).unwrap_or(3600);
         let mut category = "scored";
         let mut frame_crc = None;
+        let mut pal = false;
         for tag in parts {
             match tag {
+                "pal" => pal = true,
                 "info" => category = "info",
                 "exclusive" => category = "exclusive",
                 t if t.starts_with("crc=") => frame_crc = u32::from_str_radix(&t[4..], 16).ok(),
                 _ => {}
             }
         }
-        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc });
+        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal });
     }
     out
 }
@@ -448,7 +477,7 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
         }
         let r = match e.frame_crc {
             Some(crc) => run_frame_crc(&e.path, e.frames, crc),
-            None => run_test_rom(&e.path, e.frames, None),
+            None => run_test_rom_ex(&e.path, e.frames, None, e.pal),
         };
         if e.category == "scored" {
             scored += 1;

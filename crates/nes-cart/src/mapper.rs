@@ -44,6 +44,10 @@ pub trait Mapper: Send {
     /// CPU write to `$2000-$401F` (observe only).
     fn snoop_cpu_write(&mut self, _addr: u16, _value: u8) {}
 
+    /// Drive the Datach optical scanner's digital output. A host can supply
+    /// the timed light/dark waveform of a swipe between CPU cycles.
+    fn set_barcode_sensor(&mut self, _high: bool) {}
+
     /// PPU read from `$0000-$3EFF`.
     fn ppu_read(&mut self, addr: u16) -> u8 {
         self.base().ppu_read(addr)
