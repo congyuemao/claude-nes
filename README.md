@@ -17,6 +17,7 @@ summary. Failures are listed, not hidden.
 |---|---|---|
 | **nestest** (CPU, official + unofficial opcodes) | **8991 / 8991 log lines match**, including cycle counts | compared line by line against the reference log |
 | **Test ROM suite** (blargg, kevtris, bisqwit, etc.) | **157 / 157 scored tests pass** | 165 ROMs run; see categories below |
+| **Holy Mapperel** (board tests: banking, WRAM, CHR RAM/ROM, IRQ) | **40 / 40 pass** | every configuration in release v0.02 |
 | **AccuracyCoin** (147 hardware-verified tests) | **133 / 147** | version `a4807f1` (2026-12-03); remaining 14 are listed below |
 | **Mapper coverage** | **108+ iNES mappers** | covers **99.8 %** of the 2,028 licensed cartridge dumps in the BootGod NesCartDB 2017 snapshot (2,282 of 2,286 games); 90.9 % of unlicensed dumps |
 | Expansion audio | VRC6, VRC7 (FM), Sunsoft 5B, Namco 163, MMC5 | |
@@ -81,7 +82,6 @@ All failures are deep PPU-internals research tests from 2025: `$2002 flag timing
 
 ```sh
 sh scripts/fetch-test-roms.sh
-git clone --depth 1 https://github.com/100thCoin/AccuracyCoin.git test-roms/accuracycoin
 cargo build --release -p nes-headless
 ./target/release/nes-headless nestest test-roms/ntr/other/nestest.nes test-roms/ntr/other/nestest.log
 ./target/release/nes-headless suite tests/suite.txt

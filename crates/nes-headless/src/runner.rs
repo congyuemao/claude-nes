@@ -308,6 +308,55 @@ pub fn run_accuracycoin(rom: &Path, table: &Path, json: Option<&str>, md: Option
     ExitCode::SUCCESS
 }
 
+/// Holy Mapperel (https://github.com/pinobatch/holy-mapperel): the ROM detects the board,
+/// tests PRG/CHR/WRAM/IRQ and prints the detected mapper number plus a 4-digit detailed
+/// result ("0000" = everything as expected). The expected mapper comes from the file name
+/// (e.g. `M4_P128K.nes`).
+pub fn run_holy_mapperel(path: &Path, max_frames: u32) -> TestResult {
+    let mut res = TestResult { path: path.to_path_buf(), status: Status::Timeout, text: String::new(), frames: 0, method: "holy" };
+    let expected: Option<u32> = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix('M'))
+        .map(|n| n.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+        .and_then(|d| d.parse().ok());
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(e) => {
+            res.status = Status::Error(e.to_string());
+            return res;
+        }
+    };
+    let mut nes = match Nes::from_rom(&data) {
+        Ok(n) => n,
+        Err(e) => {
+            res.status = Status::Error(e);
+            return res;
+        }
+    };
+    for f in 1..=max_frames {
+        nes.run_frame();
+        res.frames = f;
+        if f % 30 != 0 {
+            continue;
+        }
+        let text = screen_text(&nes);
+        let detail = text.lines().find_map(|l| {
+            let i = l.find(": ")?;
+            let d = l[i + 2..].trim();
+            (d.len() == 4 && d.chars().all(|c| c.is_ascii_hexdigit())).then(|| d.to_string())
+        });
+        if let Some(d) = detail {
+            let mapper: Option<u32> =
+                text.lines().next().and_then(|l| l.split_whitespace().next()).and_then(|t| t.parse().ok());
+            res.text = text.clone();
+            res.status = if mapper == expected && d == "0000" { Status::Pass } else { Status::Fail(1) };
+            break;
+        }
+    }
+    res
+}
+
 /// Run a fixed number of frames and compare the CRC32 of the final frame.
 pub fn run_frame_crc(path: &Path, frames: u32, expected: u32) -> TestResult {
     let mut res =
@@ -411,6 +460,8 @@ pub struct SuiteEntry {
     pub frame_crc: Option<u32>,
     /// Run with PAL timing (tag "pal").
     pub pal: bool,
+    /// Holy Mapperel ROM: grade the on-screen mapper number and detailed result (tag "holy").
+    pub holy: bool,
 }
 
 pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
@@ -433,16 +484,18 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
         let mut category = "scored";
         let mut frame_crc = None;
         let mut pal = false;
+        let mut holy = false;
         for tag in parts {
             match tag {
                 "pal" => pal = true,
+                "holy" => holy = true,
                 "info" => category = "info",
                 "exclusive" => category = "exclusive",
                 t if t.starts_with("crc=") => frame_crc = u32::from_str_radix(&t[4..], 16).ok(),
                 _ => {}
             }
         }
-        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal });
+        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy });
     }
     out
 }
@@ -475,9 +528,13 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
                 continue;
             }
         }
-        let r = match e.frame_crc {
-            Some(crc) => run_frame_crc(&e.path, e.frames, crc),
-            None => run_test_rom_ex(&e.path, e.frames, None, e.pal),
+        let r = if e.holy {
+            run_holy_mapperel(&e.path, e.frames)
+        } else {
+            match e.frame_crc {
+                Some(crc) => run_frame_crc(&e.path, e.frames, crc),
+                None => run_test_rom_ex(&e.path, e.frames, None, e.pal),
+            }
         };
         if e.category == "scored" {
             scored += 1;

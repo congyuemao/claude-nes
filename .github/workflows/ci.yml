@@ -18,9 +18,7 @@ jobs:
       - name: Build headless runner
         run: cargo build --release -p nes-headless
       - name: Fetch public test ROMs
-        run: |
-          sh scripts/fetch-test-roms.sh
-          git clone --depth 1 https://github.com/100thCoin/AccuracyCoin.git test-roms/accuracycoin
+        run: sh scripts/fetch-test-roms.sh
       - name: nestest (cycle-exact CPU log comparison)
         run: ./target/release/nes-headless nestest test-roms/ntr/other/nestest.nes test-roms/ntr/other/nestest.log
       - name: Test ROM suite
