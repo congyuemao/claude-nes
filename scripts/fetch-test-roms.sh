@@ -17,4 +17,8 @@ if [ ! -d test-roms/holy-bin ]; then
     https://github.com/pinobatch/holy-mapperel/releases/download/v0.02/holy-mapperel-bin-0.02.7z
   (cd test-roms/holy-bin && (7z x -y holy.7z >/dev/null || tar -xf holy.7z))
 fi
+if [ ! -f test-roms/extra/full_nes_palette.nes ]; then
+  mkdir -p test-roms/extra
+  curl -sSL -o test-roms/extra/full_nes_palette.nes http://www.slack.net/~ant/nes-hacks/full_nes_palette.nes || true
+fi
 echo "test ROMs ready in test-roms/"

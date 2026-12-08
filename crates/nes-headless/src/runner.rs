@@ -124,6 +124,11 @@ fn force_pal_header(data: &mut [u8]) {
 }
 
 pub fn run_test_rom_ex(path: &Path, max_frames: u32, png_out: Option<&str>, pal: bool) -> TestResult {
+    run_test_rom_input(path, max_frames, png_out, pal, None)
+}
+
+pub fn run_test_rom_input(path: &Path, max_frames: u32, png_out: Option<&str>, pal: bool, input: Option<&str>) -> TestResult {
+    let script = input.map(parse_input).unwrap_or_default();
     let mut res = TestResult { path: path.to_path_buf(), status: Status::Timeout, text: String::new(), frames: 0, method: "?" };
     let data = match std::fs::read(path) {
         Ok(mut d) => {
@@ -149,7 +154,9 @@ pub fn run_test_rom_ex(path: &Path, max_frames: u32, png_out: Option<&str>, pal:
     let mut saw_signature = false;
     let mut last_screen = String::new();
     let mut stable_frames = 0;
+    prepare_devices(&mut nes, &script);
     for frame in 1..=max_frames {
+        apply_input(&mut nes, &script, frame);
         nes.run_frame();
         res.frames = frame;
         if blargg_signature(&nes) {
@@ -508,6 +515,11 @@ pub fn run_holy_mapperel(path: &Path, max_frames: u32) -> TestResult {
 
 /// Run a fixed number of frames and compare the CRC32 of the final frame.
 pub fn run_frame_crc(path: &Path, frames: u32, expected: u32) -> TestResult {
+    run_frame_crc_input(path, frames, expected, None)
+}
+
+pub fn run_frame_crc_input(path: &Path, frames: u32, expected: u32, input: Option<&str>) -> TestResult {
+    let script = input.map(parse_input).unwrap_or_default();
     let mut res =
         TestResult { path: path.to_path_buf(), status: Status::Timeout, text: String::new(), frames, method: "frame-crc" };
     let data = match std::fs::read(path) {
@@ -524,7 +536,9 @@ pub fn run_frame_crc(path: &Path, frames: u32, expected: u32) -> TestResult {
             return res;
         }
     };
-    for _ in 0..frames {
+    prepare_devices(&mut nes, &script);
+    for f in 0..frames {
+        apply_input(&mut nes, &script, f);
         nes.run_frame();
     }
     let crc = frame_crc(&nes);
@@ -551,8 +565,19 @@ pub fn save_png(nes: &Nes, path: &str) -> std::io::Result<()> {
     std::fs::write(path, crate::png::encode_rgb(WIDTH as u32, HEIGHT as u32, &rgb))
 }
 
-/// Input script: "frame=BUTTONS;frame=BUTTONS", buttons from A B S(elect) T(start) U D L R.
-fn parse_input(script: &str) -> Vec<(u32, u8)> {
+/// One scripted input change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Input {
+    /// Standard controller 1 buttons.
+    Pad(u8),
+    /// Arkanoid (Vaus) controller: port, knob position, fire button.
+    Knob(usize, u8, bool),
+}
+
+/// Input script: "frame=VALUE;frame=VALUE". VALUE is either controller-1
+/// buttons from A B S(elect) T(start) U D L R, or "K<port>:<knob>[F]" for an
+/// Arkanoid controller (knob 0-255, F = fire held).
+fn parse_input(script: &str) -> Vec<(u32, Input)> {
     let mut v = Vec::new();
     for part in script.split(';') {
         let mut it = part.splitn(2, '=');
@@ -560,8 +585,18 @@ fn parse_input(script: &str) -> Vec<(u32, u8)> {
             Some(f) => f,
             None => continue,
         };
+        let value = it.next().unwrap_or("").trim();
+        if let Some(knob) = value.strip_prefix('K') {
+            let fire = knob.ends_with('F');
+            let knob = knob.trim_end_matches('F');
+            let mut kp = knob.splitn(2, ':');
+            let port = kp.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let pos = kp.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            v.push((f, Input::Knob(port, pos, fire)));
+            continue;
+        }
         let mut b = 0u8;
-        for ch in it.next().unwrap_or("").chars() {
+        for ch in value.chars() {
             b |= match ch.to_ascii_uppercase() {
                 'A' => 0x01,
                 'B' => 0x02,
@@ -574,20 +609,41 @@ fn parse_input(script: &str) -> Vec<(u32, u8)> {
                 _ => 0,
             };
         }
-        v.push((f, b));
+        v.push((f, Input::Pad(b)));
     }
     v.sort_by_key(|x| x.0);
     v
+}
+
+/// Plug in the Arkanoid controller on every port the script turns its knob on.
+fn prepare_devices(nes: &mut Nes, script: &[(u32, Input)]) {
+    for &(_, i) in script {
+        if let Input::Knob(port, ..) = i {
+            nes.set_device(port, nes_core::InputDevice::Vaus);
+        }
+    }
+}
+
+/// Apply the latest scripted state of each device at `frame`.
+fn apply_input(nes: &mut Nes, script: &[(u32, Input)], frame: u32) {
+    let latest = |pick: &dyn Fn(Input) -> bool| script.iter().rev().find(|(sf, i)| *sf <= frame && pick(*i)).map(|x| x.1);
+    if let Some(Input::Pad(b)) = latest(&|i| matches!(i, Input::Pad(_))) {
+        nes.set_buttons(0, b);
+    }
+    for port in 0..2 {
+        if let Some(Input::Knob(_, pos, fire)) = latest(&|i| matches!(i, Input::Knob(p, ..) if p == port)) {
+            nes.set_vaus(port, pos, fire);
+        }
+    }
 }
 
 pub fn screenshot(rom: &Path, frames: u32, out: &str, input: Option<&str>) -> Result<(), String> {
     let data = std::fs::read(rom).map_err(|e| e.to_string())?;
     let mut nes = Nes::from_rom(&data)?;
     let script = input.map(parse_input).unwrap_or_default();
+    prepare_devices(&mut nes, &script);
     for f in 0..frames {
-        if let Some(&(_, b)) = script.iter().rev().find(|(sf, _)| *sf <= f) {
-            nes.set_buttons(0, b);
-        }
+        apply_input(&mut nes, &script, f);
         nes.run_frame();
     }
     save_png(&nes, out).map_err(|e| e.to_string())?;
@@ -619,6 +675,8 @@ pub struct SuiteEntry {
     /// volume_tests: compare relative channel levels with a hardware reference file
     /// (tag "volume=<file relative to the suite>").
     pub volume_ref: Option<PathBuf>,
+    /// Scripted controller input "frame=BUTTONS;..." (tag "input=...").
+    pub input: Option<String>,
 }
 
 pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
@@ -645,9 +703,11 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
         let mut mixer = false;
         let mut accept: Vec<String> = Vec::new();
         let mut volume_ref: Option<PathBuf> = None;
+        let mut input: Option<String> = None;
         for tag in parts {
             match tag {
                 "mixer" => mixer = true,
+                t if t.starts_with("input=") => input = Some(t[6..].to_string()),
                 t if t.starts_with("volume=") => volume_ref = Some(base.join(&t[7..])),
                 t if t.starts_with("accept=") => accept = t[7..].split(',').map(|x| x.to_string()).collect(),
                 "pal" => pal = true,
@@ -658,7 +718,7 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
                 _ => {}
             }
         }
-        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy, mixer, accept, volume_ref });
+        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy, mixer, accept, volume_ref, input });
     }
     out
 }
@@ -705,8 +765,8 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
             run_holy_mapperel(&e.path, e.frames)
         } else {
             match e.frame_crc {
-                Some(crc) => run_frame_crc(&e.path, e.frames, crc),
-                None => run_test_rom_ex(&e.path, e.frames, None, e.pal),
+                Some(crc) => run_frame_crc_input(&e.path, e.frames, crc, e.input.as_deref()),
+                None => run_test_rom_input(&e.path, e.frames, None, e.pal, e.input.as_deref()),
             }
         };
         if e.category == "scored" {

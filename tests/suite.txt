@@ -122,6 +122,9 @@
 ../test-roms/ntr/apu_mixer/noise.nes 1800 mixer info
 # APU channel balance vs. hardware recording
 ../test-roms/ntr/volume_tests/volumes.nes 2700 volume=volume_reference_nes001.txt
+# Controller (scripted button presses)
+../test-roms/ntr/read_joy3/test_buttons.nes 900 input=120=A;126=;160=B;166=;200=S;206=;240=T;246=;280=U;286=;320=D;326=;360=L;366=;400=R;406=
+../test-roms/ntr/read_joy3/thorough_test.nes 1800
 # DMA
 ../test-roms/ntr/dmc_dma_during_read4/dma_2007_read.nes 600 accept=159A7A8F,5E3DF9C4
 ../test-roms/ntr/dmc_dma_during_read4/dma_2007_write.nes 1200
@@ -187,6 +190,20 @@
 ../test-roms/ntr/mmc3_test/4-scanline_timing.nes 1200
 ../test-roms/ntr/mmc3_test/5-MMC3.nes 1200
 ../test-roms/ntr/mmc3_test/6-MMC6.nes 1200
+# PPU/visual demos: on-screen result verified by inspection against each ROM's documentation, then locked by frame CRC
+../test-roms/ntr/nmi_sync/demo_ntsc.nes 300 crc=A56F8991
+../test-roms/ntr/scanline/scanline.nes 300 crc=8191B222
+../test-roms/ntr/scrolltest/scroll.nes 300 crc=45F4C895
+../test-roms/ntr/full_palette/flowing_palette.nes 300 crc=79F582EF
+../test-roms/ntr/full_palette/full_palette_smooth.nes 300 crc=B7B75AAE
+../test-roms/ntr/dpcmletterbox/dpcmletterbox.nes 300 crc=29A76066
+../test-roms/ntr/exram/mmc5exram.nes 300 crc=72F9E21E
+../test-roms/ntr/nmi_sync/demo_ntsc.nes 301 crc=4546B7D9
+../test-roms/extra/full_nes_palette.nes 300 crc=E0FE9242
+../test-roms/ntr/other/nestest.nes 200 crc=3978E584 input=60=T;66=
+../test-roms/ntr/other/nestest.nes 400 crc=EFDC070B input=60=T;66=;200=S;206=;230=T;236=
+../test-roms/ntr/PaddleTest3/PaddleTest.nes 90 crc=C7E1815F input=0=K0:100
+../test-roms/ntr/PaddleTest3/PaddleTest.nes 240 crc=F1CB57DF input=0=K0:100;120=K0:197F
 # Mappers (Holy Mapperel board tests)
 ../test-roms/holy-bin/testroms/M0_P32K_C8K_V.nes 3000 holy
 ../test-roms/holy-bin/testroms/M0_P32K_CR32K_V.nes 3000 holy
