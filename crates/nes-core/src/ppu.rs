@@ -807,6 +807,16 @@ impl Ppu {
     }
 
     fn clock_sprites(&mut self) -> Option<(u8, u8, bool)> {
+        // Fast path: with every pattern byte clear no slot can output a pixel
+        // and shifting changes nothing; only the X counters advance.
+        if self.slots.iter().all(|slot| slot.lo | slot.hi == 0) {
+            for slot in &mut self.slots {
+                let counting = slot.counting;
+                slot.x = slot.x.saturating_sub(counting as u8);
+                slot.counting = counting & (slot.x != 0);
+            }
+            return None;
+        }
         let mut pixel = None;
         for slot in &mut self.slots {
             if slot.counting {
