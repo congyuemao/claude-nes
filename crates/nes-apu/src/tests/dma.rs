@@ -247,5 +247,7 @@ fn power_and_reset_timing_preserve_mode_and_triangle_phase() {
     assert!(!apu.irq());
     apu.clock();
     assert!(apu.irq());
-    assert_eq!(apu.output(), 0.0);
+    // Power-on output: only the idle triangle DAC (15) contributes.
+    let x = 15.0f32 / 8227.0;
+    assert!((apu.output() - 159.79 * x / (1.0 + 100.0 * x)).abs() < 1e-6);
 }

@@ -367,25 +367,25 @@ fn triangle_linear_reload_ultrasonic_timer_and_held_dac() {
     tri.write(3, 0x18, false);
     tri.length.commit();
     tri.tick();
-    assert_eq!(tri.output(), 0);
+    assert_eq!(tri.output(), 15);
     tri.quarter_frame();
     tri.tick();
-    assert_eq!(tri.output(), 1);
+    assert_eq!(tri.output(), 14);
     tri.quarter_frame();
     tri.write(0, 1, false);
     tri.quarter_frame(); // One final reload, then clear reload flag.
     for _ in 0..3 {
         tri.tick();
     }
-    assert_eq!(tri.output(), 4);
+    assert_eq!(tri.output(), 11);
     tri.quarter_frame();
     tri.tick();
-    assert_eq!(tri.output(), 4);
+    assert_eq!(tri.output(), 11);
     tri.write(3, 0, false);
     tri.quarter_frame();
     tri.length.enable(false);
     tri.tick();
-    assert_eq!(tri.output(), 4);
+    assert_eq!(tri.output(), 11);
 }
 
 #[test]

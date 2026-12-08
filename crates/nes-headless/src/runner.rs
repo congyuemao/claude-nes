@@ -308,6 +308,66 @@ pub fn run_accuracycoin(rom: &Path, table: &Path, json: Option<&str>, md: Option
     ExitCode::SUCCESS
 }
 
+/// blargg's apu_mixer tests beep, play a channel's tone together with the inverse
+/// waveform on the DMC DAC, then beep again. With correct relative volumes and
+/// non-linear mixing the middle part cancels to near silence. We measure the loudest
+/// 100 ms window between the beeps and require it to stay below 10% of the beep level.
+pub fn run_apu_mixer(path: &Path, frames: u32) -> TestResult {
+    let mut res = TestResult { path: path.to_path_buf(), status: Status::Timeout, text: String::new(), frames, method: "audio" };
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(e) => {
+            res.status = Status::Error(e.to_string());
+            return res;
+        }
+    };
+    let mut nes = match Nes::from_rom(&data) {
+        Ok(n) => n,
+        Err(e) => {
+            res.status = Status::Error(e);
+            return res;
+        }
+    };
+    nes.enable_audio(48_000);
+    let mut samples = Vec::new();
+    for _ in 0..frames {
+        nes.run_frame();
+        nes.take_audio(&mut samples);
+    }
+    let rms: Vec<f64> = samples
+        .chunks(4800)
+        .map(|w| (w.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / w.len() as f64).sqrt())
+        .collect();
+    let loud: Vec<usize> = (0..rms.len()).filter(|&i| rms[i] > 0.02).collect();
+    if loud.len() < 2 {
+        res.status = Status::Fail(2);
+        res.text = "beeps not found".into();
+        return res;
+    }
+    // First beep cluster and last beep cluster.
+    let mut first_end = loud[0];
+    while loud.contains(&(first_end + 1)) {
+        first_end += 1;
+    }
+    // The closing beep: the next loud window at least 0.5 s after the opening beep
+    // (a beep itself can contain short dips between its notes).
+    let last_start = match loud.iter().copied().find(|&i| i > first_end + 5) {
+        Some(i) => i,
+        None => {
+            res.status = Status::Fail(2);
+            res.text = "closing beep not found".into();
+            return res;
+        }
+    };
+    let beep = rms[loud[0]..=first_end].iter().cloned().fold(0.0, f64::max);
+    let mid = if last_start > first_end + 4 { &rms[first_end + 2..last_start - 1] } else { &[][..] };
+    let residual = mid.iter().cloned().fold(0.0, f64::max);
+    let ratio = residual / beep.max(1e-9);
+    res.text = format!("beep RMS {beep:.4}, max residual RMS {residual:.4} ({:.1}% of beep)", ratio * 100.0);
+    res.status = if !mid.is_empty() && ratio < 0.10 { Status::Pass } else { Status::Fail(1) };
+    res
+}
+
 /// Holy Mapperel (https://github.com/pinobatch/holy-mapperel): the ROM detects the board,
 /// tests PRG/CHR/WRAM/IRQ and prints the detected mapper number plus a 4-digit detailed
 /// result ("0000" = everything as expected). The expected mapper comes from the file name
@@ -462,6 +522,8 @@ pub struct SuiteEntry {
     pub pal: bool,
     /// Holy Mapperel ROM: grade the on-screen mapper number and detailed result (tag "holy").
     pub holy: bool,
+    /// blargg apu_mixer ROM: measure that the tone and its DMC inverse cancel (tag "mixer").
+    pub mixer: bool,
 }
 
 pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
@@ -485,8 +547,10 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
         let mut frame_crc = None;
         let mut pal = false;
         let mut holy = false;
+        let mut mixer = false;
         for tag in parts {
             match tag {
+                "mixer" => mixer = true,
                 "pal" => pal = true,
                 "holy" => holy = true,
                 "info" => category = "info",
@@ -495,7 +559,7 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
                 _ => {}
             }
         }
-        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy });
+        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy, mixer });
     }
     out
 }
@@ -528,7 +592,9 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
                 continue;
             }
         }
-        let r = if e.holy {
+        let r = if e.mixer {
+            run_apu_mixer(&e.path, e.frames)
+        } else if e.holy {
             run_holy_mapperel(&e.path, e.frames)
         } else {
             match e.frame_crc {

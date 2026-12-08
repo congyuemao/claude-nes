@@ -3,9 +3,14 @@ use super::*;
 #[test]
 fn mixer_combines_nonlinear_dac_groups() {
     let mut apu = Apu::new(Region::Ntsc);
-    assert_eq!(apu.output(), 0.0);
+    // At power-on the triangle DAC idles at 15 (sequencer step 0).
+    let tnd = |t: f32, n: f32, d: f32| {
+        let x = t / 8227.0 + n / 12241.0 + d / 22638.0;
+        159.79 * x / (1.0 + 100.0 * x)
+    };
+    assert!((apu.output() - tnd(15.0, 0.0, 0.0)).abs() < 1e-6);
     apu.write(0x4011, 0xff);
-    let dmc = 159.79 / (22638.0 / 127.0 + 100.0);
+    let dmc = tnd(15.0, 0.0, 127.0);
     assert!((apu.output() - dmc).abs() < 1e-6);
     apu.write(0x4015, 3);
     for base in [0x4000, 0x4004] {

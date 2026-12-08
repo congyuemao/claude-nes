@@ -115,6 +115,11 @@
 ../test-roms/ntr/dmc_tests/latency.nes 1200 info
 ../test-roms/ntr/dmc_tests/status.nes 1200 info
 ../test-roms/ntr/dmc_tests/status_irq.nes 1200 info
+# APU mixing (audio measured: tone vs. inverse DMC must cancel)
+../test-roms/ntr/apu_mixer/square.nes 1800 mixer
+../test-roms/ntr/apu_mixer/triangle.nes 900 mixer
+../test-roms/ntr/apu_mixer/dmc.nes 900 mixer
+../test-roms/ntr/apu_mixer/noise.nes 1800 mixer info
 # DMA
 ../test-roms/ntr/dmc_dma_during_read4/dma_2007_read.nes 1200 info
 ../test-roms/ntr/dmc_dma_during_read4/dma_2007_write.nes 1200

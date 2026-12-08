@@ -57,12 +57,14 @@ impl Triangle {
     }
 
     pub(crate) fn output(&self) -> u8 {
-        // State zero is the zero immediately before the ascending ramp.
-        // Gating the sequencer leaves the DAC at its last value.
+        // Sequence 15, 14, ..., 0, 0, 1, ..., 15 (nesdev "APU Triangle"). At power-on the
+        // sequencer is at step 0, so the DAC idles at 15 - which matters even while the
+        // channel is silent, because it shifts the non-linear tnd mix of noise and DMC
+        // (blargg apu_mixer tests rely on this). Gating leaves the DAC at its last value.
         if self.phase < 16 {
-            self.phase
+            15 - self.phase
         } else {
-            31 - self.phase
+            self.phase - 16
         }
     }
 }
