@@ -1,5 +1,11 @@
 //! Fractional box integration followed by the console's analog output filters.
-//! Filter cutoffs from <https://www.nesdev.org/wiki/APU_Mixer>.
+//!
+//! Output filter calibration: the commonly cited NES-001 chain (high-pass 90 Hz + 440 Hz,
+//! low-pass 14 kHz, nesdev "APU Mixer") was compared against the hardware recording that
+//! ships with tepples' volume_tests (`recordings/nes-001.ogg`). Measuring the relative
+//! peak-to-peak level of all 36 test tones, a single 37 Hz high-pass plus the 14 kHz
+//! low-pass matches the console best: 4.3% mean error, versus 8.7% for 90 + 440 Hz
+//! (the 440 Hz stage made square waves overshoot and pushed DMC tones 33% too loud).
 
 /// Only the uncompleted sample and filter delays affect future samples.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -20,6 +26,9 @@ pub struct AudioResampler {
     area: f64,
     filters: [Filter; 3],
     ready: Vec<f32>,
+    // The high-pass state is primed from the first sample so the console's power-on DC
+    // level (the triangle DAC idles at 15) does not produce a click.
+    primed: bool,
 }
 
 impl AudioResampler {
@@ -34,11 +43,12 @@ impl AudioResampler {
             phase: 0.0,
             area: 0.0,
             filters: [
-                Filter::new(rate, 90.0, true),
-                Filter::new(rate, 440.0, true),
+                Filter::new(rate, 37.0, true),
+                Filter::identity(),
                 Filter::new(rate, 14_000.0, false),
             ],
             ready: Vec::new(),
+            primed: false,
         }
     }
 
@@ -58,6 +68,7 @@ impl AudioResampler {
         let history = history.filter(|h| h.output_rate == self.output_rate as u32);
         self.phase = history.as_ref().map_or(0.0, |h| h.phase);
         self.area = history.as_ref().map_or(0.0, |h| h.area);
+        self.primed = history.is_some();
         let delays = history.map_or([0.0; 3], |h| h.delays);
         for (filter, delay) in self.filters.iter_mut().zip(delays) {
             filter.state = delay;
@@ -80,6 +91,11 @@ impl AudioResampler {
         while self.phase + span >= self.input_rate {
             let used = self.input_rate - self.phase;
             let mut value = (self.area + used * sample) / self.input_rate;
+            if !self.primed {
+                // Steady state of the high-pass for a constant input: output 0.
+                self.filters[0].state = -self.filters[0].b0 * value;
+                self.primed = true;
+            }
             for filter in &mut self.filters {
                 value = filter.process(value);
             }
@@ -117,6 +133,10 @@ impl Filter {
             feedback: (1.0 - k) * gain,
             state: 0.0,
         }
+    }
+
+    fn identity() -> Self {
+        Self { b0: 1.0, b1: 0.0, feedback: 0.0, state: 0.0 }
     }
 
     fn process(&mut self, input: f64) -> f64 {

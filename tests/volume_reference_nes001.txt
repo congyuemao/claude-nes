@@ -1,0 +1,39 @@
+# Relative tone levels from volume_tests/recordings/nes-001.ogg (hardware recording),
+# measured as robust peak-to-peak (95th-5th percentile of the middle 60% of each tone),
+# normalised by tone 3 of pass 1 (square 1, 50% duty). Pass p: DMC held at 0/48/96.
+0.8532  # p1 sq1 12.5%
+0.9730  # p1 sq1 25%
+1.0000  # p1 sq1 50%
+0.9598  # p1 sq1 75%
+1.4716  # p1 sq1+2 12.5%
+1.7185  # p1 sq1+2 25%
+1.7751  # p1 sq1+2 50%
+1.7064  # p1 sq1+2 75%
+1.8615  # p1 triangle
+0.5778  # p1 noise long
+0.6203  # p1 noise short
+1.3577  # p1 dmc amp30
+0.8515  # p2 sq1 12.5%
+0.9512  # p2 sq1 25%
+0.9828  # p2 sq1 50%
+0.9460  # p2 sq1 75%
+1.4455  # p2 sq1+2 12.5%
+1.6917  # p2 sq1+2 25%
+1.7453  # p2 sq1+2 50%
+1.6791  # p2 sq1+2 75%
+1.2386  # p2 triangle
+0.4403  # p2 noise long
+0.5121  # p2 noise short
+0.9996  # p2 dmc amp30
+0.8380  # p3 sq1 12.5%
+0.9441  # p3 sq1 25%
+0.9699  # p3 sq1 50%
+0.9359  # p3 sq1 75%
+1.4322  # p3 sq1+2 12.5%
+1.6912  # p3 sq1+2 25%
+1.7277  # p3 sq1+2 50%
+1.6717  # p3 sq1+2 75%
+0.9190  # p3 triangle
+0.2937  # p3 noise long
+0.2801  # p3 noise short
+0.6532  # p3 dmc amp30

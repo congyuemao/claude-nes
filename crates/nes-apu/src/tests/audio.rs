@@ -35,7 +35,9 @@ fn one_second_at_48_khz_and_dc_rejection() {
         resampler.drain(&mut out);
         assert_eq!(out.len(), 48001);
         assert_eq!(out[0], -7.0);
-        assert!(out[1] > 0.0);
+        // The high-pass is primed from the first output, so a constant (power-on) DC
+        // level produces silence instead of a click.
+        assert!(out[1].abs() < 1e-6);
         assert!(out.iter().all(|x| x.is_finite()));
         assert!(out.last().unwrap().abs() < 1e-6);
         resampler.drain(&mut out);
@@ -73,7 +75,7 @@ fn fractional_box_integration_and_rate_change_preserve_partial_bins() {
 #[test]
 fn filters_have_the_requested_host_rate_response() {
     let rate = 48000.0;
-    for freq in [90.0, 440.0, 14000.0] {
+    for freq in [37.0, 440.0, 14000.0] {
         let mut resampler = AudioResampler::new(rate, rate as u32);
         for i in 0..48000 {
             resampler.push((std::f64::consts::TAU * freq * i as f64 / rate).sin() as f32);
@@ -82,11 +84,12 @@ fn filters_have_the_requested_host_rate_response() {
         resampler.drain(&mut out);
         let power: f64 = out[24000..].iter().map(|&s| f64::from(s).powi(2)).sum();
         let gain = (2.0 * power / 24000.0).sqrt();
-        // Evaluate the three analog responses at the bilinear-warped frequency.
+        // Evaluate the analog responses (37 Hz high-pass, 14 kHz low-pass; see the
+        // calibration note in resampler.rs) at the bilinear-warped frequency.
         let warp = |f: f64| (std::f64::consts::PI * f / rate).tan();
         let w = warp(freq);
         let hp = |f| w / w.hypot(warp(f));
         let lp = |f| warp(f) / w.hypot(warp(f));
-        assert!((gain - hp(90.0) * hp(440.0) * lp(14000.0)).abs() < 1e-5);
+        assert!((gain - hp(37.0) * lp(14000.0)).abs() < 1e-5);
     }
 }

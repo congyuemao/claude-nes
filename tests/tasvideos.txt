@@ -39,7 +39,7 @@
 ../test-roms/ntr/dmc_tests/status_irq.nes 3600
 ../test-roms/ntr/dmc_tests/status.nes 3600
 ../test-roms/ntr/dpcmletterbox/dpcmletterbox.nes 3600 visual
-../test-roms/ntr/volume_tests/volumes.nes 3600 visual
+../test-roms/ntr/volume_tests/volumes.nes 2700 volume=volume_reference_nes001.txt
 # TASVideos: CPU tests
 ../test-roms/ntr/blargg_nes_cpu_test5/cpu.nes 3600
 ../test-roms/ntr/blargg_nes_cpu_test5/official.nes 3600

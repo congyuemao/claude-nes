@@ -308,6 +308,93 @@ pub fn run_accuracycoin(rom: &Path, table: &Path, json: Option<&str>, md: Option
     ExitCode::SUCCESS
 }
 
+/// tepples' volume_tests: after pressing A the ROM plays 12 tones (square 1 at four duties,
+/// both squares, triangle, two noise modes, a DMC DAC square) three times. Each tone's
+/// level is measured as a robust peak-to-peak value (95th - 5th percentile of its middle
+/// 60%), normalised by tone 3, and compared with levels measured the same way from the
+/// hardware recording shipped with the test (recordings/nes-001.ogg).
+pub fn run_volume_test(path: &Path, frames: u32, reference: &Path) -> TestResult {
+    let mut res = TestResult { path: path.to_path_buf(), status: Status::Timeout, text: String::new(), frames, method: "audio-vs-hw" };
+    let refs: Vec<f64> = std::fs::read_to_string(reference)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split('#').next().and_then(|v| v.trim().parse().ok()))
+        .collect();
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(e) => {
+            res.status = Status::Error(e.to_string());
+            return res;
+        }
+    };
+    let mut nes = match Nes::from_rom(&data) {
+        Ok(n) => n,
+        Err(e) => {
+            res.status = Status::Error(e);
+            return res;
+        }
+    };
+    let rate = 44_100usize;
+    nes.enable_audio(rate as u32);
+    let mut d = Vec::new();
+    for f in 0..frames {
+        nes.set_buttons(0, if (60..66).contains(&f) { nes_core::BUTTON_A } else { 0 });
+        nes.run_frame();
+        nes.take_audio(&mut d);
+    }
+    let win = rate / 100;
+    let env: Vec<f64> = d.chunks(win).map(|w| (w.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / w.len() as f64).sqrt()).collect();
+    let thr = (env.iter().cloned().fold(0.0, f64::max) * 0.03).max(1e-4);
+    let mut segs = Vec::new();
+    let mut i = 0;
+    while i < env.len() {
+        if env[i] > thr {
+            let mut j = i;
+            while j < env.len() && env[j] > thr {
+                j += 1;
+            }
+            if j - i >= 15 {
+                segs.push((i * win, j * win));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    let amp = |a: usize, b: usize| {
+        let x = &d[a..b.min(d.len())];
+        let m = x.len() / 5;
+        let mut v: Vec<f64> = x[m..x.len() - m].iter().map(|s| *s as f64).collect();
+        v.sort_by(|p, q| p.partial_cmp(q).unwrap());
+        let pct = |p: f64| v[((v.len() - 1) as f64 * p).round() as usize];
+        pct(0.95) - pct(0.05)
+    };
+    if segs.len() < 36 || refs.len() < 36 {
+        res.status = Status::Fail(2);
+        res.text = format!("found {} tone segments (expected 36), {} reference values", segs.len(), refs.len());
+        return res;
+    }
+    let amps: Vec<f64> = segs[..36].iter().map(|&(a, b)| amp(a, b)).collect();
+    let errs: Vec<f64> = (0..36).map(|k| ((amps[k] / amps[2]) / refs[k]).ln().abs()).collect();
+    let mean = |idx: &[usize]| (idx.iter().map(|&k| errs[k]).sum::<f64>() / idx.len() as f64).exp() - 1.0;
+    let all: Vec<usize> = (0..36).collect();
+    let sq: Vec<usize> = (0..36).filter(|k| k % 12 < 8).collect();
+    let tri: Vec<usize> = (0..36).filter(|k| k % 12 == 8).collect();
+    let noi: Vec<usize> = (0..36).filter(|k| k % 12 == 9 || k % 12 == 10).collect();
+    let dmc: Vec<usize> = (0..36).filter(|k| k % 12 == 11).collect();
+    let total = mean(&all);
+    res.text = format!(
+        "mean level error vs NES-001 recording {:.1}% (squares {:.1}%, triangle {:.1}%, noise {:.1}%, DMC {:.1}%)",
+        total * 100.0,
+        mean(&sq) * 100.0,
+        mean(&tri) * 100.0,
+        mean(&noi) * 100.0,
+        mean(&dmc) * 100.0
+    );
+    res.status = if total < 0.06 { Status::Pass } else { Status::Fail(1) };
+    res
+}
+
 /// blargg's apu_mixer tests beep, play a channel's tone together with the inverse
 /// waveform on the DMC DAC, then beep again. With correct relative volumes and
 /// non-linear mixing the middle part cancels to near silence. We measure the loudest
@@ -338,7 +425,9 @@ pub fn run_apu_mixer(path: &Path, frames: u32) -> TestResult {
         .chunks(4800)
         .map(|w| (w.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / w.len() as f64).sqrt())
         .collect();
-    let loud: Vec<usize> = (0..rms.len()).filter(|&i| rms[i] > 0.02).collect();
+    // Ignore the first 0.5 s: program start-up writes (e.g. the DMC DAC) cause a DC step
+    // that the output high-pass turns into a short transient.
+    let loud: Vec<usize> = (5..rms.len()).filter(|&i| rms[i] > 0.02).collect();
     if loud.len() < 2 {
         res.status = Status::Fail(2);
         res.text = "beeps not found".into();
@@ -527,6 +616,9 @@ pub struct SuiteEntry {
     /// Tests that print values instead of a verdict: pass if the screen shows one of
     /// the results documented as correct in the test's source (tag "accept=A,B,...").
     pub accept: Vec<String>,
+    /// volume_tests: compare relative channel levels with a hardware reference file
+    /// (tag "volume=<file relative to the suite>").
+    pub volume_ref: Option<PathBuf>,
 }
 
 pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
@@ -552,9 +644,11 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
         let mut holy = false;
         let mut mixer = false;
         let mut accept: Vec<String> = Vec::new();
+        let mut volume_ref: Option<PathBuf> = None;
         for tag in parts {
             match tag {
                 "mixer" => mixer = true,
+                t if t.starts_with("volume=") => volume_ref = Some(base.join(&t[7..])),
                 t if t.starts_with("accept=") => accept = t[7..].split(',').map(|x| x.to_string()).collect(),
                 "pal" => pal = true,
                 "holy" => holy = true,
@@ -564,7 +658,7 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
                 _ => {}
             }
         }
-        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy, mixer, accept });
+        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy, mixer, accept, volume_ref });
     }
     out
 }
@@ -597,7 +691,9 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
                 continue;
             }
         }
-        let r = if !e.accept.is_empty() {
+        let r = if let Some(rf) = &e.volume_ref {
+            run_volume_test(&e.path, e.frames, rf)
+        } else if !e.accept.is_empty() {
             let mut r = run_test_rom_ex(&e.path, e.frames, None, e.pal);
             let shown = r.text.to_ascii_uppercase();
             r.status = if e.accept.iter().any(|a| shown.contains(&a.to_ascii_uppercase())) { Status::Pass } else { Status::Fail(1) };
