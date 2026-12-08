@@ -1,9 +1,9 @@
 # claude-nes（中文说明）
 
 一个**由 AI 从零编写**的周期级精确红白机（NES / Famicom）模拟器，用 Rust 写成。
-架构设计和 CPU、PPU、总线时序、测试框架由 Claude（Anthropic）编写；APU、大部分卡带芯片、
-桌面版和网页版由 OpenAI Codex 作为助手编写，Codex 还做了一轮独立代码审查，问题均已修复。
-整个项目在 2026-12-09 一夜之间完成。
+架构设计和 CPU、PPU、总线时序、测试框架、按真机录音校准声音由 Claude（Anthropic）完成；APU、大部分卡带芯片、
+桌面版和网页版、即时存档、光枪和打砖块旋钮手柄、NTSC 电视滤镜由 OpenAI Codex 作为助手编写，
+Codex 还做了一轮独立代码审查，问题均已修复。整个项目在 2026-12-09 一夜之间完成。
 
 ## 成绩单
 
@@ -13,18 +13,44 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 | 考核 | 结果 | 说明 |
 |---|---|---|
 | nestest（CPU 全部官方 + 非官方指令） | **8991 / 8991 行完全一致**，连每条指令的周期数都一致 | 与标准日志逐行对比 |
-| 测试 ROM 合集（blargg 等业内通用考卷） | **202 / 202 道计分考卷全部通过** | 共运行 211 个 ROM，分类见下 |
-| Holy Mapperel（卡带芯片考卷：换页、存档 RAM、CHR、IRQ） | **40 / 40 全部通过** | v0.02 发布版的全部配置 |
+| 测试 ROM 合集（blargg 等业内通用考卷） | **227 / 227 道计分考卷全部通过** | 共运行 232 个 ROM，其中 5 个无法计分，原因见下 |
+| [TASVideos NES 精度考卷清单](https://tasvideos.org/EmulatorResources/NESAccuracyTests)（156 个 ROM） | **152 / 156** | 差的 4 个是只发声音的 `dmc_tests`（见下），我们照实算作未通过，不自称满分 |
 | AccuracyCoin（147 项硬件实测精度考卷，2025 年新出） | **147 / 147 满分** | 版本 `a4807f1`（2026-12-03），ROM SHA-1 `e7d784e0...` |
+| Holy Mapperel（卡带芯片考卷：换页、存档 RAM、CHR、IRQ） | **40 / 40 全部通过** | v0.02 发布版的全部配置 |
+| 声音和真机对比（volume_tests，36 个音） | 与 NES-001 真机录音相比，**各声道音量平均误差 4.4%** | 考卷自带的约 2010 年版本模拟器录音：FCEUX 9.5%，Nintendulator 17% |
 | 卡带芯片覆盖 | **118 种** | BootGod 卡带数据库（2017 快照）中 2028 条正版、121 条非授权卡带记录用到的所有芯片均已实现（100%）；注意“有芯片支持”不等于“每个游戏都验证过”，见局限说明 |
 | 日版扩展音源 | VRC6、VRC7（FM 合成）、Sunsoft 5B、Namco 163、MMC5 | |
-| 速度 | 本机约 270 帧/秒，浏览器（WebAssembly）约 200 帧/秒（全精度模式） | 实时速度为 60 帧/秒 |
+| 速度 | 本机约 4 倍实时速度（开声音 230–280 帧/秒），浏览器（WebAssembly）约 200 帧/秒（全精度模式） | 实时速度为 60 帧/秒 |
+
+### 考卷分类
+
+| 类别 | 结果 |
+|---|---|
+| CPU 指令、指令时序、中断、伪读写、复位 | 全部通过 |
+| PPU 垂直消隐 / NMI 时序、显存、开路总线、读缓冲、OAM | 全部通过 |
+| 精灵 0 碰撞（11 个）、精灵溢出（5 个，含时序） | 全部通过 |
+| APU（apu_test、blargg 2005 合集、APU 复位、PAL 制式 APU） | 全部通过 |
+| APU 混音（方波、三角波、DMC）：测试音和它的反相波形必须互相抵消，程序实测残余音量 | 全部通过（残余为提示音的 2–3%，标准是 10% 以内） |
+| 各声道音量和真机录音对比（volume_tests） | 通过（平均误差 4.4%，标准是 6% 以内） |
+| DMA（精灵 DMA 与 DMC DMA 冲突、读寄存器时的 DMA） | 全部通过 |
+| 手柄：read_joy3（程序模拟按键）、打砖块旋钮 PaddleTest3（程序模拟转动旋钮） | 全部通过 |
+| MMC3 / MMC3A / MMC6 中断 | 全部通过 |
+| 画面类演示（nmi_sync、scanline、滚屏、调色板、dpcmletterbox、mmc5exram、nestest 菜单、开 NTSC 滤镜的 tvpassfail） | 全部通过：先对照每个 ROM 的说明用眼睛核对最终画面，再用画面校验码锁定 |
+| Holy Mapperel 卡带考卷（40 种配置） | 全部通过 |
 
 ### 不计分的考卷及原因
 
-- `dmc_tests` 4 个、`dmc_dma_during_read4` 中的 2 个：这些 ROM 只打印数值，本身没有对错标准。
-- `6-MMC3_alt`、`5.MMC3_rev_A`、`6-MMC6`：考的是老版 MMC3A 或 MMC6 芯片，和新版 MMC3B/C 的行为互斥，任何模拟器都不可能同时通过，
-  而这些 ROM 的文件头无法标明芯片版本；对应新版的考卷我们全部通过。文件头标明（NES 2.0 子类型 4 / 1）时会使用对应行为。
+- `dmc_tests` 4 个：只发出声音，屏幕上不显示结果，我们也没找到可供对比的真机录音。程序能完整跑完。
+  这也正是 TASVideos 清单里我们没算通过的 4 个。
+- `apu_mixer/noise`：按设计噪音会渐强渐弱，其他混音考卷用的“两声提示音之间应当安静”的测量方法不适用。
+
+评分方式全部公开，不靠主观判断：ROM 自带结果码（blargg 的 `$6000` 协议）或屏幕上的结论文字；
+只打印数值的 ROM 对照其源码里写明的正确值（[tests/suite.txt](../tests/suite.txt) 中的 `accept=`）；
+混音和音量考卷用音频实测；只有画面输出的 ROM 用眼睛核对后记录的画面校验码。
+
+三个 MMC3 系列考卷（`6-MMC3_alt`、`5.MMC3_rev_A`、`6-MMC6`）考的是老版芯片，而它们的 iNES 文件头无法标明芯片版本。
+和其他模拟器的游戏数据库一样，[crates/nes-cart/src/db.rs](../crates/nes-cart/src/db.rs) 按 CRC32 识别这三个文件并设定芯片版本；
+NES 2.0 文件头可以直接标明（子类型 4 / 1）。
 
 ### 已知局限（照实说明）
 
@@ -39,7 +65,20 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 - **桌面版**：`cargo run --release -p nes-desktop -- 游戏.nes`，或者把 ROM 拖进窗口。
   方向键 = 十字键，X = A，Z = B，回车 = Start，Shift = Select，P = 暂停，Ctrl+R = 复位，按住 Tab = 快进。
   数字键 1–4 选择存档槽（默认 1），F5 存档，F8 读档，文件位于 ROM 旁的 `<rom>.state<N>`。
+  F6 把 2 号接口在手柄、光枪、打砖块旋钮之间切换，鼠标瞄准或转动，左键开火。F9 开关 NTSC 电视滤镜。
 - **网页版**：`node scripts/build-web.mjs`，然后用任意静态服务器打开 `dist/web/`，或直接打开 `dist/web-single/index.html`。
   支持拖入 .nes / .zip、键盘、手柄和手机触屏按键，电池存档保存在浏览器本地。F5 / F8 可存取即时存档，每个 ROM 在 IndexedDB 中有一个存档槽。
+  “输入”里可以给 2 号接口选光枪或旋钮，“显示”里可以打开 NTSC 滤镜（CRT 滤镜）。
+
+## 复现
+
+```sh
+sh scripts/fetch-test-roms.sh
+cargo build --release -p nes-headless
+./target/release/nes-headless nestest test-roms/ntr/other/nestest.nes test-roms/ntr/other/nestest.log
+./target/release/nes-headless suite tests/suite.txt
+./target/release/nes-headless suite tests/tasvideos.txt
+./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv
+```
 
 测试 ROM 和游戏 ROM 的版权归各自作者所有，本仓库不包含任何 ROM。

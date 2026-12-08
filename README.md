@@ -16,12 +16,14 @@ summary. Failures are listed, not hidden.
 | Benchmark | Result | Notes |
 |---|---|---|
 | **nestest** (CPU, official + unofficial opcodes) | **8991 / 8991 log lines match**, including cycle counts | compared line by line against the reference log |
-| **Test ROM suite** (blargg, kevtris, bisqwit, etc.) | **202 / 202 scored tests pass** | 211 ROMs run; see categories below |
-| **Holy Mapperel** (board tests: banking, WRAM, CHR RAM/ROM, IRQ) | **40 / 40 pass** | every configuration in release v0.02 |
+| **Test ROM suite** (blargg, kevtris, bisqwit, etc.) | **227 / 227 scored tests pass** | 232 ROMs run; 5 are not scorable, see below |
+| **[TASVideos NES accuracy tests](https://tasvideos.org/EmulatorResources/NESAccuracyTests)** (156 ROMs) | **152 / 156** | the 4 missing are `dmc_tests`, which only make sound (see below). We count them as not passed rather than claim them |
 | **AccuracyCoin** (147 hardware-verified tests) | **147 / 147** | version `a4807f1` (2026-12-03), ROM SHA-1 `e7d784e0...` |
+| **Holy Mapperel** (board tests: banking, WRAM, CHR RAM/ROM, IRQ) | **40 / 40 pass** | every configuration in release v0.02 |
+| **Sound vs. a real console** (volume_tests, 36 tones) | **4.4 % mean level error** against the NES-001 hardware recording | recordings bundled with the test, made with ~2010 emulator versions: FCEUX 9.5 %, Nintendulator 17 % |
 | **Mapper coverage** | **118 iNES mappers** | every board used by the 2,028 licensed and 121 unlicensed cartridge dumps in the BootGod NesCartDB 2017 snapshot (100 %) has an implementation; see limitations |
 | Expansion audio | VRC6, VRC7 (FM), Sunsoft 5B, Namco 163, MMC5 | |
-| Speed | ~270 fps native, ~200 fps in a browser (WebAssembly), with full accuracy | real time is 60 fps |
+| Speed | ~4x real time natively (230-280 fps with sound on the author's PC), ~200 fps in a browser (WebAssembly) | full accuracy; real time is 60 fps |
 
 ### Test ROM suite categories
 
@@ -34,18 +36,29 @@ summary. Failures are listed, not hidden.
 | PPU memory, open bus, read buffer, OAM read/stress | all pass |
 | Sprite 0 hit (11) and sprite overflow (5, incl. timing) | all pass |
 | APU (apu_test, blargg 2005 set, apu_reset, PAL APU tests) | all pass |
+| APU mixer (square, triangle, DMC): the test tone and its inverse must cancel; the residual is measured | all pass (residual 2-3 % of the beep, limit 10 %) |
+| APU channel balance against a hardware recording (volume_tests) | pass (4.4 % mean error, limit 6 %) |
 | DMA (sprdma_and_dmc_dma, DMC DMA during reads) | all pass |
-| MMC3 IRQ (mmc3_test, mmc3_test_2, mmc3_irq_tests) | all pass for the MMC3B/C revision |
+| Controllers: read_joy3 with scripted button presses, Arkanoid paddle (PaddleTest3) with a scripted knob | all pass |
+| MMC3 / MMC3A / MMC6 IRQ (mmc3_test, mmc3_test_2, mmc3_irq_tests) | all pass |
+| PPU / video demos (nmi_sync, scanline, scrolltest, palettes, dpcmletterbox, mmc5exram, nestest menu, tvpassfail with the NTSC filter) | all pass; each final frame was checked by eye against the ROM's documentation, then locked by CRC |
 | Holy Mapperel board tests (40 configurations) | all pass |
 
 Not scored, and why:
 
-- `dmc_tests/*` (4) and `dmc_dma_during_read4/{dma_2007_read,double_2007_read}` (2): these ROMs print
-  raw values without a pass/fail criterion. They run without errors.
-- `mmc3_test_2/6-MMC3_alt`, `mmc3_irq_tests/5.MMC3_rev_A` and `mmc3_test/6-MMC6`: they test the older MMC3A
-  chip or the MMC6, whose behavior is mutually exclusive with the MMC3B/C behavior tested by their siblings
-  (which pass) and cannot be selected from these ROMs' iNES headers. The variants are used when a NES 2.0
-  header names them (submapper 4 / 1).
+- `dmc_tests/*` (4): they make sounds and show nothing on screen, and we found no hardware recording to
+  compare against. They run to completion. They are also the 4 TASVideos tests we do not claim.
+- `apu_mixer/noise`: by design its noise fades in and out, so the silence measurement used for the other
+  mixer tests does not apply.
+
+How tests are graded, so nothing hides behind a judgment call: blargg's `$6000` result protocol or the
+on-screen verdict text where a ROM prints one; documented correct values (`accept=` in
+[tests/suite.txt](tests/suite.txt)) for ROMs that print numbers; audio measurements for the mixer and volume
+tests; and a frame CRC, recorded after an eye check, for ROMs whose only output is a picture.
+
+Three MMC3-family test ROMs (`6-MMC3_alt`, `5.MMC3_rev_A`, `6-MMC6`) test chip revisions that their iNES
+headers cannot name. Like the game databases in other emulators, [crates/nes-cart/src/db.rs](crates/nes-cart/src/db.rs)
+identifies them by CRC32 and sets the revision. NES 2.0 headers can name it directly (submapper 4 / 1).
 
 ### Known limitations
 
@@ -90,6 +103,7 @@ sh scripts/fetch-test-roms.sh
 cargo build --release -p nes-headless
 ./target/release/nes-headless nestest test-roms/ntr/other/nestest.nes test-roms/ntr/other/nestest.log
 ./target/release/nes-headless suite tests/suite.txt
+./target/release/nes-headless suite tests/tasvideos.txt
 # With Action 53 compo19.nes in test-roms/homebrew/a53-19/ as well:
 cargo test --release -p nes-core --test input_roms -- --ignored
 ./target/release/nes-headless statetest test-roms/homebrew/nova.nes 120
@@ -98,10 +112,12 @@ cargo test --release -p nes-core --test input_roms -- --ignored
 
 ## How it was built
 
-Claude designed the architecture and wrote the CPU, PPU, bus/DMA timing, the test harness and the
-integration. Codex (run as a background worker) wrote the APU, most mapper boards, the desktop and web
-frontends, fixed the APU/DMA AccuracyCoin items, and performed an independent code review whose findings
-were fixed. Every change was gated on the test ROMs above. See the commit history for the full timeline.
+Claude designed the architecture and wrote the CPU, PPU, bus/DMA timing, the test harness, the audio
+calibration against the hardware recording and the integration. Codex (run as a background worker) wrote
+the APU, most mapper boards, the desktop and web frontends, save states, the Zapper and Arkanoid
+controllers and the NTSC filter, fixed the APU/DMA AccuracyCoin items, and performed an independent code
+review whose findings were fixed. Every change was gated on the test ROMs above. See the commit history
+for the full timeline.
 
 Test ROMs are third-party works and are not included in this repository.
 

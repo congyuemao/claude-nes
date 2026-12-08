@@ -19,6 +19,6 @@ if [ ! -d test-roms/holy-bin ]; then
 fi
 if [ ! -f test-roms/extra/full_nes_palette.nes ]; then
   mkdir -p test-roms/extra
-  curl -sSL -o test-roms/extra/full_nes_palette.nes http://www.slack.net/~ant/nes-hacks/full_nes_palette.nes || true
+  curl -fsSL -o test-roms/extra/full_nes_palette.nes http://www.slack.net/~ant/nes-hacks/full_nes_palette.nes || true
 fi
 echo "test ROMs ready in test-roms/"
