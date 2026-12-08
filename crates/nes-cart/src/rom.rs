@@ -1,0 +1,369 @@
+//! iNES / NES 2.0 ROM image parsing.
+//!
+//! Reference: https://www.nesdev.org/wiki/INES and https://www.nesdev.org/wiki/NES_2.0
+
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mirroring {
+    Horizontal,
+    Vertical,
+    SingleScreenA,
+    SingleScreenB,
+    FourScreen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timing {
+    Ntsc,
+    Pal,
+    Multi,
+    Dendy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsoleType {
+    Nes,
+    VsSystem,
+    Playchoice10,
+    Extended(u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RomError {
+    TooShort,
+    BadMagic,
+    Truncated { expected: usize, actual: usize },
+    Unsupported(String),
+}
+
+impl fmt::Display for RomError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RomError::TooShort => write!(f, "file too short to be an NES ROM"),
+            RomError::BadMagic => write!(f, "not an iNES file (missing NES<1A> header)"),
+            RomError::Truncated { expected, actual } => {
+                write!(f, "ROM data truncated: header declares {expected} bytes, file has {actual}")
+            }
+            RomError::Unsupported(s) => write!(f, "unsupported: {s}"),
+        }
+    }
+}
+
+impl std::error::Error for RomError {}
+
+#[derive(Clone, Debug)]
+pub struct RomInfo {
+    pub mapper: u16,
+    pub submapper: u8,
+    pub mirroring: Mirroring,
+    pub battery: bool,
+    pub trainer: Option<Vec<u8>>,
+    pub prg_rom: Vec<u8>,
+    pub chr_rom: Vec<u8>,
+    /// Volatile PRG RAM size in bytes.
+    pub prg_ram_size: usize,
+    /// Battery-backed PRG RAM size in bytes.
+    pub prg_nvram_size: usize,
+    pub chr_ram_size: usize,
+    pub chr_nvram_size: usize,
+    pub timing: Timing,
+    pub console_type: ConsoleType,
+    pub nes2: bool,
+    pub misc_rom: Vec<u8>,
+    /// CRC32 of PRG ROM followed by CHR ROM (used for game database lookups).
+    pub crc32: u32,
+    /// Notes about header problems that were tolerated while parsing.
+    pub warnings: Vec<String>,
+}
+
+impl RomInfo {
+    /// Total PRG RAM (volatile + battery) a mapper should allocate.
+    pub fn total_prg_ram(&self) -> usize {
+        self.prg_ram_size + self.prg_nvram_size
+    }
+    pub fn total_chr_ram(&self) -> usize {
+        self.chr_ram_size + self.chr_nvram_size
+    }
+}
+
+fn nes2_rom_size(lsb: u8, msb_nibble: u8, unit: usize) -> usize {
+    if msb_nibble == 0x0F {
+        // Exponent-multiplier notation: EEEEEEMM
+        let exp = (lsb >> 2) as u32;
+        let mul = (lsb & 3) as usize * 2 + 1;
+        if exp >= 40 {
+            return usize::MAX;
+        }
+        (1usize << exp) * mul
+    } else {
+        (((msb_nibble as usize) << 8) | lsb as usize) * unit
+    }
+}
+
+fn shift_size(shift: u8) -> usize {
+    if shift == 0 {
+        0
+    } else {
+        64usize << shift
+    }
+}
+
+pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
+    if data.len() < 16 {
+        return Err(RomError::TooShort);
+    }
+    if &data[0..4] != b"NES\x1A" {
+        return Err(RomError::BadMagic);
+    }
+    let h = &data[0..16];
+    let mut warnings = Vec::new();
+    let nes2 = (h[7] & 0x0C) == 0x08;
+
+    let flags6 = h[6];
+    let flags7 = h[7];
+    let has_trainer = flags6 & 0x04 != 0;
+    let battery = flags6 & 0x02 != 0;
+    let four_screen = flags6 & 0x08 != 0;
+    let mirroring = if four_screen {
+        Mirroring::FourScreen
+    } else if flags6 & 0x01 != 0 {
+        Mirroring::Vertical
+    } else {
+        Mirroring::Horizontal
+    };
+
+    let mut mapper: u16;
+    let mut submapper = 0u8;
+    let prg_size;
+    let chr_size;
+    let mut prg_ram_size;
+    let mut prg_nvram_size = 0;
+    let mut chr_ram_size;
+    let mut chr_nvram_size = 0;
+    let timing;
+    let console_type;
+    let mut misc_count = 0usize;
+
+    if nes2 {
+        mapper = ((flags6 >> 4) as u16) | ((flags7 & 0xF0) as u16) | (((h[8] & 0x0F) as u16) << 8);
+        submapper = h[8] >> 4;
+        prg_size = nes2_rom_size(h[4], h[9] & 0x0F, 0x4000);
+        chr_size = nes2_rom_size(h[5], h[9] >> 4, 0x2000);
+        prg_ram_size = shift_size(h[10] & 0x0F);
+        prg_nvram_size = shift_size(h[10] >> 4);
+        chr_ram_size = shift_size(h[11] & 0x0F);
+        chr_nvram_size = shift_size(h[11] >> 4);
+        timing = match h[12] & 3 {
+            0 => Timing::Ntsc,
+            1 => Timing::Pal,
+            2 => Timing::Multi,
+            _ => Timing::Dendy,
+        };
+        console_type = match flags7 & 3 {
+            0 => ConsoleType::Nes,
+            1 => ConsoleType::VsSystem,
+            2 => ConsoleType::Playchoice10,
+            _ => ConsoleType::Extended(h[13] & 0x0F),
+        };
+        misc_count = (h[14] & 3) as usize;
+        let _ = misc_count;
+    } else {
+        // Archaic / iNES 1.0. Many old dumps have garbage ("DiskDude!") in bytes 7-15;
+        // if bytes 12-15 are not zero, ignore the upper mapper nibble from byte 7.
+        let dirty = h[12..16].iter().any(|&b| b != 0);
+        mapper = (flags6 >> 4) as u16;
+        if dirty {
+            warnings.push("dirty iNES header: ignored byte 7 upper mapper nibble".to_string());
+        } else {
+            mapper |= (flags7 & 0xF0) as u16;
+        }
+        prg_size = h[4] as usize * 0x4000;
+        chr_size = h[5] as usize * 0x2000;
+        // iNES 1.0 has no reliable RAM size info: give 8 KiB of PRG RAM by default.
+        prg_ram_size = 0x2000;
+        if battery {
+            prg_nvram_size = prg_ram_size;
+            prg_ram_size = 0;
+        }
+        chr_ram_size = if chr_size == 0 { 0x2000 } else { 0 };
+        timing = if !dirty && (h[9] & 1) != 0 { Timing::Pal } else { Timing::Ntsc };
+        console_type = if !dirty && (flags7 & 1) != 0 {
+            ConsoleType::VsSystem
+        } else if !dirty && (flags7 & 2) != 0 {
+            ConsoleType::Playchoice10
+        } else {
+            ConsoleType::Nes
+        };
+    }
+
+    if prg_size == usize::MAX || chr_size == usize::MAX {
+        return Err(RomError::Unsupported("absurd ROM size in header".into()));
+    }
+
+    let mut offset = 16usize;
+    let trainer = if has_trainer {
+        let t = data.get(offset..offset + 512).map(|s| s.to_vec());
+        offset += 512;
+        if t.is_none() {
+            warnings.push("trainer flag set but file too short".into());
+        }
+        t
+    } else {
+        None
+    };
+
+    let available = data.len().saturating_sub(offset);
+    let mut prg_rom;
+    let mut chr_rom;
+    if available >= prg_size + chr_size {
+        prg_rom = data[offset..offset + prg_size].to_vec();
+        offset += prg_size;
+        chr_rom = data[offset..offset + chr_size].to_vec();
+        offset += chr_size;
+    } else {
+        // Truncated dump. Tolerate it if at least some PRG is present: pad with $FF.
+        if available < 0x2000.min(prg_size) || prg_size == 0 {
+            return Err(RomError::Truncated { expected: prg_size + chr_size, actual: available });
+        }
+        warnings.push(format!(
+            "file truncated: header declares {} bytes of PRG+CHR, only {} present",
+            prg_size + chr_size,
+            available
+        ));
+        let p = available.min(prg_size);
+        prg_rom = data[offset..offset + p].to_vec();
+        prg_rom.resize(prg_size, 0xFF);
+        offset += p;
+        let c = data.len().saturating_sub(offset).min(chr_size);
+        chr_rom = data[offset..offset + c].to_vec();
+        chr_rom.resize(chr_size, 0xFF);
+        offset += c;
+    }
+
+    if prg_rom.is_empty() {
+        return Err(RomError::Unsupported("no PRG ROM".into()));
+    }
+
+    // iNES 1.0 heuristic: some headers claim a PRG size that is not a multiple of 8 KiB (never valid).
+    if prg_rom.len() % 0x2000 != 0 {
+        let padded = (prg_rom.len() + 0x1FFF) & !0x1FFF;
+        prg_rom.resize(padded, 0xFF);
+        warnings.push("PRG size not a multiple of 8 KiB; padded".into());
+    }
+    if !chr_rom.is_empty() && chr_rom.len() % 0x400 != 0 {
+        let padded = (chr_rom.len() + 0x3FF) & !0x3FF;
+        chr_rom.resize(padded, 0xFF);
+    }
+
+    let misc_rom = data.get(offset..).map(|s| s.to_vec()).unwrap_or_default();
+
+    if nes2 && chr_rom.is_empty() && chr_ram_size == 0 && chr_nvram_size == 0 {
+        // Header says no CHR at all; give 8 KiB CHR RAM so the cart can still work.
+        chr_ram_size = 0x2000;
+        warnings.push("NES 2.0 header has no CHR ROM or RAM; assuming 8 KiB CHR RAM".into());
+    }
+    if nes2 && prg_ram_size == 0 && prg_nvram_size == 0 && battery {
+        prg_nvram_size = 0x2000;
+        warnings.push("battery flag set but no PRG NVRAM size; assuming 8 KiB".into());
+    }
+    if !nes2 && prg_ram_size == 0 && prg_nvram_size == 0 {
+        prg_ram_size = 0x2000;
+    }
+
+    let mut crc = Crc32::new();
+    crc.update(&prg_rom);
+    crc.update(&chr_rom);
+
+    Ok(RomInfo {
+        mapper,
+        submapper,
+        mirroring,
+        battery,
+        trainer,
+        prg_rom,
+        chr_rom,
+        prg_ram_size,
+        prg_nvram_size,
+        chr_ram_size,
+        chr_nvram_size,
+        timing,
+        console_type,
+        nes2,
+        misc_rom,
+        crc32: crc.finish(),
+        warnings,
+    })
+}
+
+/// Minimal CRC-32 (IEEE 802.3) implementation.
+pub struct Crc32 {
+    table: [u32; 256],
+    value: u32,
+}
+
+impl Crc32 {
+    pub fn new() -> Self {
+        let mut table = [0u32; 256];
+        for (i, entry) in table.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+            *entry = c;
+        }
+        Crc32 { table, value: 0xFFFF_FFFF }
+    }
+    pub fn update(&mut self, data: &[u8]) {
+        let mut c = self.value;
+        for &b in data {
+            c = self.table[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+        }
+        self.value = c;
+    }
+    pub fn finish(&self) -> u32 {
+        self.value ^ 0xFFFF_FFFF
+    }
+}
+
+impl Default for Crc32 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(prg: u8, chr: u8, f6: u8, f7: u8) -> Vec<u8> {
+        let mut v = vec![b'N', b'E', b'S', 0x1A, prg, chr, f6, f7, 0, 0, 0, 0, 0, 0, 0, 0];
+        v.resize(16 + prg as usize * 0x4000 + chr as usize * 0x2000, 0);
+        v
+    }
+
+    #[test]
+    fn parses_basic_ines() {
+        let rom = parse(&header(2, 1, 0x11, 0x00)).unwrap();
+        assert_eq!(rom.mapper, 1);
+        assert_eq!(rom.prg_rom.len(), 0x8000);
+        assert_eq!(rom.chr_rom.len(), 0x2000);
+        assert_eq!(rom.mirroring, Mirroring::Vertical);
+        assert!(!rom.nes2);
+    }
+
+    #[test]
+    fn dirty_header_ignores_high_nibble() {
+        let mut h = header(1, 1, 0x40, 0x40);
+        h[12..16].copy_from_slice(b"Dude");
+        let rom = parse(&h).unwrap();
+        assert_eq!(rom.mapper, 4);
+    }
+
+    #[test]
+    fn crc_known_value() {
+        let mut c = Crc32::new();
+        c.update(b"123456789");
+        assert_eq!(c.finish(), 0xCBF4_3926);
+    }
+}

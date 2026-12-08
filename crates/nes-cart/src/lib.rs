@@ -1,0 +1,19 @@
+//! NES cartridge support: ROM parsing, shared bank-mapping memory, and board (mapper)
+//! implementations.
+
+pub mod base;
+pub mod mapper;
+pub mod mappers;
+pub mod rom;
+
+pub use base::{CartBase, NtSource};
+pub use mapper::Mapper;
+pub use mappers::{create as create_mapper, CartError, SUPPORTED};
+pub use rom::{parse as parse_rom, ConsoleType, Mirroring, RomError, RomInfo, Timing};
+
+/// Parse a ROM image and build its mapper in one step.
+pub fn load(data: &[u8]) -> Result<(RomInfo, Box<dyn Mapper>), String> {
+    let info = parse_rom(data).map_err(|e| e.to_string())?;
+    let mapper = create_mapper(&info).map_err(|e| e.to_string())?;
+    Ok((info, mapper))
+}
