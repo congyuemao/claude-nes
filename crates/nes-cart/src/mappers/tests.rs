@@ -26,12 +26,20 @@ fn image(mapper: u16, sub: u8, prg: u8, chr: u8) -> Vec<u8> {
     bytes
 }
 
-fn info(mapper: u16, sub: u8, prg: u8, chr: u8) -> RomInfo {
+pub(super) fn info(mapper: u16, sub: u8, prg: u8, chr: u8) -> RomInfo {
     parse(&image(mapper, sub, prg, chr)).unwrap()
 }
 
 fn board(mapper: u16, sub: u8, prg: u8, chr: u8) -> Box<dyn Mapper> {
     create(&info(mapper, sub, prg, chr)).unwrap()
+}
+
+pub(super) fn write_mmc1(m: &mut dyn Mapper, addr: u16, data: u8) {
+    for bit in 0..5 {
+        m.cpu_clock();
+        m.cpu_clock();
+        m.cpu_write(addr, (data >> bit) & 1);
+    }
 }
 
 fn prg(cart: &mut dyn Mapper) -> [u8; 4] {
@@ -225,6 +233,7 @@ fn unknown_cnrom_security_probe_is_rearmed_on_reset() {
 }
 
 mod asic;
+mod boards;
 mod expansion;
 mod latch_boards;
 mod mmc;

@@ -12,6 +12,7 @@ enum Board {
     PalZz,
     NesQj,
     Txc,
+    Mapper189,
 }
 
 #[derive(Default)]
@@ -88,7 +89,9 @@ impl Mmc3 {
             (4, 1) => Board::Mmc6,
             (37, _) => Board::PalZz,
             (47, _) => Board::NesQj,
-            (189, _) => Board::Txc,
+            // The two Thunder Warrior dumps use the 28-pin, IRQ-less PT8154.
+            (189, _) if matches!(info.crc32, 0x3eea_372e | 0x1570_a0c8) => Board::Txc,
+            (189, _) => Board::Mapper189,
             (118, _) => Board::Txsrom,
             (119, _) => Board::Tqrom,
             (76 | 88 | 95 | 154 | 206, _) => Board::Dxrom,
@@ -129,7 +132,7 @@ impl Mmc3 {
 
     fn sync_banks(&mut self) {
         let r = self.regs;
-        if self.board == Board::Txc {
+        if self.base.mapper_id == 189 {
             self.base.set_prg_32k(self.outer as isize);
         } else if self.base.mapper_id == 206 && self.base.submapper == 1 {
             self.base.set_prg_32k(0);
@@ -146,7 +149,12 @@ impl Mmc3 {
                 Board::NesQj => (isize::from(self.outer & 1) << 4, 15),
                 _ => (0, -1),
             };
-            for (slot, bank) in [(swap, r[6] as isize), (1, r[7] as isize), (swap ^ 2, -2), (3, -1)] {
+            for (slot, bank) in [
+                (swap, r[6] as isize),
+                (1, r[7] as isize),
+                (swap ^ 2, -2),
+                (3, -1),
+            ] {
                 self.base.set_prg_8k(slot, block | (bank & mask));
             }
         }
@@ -232,7 +240,7 @@ impl Mmc3 {
     }
 
     fn read_cpu(&self, addr: u16, open_bus: u8) -> u8 {
-        if matches!(self.board, Board::PalZz | Board::NesQj | Board::Txc) && addr < 0x8000 {
+        if matches!(self.base.mapper_id, 37 | 47 | 189) && addr < 0x8000 {
             return open_bus;
         }
         if self.board == Board::Mmc6 && (0x6000..0x8000).contains(&addr) {
@@ -286,6 +294,7 @@ impl Mapper for Mmc3 {
             Board::PalZz => "PAL-ZZ",
             Board::NesQj => "NES-QJ",
             Board::Txc => "TXC 01-22017",
+            Board::Mapper189 => "Mapper 189 (32 KiB PRG)",
         }
     }
 
@@ -302,11 +311,17 @@ impl Mapper for Mmc3 {
                 .set_mirroring(super::single_screen(value & 64 != 0));
         }
         match addr {
-            // Mapper 189 covers several board decodes. The original TXC
-            // board writes the upper nibble at $4120, clones use the lower one.
             0x4020..=0x7fff if self.board == Board::Txc => {
+                if addr & 0xe100 == 0x4100 {
+                    self.outer = (value >> 4) & 3;
+                    self.base.set_prg_32k(self.outer as isize);
+                }
+            }
+            // Unidentified mapper 189 boards use either nibble in expansion
+            // space or the WRAM window (NESdev's generalized decode).
+            0x4020..=0x7fff if self.board == Board::Mapper189 => {
                 self.outer = (value >> 4) | (value & 15);
-                self.sync_banks();
+                self.base.set_prg_32k(self.outer as isize);
             }
             0x6000..=0x7fff if matches!(self.board, Board::PalZz | Board::NesQj) => {
                 if self.base.prg_ram_enabled && self.base.prg_ram_writable {
@@ -371,7 +386,7 @@ impl Mapper for Mmc3 {
     }
 
     fn ppu_bus_address(&mut self, addr: u16) {
-        if self.board != Board::Dxrom {
+        if !matches!(self.board, Board::Dxrom | Board::Txc) {
             self.irq.address(addr);
         }
     }

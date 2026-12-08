@@ -13,25 +13,18 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 | 考核 | 结果 | 说明 |
 |---|---|---|
 | nestest（CPU 全部官方 + 非官方指令） | **8991 / 8991 行完全一致**，连每条指令的周期数都一致 | 与标准日志逐行对比 |
-| 测试 ROM 合集（blargg 等业内通用考卷） | **157 / 157 道计分考卷全部通过** | 共运行 165 个 ROM，分类见下 |
+| 测试 ROM 合集（blargg 等业内通用考卷） | **202 / 202 道计分考卷全部通过** | 共运行 211 个 ROM，分类见下 |
 | Holy Mapperel（卡带芯片考卷：换页、存档 RAM、CHR、IRQ） | **40 / 40 全部通过** | v0.02 发布版的全部配置 |
-| AccuracyCoin（147 项硬件实测精度考卷，2025 年新出） | **133 / 147** | 版本 `a4807f1`；剩余 14 项见下 |
-| 卡带芯片覆盖 | **108 种以上** | 覆盖 BootGod 卡带数据库中 **99.8%** 的正版卡带记录（2028 条中的 2024 条，按游戏算 2286 个中的 2282 个）；非授权卡带 90.9% |
+| AccuracyCoin（147 项硬件实测精度考卷，2025 年新出） | **147 / 147 满分** | 版本 `a4807f1`（2026-12-03），ROM SHA-1 `e7d784e0...` |
+| 卡带芯片覆盖 | **118 种** | BootGod 卡带数据库（2017 快照）中 2028 条正版、121 条非授权卡带记录用到的所有芯片均已实现（100%）；注意“有芯片支持”不等于“每个游戏都验证过”，见局限说明 |
 | 日版扩展音源 | VRC6、VRC7（FM 合成）、Sunsoft 5B、Namco 163、MMC5 | |
-| 速度 | 本机约 350 帧/秒，浏览器（WebAssembly）约 236 帧/秒 | 实时速度为 60 帧/秒 |
+| 速度 | 本机约 270 帧/秒，浏览器（WebAssembly）约 200 帧/秒（全精度模式） | 实时速度为 60 帧/秒 |
 
 ### 不计分的考卷及原因
 
 - `dmc_tests` 4 个、`dmc_dma_during_read4` 中的 2 个：这些 ROM 只打印数值，本身没有对错标准。
-- `6-MMC3_alt`、`5.MMC3_rev_A`：考的是老版 MMC3A 芯片，和新版 MMC3B/C 的行为互斥，任何模拟器都不可能同时通过；
-  对应新版的考卷我们全部通过。文件头标明 MMC3A（NES 2.0 子类型 4）时会使用老版行为。
-
-### AccuracyCoin 还没通过的 14 项
-
-全部是 2025 年才被研究清楚的 PPU 内部微观行为：`$2002 flag timing`、`Arbitrary sprite zero`（OAM 错位情形）、
-`Misaligned OAM behavior`、`OAM corruption`、`$2004 stress`、`$2007 stress`、`Stale BG shift registers`、
-`BG serial in`、`ALE + read`、`Hybrid addresses`、`Sprites on scanline 0`、`Stale sprite shift registers`、
-`Frozen OAM2 increment`、`Misaligned OAM2 address`。
+- `6-MMC3_alt`、`5.MMC3_rev_A`、`6-MMC6`：考的是老版 MMC3A 或 MMC6 芯片，和新版 MMC3B/C 的行为互斥，任何模拟器都不可能同时通过，
+  而这些 ROM 的文件头无法标明芯片版本；对应新版的考卷我们全部通过。文件头标明（NES 2.0 子类型 4 / 1）时会使用对应行为。
 
 ### 已知局限（照实说明）
 

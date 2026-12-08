@@ -16,9 +16,13 @@ const POWER_UP_PALETTE: [u8; 32] = [
     0x09, 0x01, 0x34, 0x03, 0x00, 0x04, 0x00, 0x14, 0x08, 0x3A, 0x00, 0x02, 0x00, 0x20, 0x2C, 0x08,
 ];
 
+const SPRITE_ZERO_HIT: u8 = 0x40;
+const SPRITE_OVERFLOW: u8 = 0x20;
+
 #[derive(Clone, Copy, Default)]
 struct SpriteSlot {
     x: u8,
+    counting: bool,
     lo: u8,
     hi: u8,
     attr: u8,
@@ -28,14 +32,15 @@ struct SpriteSlot {
 pub struct Ppu {
     region: Region,
     pub master_clock: i64,
+    sync_target: i64,
     divider: i64,
 
     // registers
     ctrl: u8,
     mask: u8,
     vblank: bool,
-    sprite0_hit: bool,
-    sprite_overflow: bool,
+    sprite_flags: u8,
+    next_sprite_flags: u8,
     v: u16,
     t: u16,
     fine_x: u8,
@@ -63,19 +68,22 @@ pub struct Ppu {
 
     // background pipeline
     nt_byte: u8,
-    tile_addr: u16,
+    bus_addr: u16,
+    bus_data: u8,
+    read_pipeline: u8,
+    finish_dummy_fetch: bool,
     tile_palette: u8,
     tile_lo: u8,
     tile_hi: u8,
     cur_palette: u8,
-    prev_palette: u8,
+    attr_shift_lo: u8,
+    attr_shift_hi: u8,
     shift_lo: u16,
     shift_hi: u16,
 
     // sprites
     sec_oam: [u8; 32],
-    sec_count: usize,
-    sec_has_sprite0: bool,
+    sprite_bytes: [u8; 4],
     // cycle-accurate sprite evaluation state
     oam_copybuffer: u8,
     sec_oam_addr: usize,
@@ -83,11 +91,8 @@ pub struct Ppu {
     sprite0_added: bool,
     overflow_bug_counter: u8,
     oam_copy_done: bool,
-    sprite_addr_h: u8,
-    sprite_addr_l: u8,
     slots: [SpriteSlot; 8],
-    slot_count: usize,
-    line_has_sprite: [bool; 257],
+    start_sprite_counters: u8,
 
     frame: Vec<u16>,
 }
@@ -97,12 +102,13 @@ impl Ppu {
         let mut p = Ppu {
             region,
             master_clock: 0,
+            sync_target: 0,
             divider: 4,
             ctrl: 0,
             mask: 0,
             vblank: false,
-            sprite0_hit: false,
-            sprite_overflow: false,
+            sprite_flags: 0,
+            next_sprite_flags: 0,
             v: 0,
             t: 0,
             fine_x: 0,
@@ -124,28 +130,28 @@ impl Ppu {
             prev_rendering_enabled: false,
             pending_v: None,
             nt_byte: 0,
-            tile_addr: 0,
+            bus_addr: 0,
+            bus_data: 0,
+            read_pipeline: 0,
+            finish_dummy_fetch: false,
             tile_palette: 0,
             tile_lo: 0,
             tile_hi: 0,
             cur_palette: 0,
-            prev_palette: 0,
+            attr_shift_lo: 0,
+            attr_shift_hi: 0,
             shift_lo: 0,
             shift_hi: 0,
             sec_oam: [0xFF; 32],
-            sec_count: 0,
-            sec_has_sprite0: false,
+            sprite_bytes: [0xFF; 4],
             oam_copybuffer: 0xFF,
             sec_oam_addr: 0,
             sprite_in_range: false,
             sprite0_added: false,
             overflow_bug_counter: 0,
             oam_copy_done: false,
-            sprite_addr_h: 0,
-            sprite_addr_l: 0,
             slots: [SpriteSlot::default(); 8],
-            slot_count: 0,
-            line_has_sprite: [false; 257],
+            start_sprite_counters: 0,
             frame: vec![0; WIDTH * HEIGHT],
         };
         p.set_region(region);
@@ -186,6 +192,7 @@ impl Ppu {
         self.t = 0;
         self.fine_x = 0;
         self.read_buffer = 0;
+        self.read_pipeline = 0;
         self.odd_frame = false;
         self.rendering_enabled = false;
         self.prev_rendering_enabled = false;
@@ -219,6 +226,7 @@ impl Ppu {
     /// Catch the PPU up to `target` master clocks.
     #[inline]
     pub fn run_until(&mut self, target: i64, cart: &mut dyn Mapper) {
+        self.sync_target = target;
         while self.master_clock + self.divider <= target {
             self.master_clock += self.divider;
             self.tick(cart);
@@ -232,6 +240,34 @@ impl Ppu {
         let a = addr & 0x3FFF;
         cart.ppu_bus_address(a);
         cart.ppu_read(a)
+    }
+
+    /// First dot: the external latch holds AD0-7. Second dot: memory drives
+    /// those pins with data, while A8-13 still come directly from the PPU.
+    fn render_bus(&mut self, cart: &mut dyn Mapper, addr: u16, latch: bool) -> u8 {
+        if latch {
+            if self.read_pipeline & 1 == 0 {
+                self.bus_addr = addr;
+                cart.ppu_bus_address(addr);
+                return self.bus_data;
+            }
+            // Simultaneous ALE and /RD: the previous data is still on AD0-7
+            // as the latch opens. Use that value for the digital bus model.
+            self.bus_addr = (addr & 0x3F00) | self.bus_data as u16;
+            cart.ppu_bus_address(self.bus_addr);
+        } else {
+            let address = (addr & 0x3F00) | (self.bus_addr & 0xFF);
+            if address != self.bus_addr {
+                self.bus_addr = address;
+                cart.ppu_bus_address(address);
+            }
+        }
+        self.bus_data = cart.ppu_read(self.bus_addr);
+        if self.read_pipeline & 4 != 0 {
+            // The CPU read sequencer can also open the latch during a render read.
+            self.bus_addr = (self.bus_addr & 0x3F00) | self.bus_data as u16;
+        }
+        self.bus_data
     }
 
     #[inline]
@@ -279,11 +315,7 @@ impl Ppu {
     pub fn read_register(&mut self, addr: u16, cart: &mut dyn Mapper) -> u8 {
         match addr & 7 {
             2 => {
-                let status = (self.vblank as u8) << 7
-                    | (self.sprite0_hit as u8) << 6
-                    | (self.sprite_overflow as u8) << 5;
-                let v = status | (self.io_latch & 0x1F);
-                self.refresh_latch(v, 0xE0);
+                let vblank = self.vblank;
                 self.w = false;
                 self.vblank = false;
                 if self.scanline == self.vblank_line && self.dot == 0 {
@@ -291,6 +323,11 @@ impl Ppu {
                     // never set for this frame (and no NMI).
                     self.prevent_vbl = true;
                 }
+                // Vblank is latched on M2 rise, but the sprite flags drive the
+                // bus until M2 falls. Finish this read phase before sampling them.
+                self.run_until(self.read_end_clock(), cart);
+                let v = (vblank as u8) << 7 | self.sprite_flags | (self.io_latch & 0x1F);
+                self.refresh_latch(v, 0xE0);
                 v
             }
             4 => {
@@ -301,32 +338,38 @@ impl Ppu {
             7 => {
                 let addr = self.v & 0x3FFF;
                 let v = if addr >= 0x3F00 {
-                    let pal = self.read_palette(addr);
-                    // The buffer is filled with the nametable byte "underneath" the palette.
-                    self.read_buffer = self.fetch(cart, addr - 0x1000);
-                    let v = (pal & 0x3F) | (self.io_latch & 0xC0);
+                    let v = self.read_palette(addr) | (self.io_latch & 0xC0);
                     self.refresh_latch(v, 0x3F);
                     v
                 } else {
                     let v = self.read_buffer;
-                    self.read_buffer = self.fetch(cart, addr);
                     self.refresh_latch(v, 0xFF);
                     v
                 };
-                self.increment_v_after_access(cart);
+                if self.rendering_enabled && self.is_render_line() {
+                    // After M2 falls, synchronize to the PPU clock. ALE and /RD
+                    // follow two dots apart, sharing the external bus with rendering.
+                    let to_edge = (self.read_end_clock() - self.master_clock + self.divider - 1) / self.divider;
+                    self.read_pipeline |= 1 << (to_edge + 2);
+                } else {
+                    let external = if addr >= 0x3F00 { addr - 0x1000 } else { addr };
+                    self.read_buffer = self.fetch(cart, external);
+                    self.increment_v_after_access(cart);
+                }
                 v
             }
             _ => self.io_latch,
         }
     }
 
+    fn read_end_clock(&self) -> i64 {
+        self.sync_target + if self.region == Region::Ntsc { 7 } else { 9 }
+    }
+
     pub fn peek_register(&self, addr: u16) -> u8 {
         match addr & 7 {
             2 => {
-                (self.vblank as u8) << 7
-                    | (self.sprite0_hit as u8) << 6
-                    | (self.sprite_overflow as u8) << 5
-                    | (self.io_latch & 0x1F)
+                (self.vblank as u8) << 7 | self.sprite_flags | (self.io_latch & 0x1F)
             }
             4 => self.oam[self.oam_addr as usize],
             7 => self.read_buffer,
@@ -334,16 +377,10 @@ impl Ppu {
         }
     }
 
-    fn read_oam_data(&mut self) -> u8 {
-        if self.rendering_enabled && self.scanline < 240 {
-            // During rendering $2004 returns the value on the sprite evaluation bus.
-            if self.dot >= 257 && self.dot <= 320 {
-                let step = ((self.dot - 257) % 8).min(3) as usize;
-                self.sec_oam_addr = ((self.dot - 257) / 8) as usize * 4 + step;
-                self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 0x1F];
-            } else if self.dot >= 321 || self.dot == 0 {
-                // Between sprite fetches and the next evaluation the bus shows OAM2[0].
-                self.oam_copybuffer = self.sec_oam[0];
+    fn read_oam_data(&self) -> u8 {
+        if self.rendering_enabled && self.is_render_line() {
+            if self.dot >= 321 || self.dot == 0 {
+                return self.sec_oam[self.sec_oam_addr & 31];
             }
             return self.oam_copybuffer;
         }
@@ -462,6 +499,8 @@ impl Ppu {
     // ================================================================== per-dot logic
 
     fn tick(&mut self, cart: &mut dyn Mapper) {
+        // The pixel and evaluation results reach the status latch on the next dot.
+        self.sprite_flags = self.next_sprite_flags;
         // Delayed $2006 -> v update.
         if let Some((n, val)) = self.pending_v {
             if n <= 1 {
@@ -488,8 +527,25 @@ impl Ppu {
 
         let line = self.scanline;
         if line < 240 || line == self.prerender_line {
+            let starts_rendering = !self.prev_rendering_enabled || (line == self.prerender_line && self.dot == 0);
+            let secondary_access = !(65..=256).contains(&self.dot) || self.dot & 1 == 0;
+            if starts_rendering && self.rendering_enabled && secondary_access {
+                // Switching from the primary to the secondary row address during
+                // a DRAM refresh copies the whole row (8 primary bytes + 1 secondary).
+                let src = (self.oam_addr >> 3) as usize;
+                let dst = self.sec_oam_addr & 31;
+                if src != dst {
+                    self.oam.copy_within(src * 8..src * 8 + 8, dst * 8);
+                    self.sec_oam[dst] = self.sec_oam[src];
+                }
+            }
             if self.dot != 0 {
                 self.render_dot(cart);
+            } else if self.finish_dummy_fetch {
+                self.render_bus(cart, self.nt_addr(), false);
+                self.finish_dummy_fetch = false;
+            } else if self.rendering_enabled && self.read_pipeline & 1 != 0 {
+                self.render_bus(cart, self.bg_pattern_addr(false), true);
             }
         } else if line == self.vblank_line && self.dot == 1 {
             if !self.prevent_vbl {
@@ -498,6 +554,35 @@ impl Ppu {
             self.prevent_vbl = false;
             self.frame_count += 1;
             self.decay_latch();
+        }
+
+        if self.read_pipeline != 0 {
+            let active = self.rendering_enabled && self.is_render_line();
+            if !active && self.read_pipeline & 4 != 0 {
+                self.bus_addr = self.v & 0x3FFF;
+                cart.ppu_bus_address(self.bus_addr);
+            }
+            if self.read_pipeline & 1 != 0 {
+                self.read_buffer = if active {
+                    self.bus_data
+                } else {
+                    let addr = (self.v & 0x3F00) | (self.bus_addr & 0xFF);
+                    self.fetch(cart, if addr >= 0x3F00 { addr - 0x1000 } else { addr })
+                };
+                self.increment_v_after_access(cart);
+            }
+            self.read_pipeline >>= 1;
+        }
+
+        // The dot-339 start signal arrives after two more dots. On a short
+        // pre-render line this lets pixel zero use the previous counter state.
+        if self.start_sprite_counters != 0 {
+            self.start_sprite_counters -= 1;
+            if self.start_sprite_counters == 0 {
+                for slot in &mut self.slots {
+                    slot.counting = slot.x != 0;
+                }
+            }
         }
 
         // Rendering enable takes effect with a one-dot delay.
@@ -520,67 +605,82 @@ impl Ppu {
             }
             if !pre {
                 self.draw_pixel();
-                if self.rendering_enabled {
-                    // Shifters clock only while rendering; a 1 is shifted in at bit 0.
-                    self.shift_lo = (self.shift_lo << 1) | 1;
-                    self.shift_hi = (self.shift_hi << 1) | 1;
-                }
                 if rendering {
                     self.sprite_eval_dot();
                 }
+            } else if dot == 65 && rendering {
+                self.sprite0_added = false;
             } else if dot == 1 {
                 self.vblank = false;
-                self.sprite0_hit = false;
-                self.sprite_overflow = false;
+                self.sprite_flags = 0;
+                self.next_sprite_flags = 0;
             }
-            if pre && dot < 9 && rendering && self.oam_addr >= 8 {
-                // OAMADDR >= 8 at the start of rendering copies 8 bytes to the start of OAM.
-                let src = ((self.oam_addr & 0xF8) as usize) + (dot as usize - 1);
-                self.oam[dot as usize - 1] = self.oam[src];
+            self.clock_background();
+            if self.prev_rendering_enabled && (dot == 64 || dot == 256) {
+                self.sec_oam_addr = 0;
             }
         } else if dot <= 320 {
-            if dot == 257 {
-                if self.prev_rendering_enabled {
-                    self.v = (self.v & !0x041F) | (self.t & 0x041F);
-                }
-                self.prepare_sprite_slots();
-            }
             if rendering {
                 self.oam_addr = 0;
                 let i = ((dot - 257) / 8) as usize;
-                match (dot - 257) % 8 {
-                    0 => {
-                        let a = self.nt_addr();
-                        self.fetch(cart, a);
-                    }
-                    2 => {
-                        let a = self.at_addr();
-                        self.fetch(cart, a);
-                    }
-                    4 => self.fetch_sprite_pattern(cart, i, false),
-                    6 => self.fetch_sprite_pattern(cart, i, true),
-                    _ => {}
+                let phase = (dot - 257) & 7;
+                self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 31];
+                if phase < 4 {
+                    self.sprite_bytes[phase as usize] = self.oam_copybuffer;
+                }
+                if matches!(phase, 0..=2 | 7) {
+                    // 32 denotes an address wrapped to zero with further increments inhibited.
+                    self.sec_oam_addr = (self.sec_oam_addr + 1).min(32);
+                }
+                if phase == 3 {
+                    self.slots[i].x = self.oam_copybuffer;
+                    self.slots[i].attr = self.sprite_bytes[2];
+                    self.slots[i].is_sprite0 = i == 0 && self.sprite0_added;
+                }
+                match phase {
+                    0..=3 => { self.render_bus(cart, self.nt_addr(), dot & 1 != 0); }
+                    _ => self.fetch_sprite_pattern(cart, i, phase >= 6),
                 }
                 if pre && (280..=304).contains(&dot) {
                     self.v = (self.v & !0x7BE0) | (self.t & 0x7BE0);
                 }
             }
+            if dot == 257 && self.prev_rendering_enabled {
+                // The dummy fetch has already latched the old low address.
+                self.v = (self.v & !0x041F) | (self.t & 0x041F);
+            }
         } else if dot <= 336 {
             self.load_tile(cart);
+            self.clock_background();
             if self.prev_rendering_enabled && (dot == 328 || dot == 336) {
-                self.shift_lo = (self.shift_lo << 8) | 0xFF;
-                self.shift_hi = (self.shift_hi << 8) | 0xFF;
                 self.increment_x();
             }
-        } else if dot == 337 || dot == 339 {
-            if rendering {
-                let a = self.nt_addr();
-                self.fetch(cart, a);
-                if pre && dot == 339 && self.odd_frame && self.region == Region::Ntsc {
-                    // Odd frames skip the last dot of the pre-render line.
+        } else if rendering {
+            self.render_bus(cart, self.nt_addr(), dot & 1 != 0);
+            if dot == 339 {
+                self.sec_oam_addr = 0;
+                self.start_sprite_counters = 3;
+                if pre && self.odd_frame && self.region == Region::Ntsc {
+                    self.finish_dummy_fetch = true;
                     self.dot = 340;
                 }
             }
+        }
+    }
+
+    fn clock_background(&mut self) {
+        if self.rendering_enabled {
+            self.shift_lo <<= 1;
+            self.shift_hi = (self.shift_hi << 1) | 1;
+            self.attr_shift_lo = (self.attr_shift_lo << 1) | ((self.cur_palette >> 2) & 1);
+            self.attr_shift_hi = (self.attr_shift_hi << 1) | (self.cur_palette >> 3);
+        }
+        // The high-plane fetch schedules both coarse X increment and parallel
+        // load. A late rendering enable can clock the shifters but miss the load.
+        if self.prev_rendering_enabled && self.dot & 7 == 0 {
+            self.shift_lo = (self.shift_lo & 0xFF00) | self.tile_lo as u16;
+            self.shift_hi = (self.shift_hi & 0xFF00) | self.tile_hi as u16;
+            self.cur_palette = self.tile_palette;
         }
     }
 
@@ -588,41 +688,37 @@ impl Ppu {
         if !self.rendering_enabled {
             return;
         }
-        match self.dot & 7 {
-            1 => {
-                self.prev_palette = self.cur_palette;
-                self.cur_palette = self.tile_palette;
-                self.shift_lo = (self.shift_lo & 0xFF00) | self.tile_lo as u16;
-                self.shift_hi = (self.shift_hi & 0xFF00) | self.tile_hi as u16;
-                let a = self.nt_addr();
-                self.nt_byte = self.fetch(cart, a);
-                let table = if self.ctrl & 0x10 != 0 { 0x1000 } else { 0 };
-                self.tile_addr = table | ((self.nt_byte as u16) << 4) | ((self.v >> 12) & 7);
-            }
+        let phase = (self.dot - 1) & 7;
+        let addr = match phase {
+            0..=1 => self.nt_addr(),
+            2..=3 => self.at_addr(),
+            _ => self.bg_pattern_addr(phase >= 6),
+        };
+        let data = self.render_bus(cart, addr, phase & 1 == 0);
+        match phase {
+            1 => self.nt_byte = data,
             3 => {
-                let a = self.at_addr();
-                let at = self.fetch(cart, a);
                 let shift = ((self.v >> 4) & 4) | (self.v & 2);
-                self.tile_palette = ((at >> shift) & 3) << 2;
+                self.tile_palette = ((data >> shift) & 3) << 2;
             }
-            5 => {
-                let a = self.tile_addr;
-                self.tile_lo = self.fetch(cart, a);
-            }
-            7 => {
-                let a = self.tile_addr + 8;
-                self.tile_hi = self.fetch(cart, a);
-            }
+            5 => self.tile_lo = data,
+            7 => self.tile_hi = data,
             _ => {}
         }
+    }
+
+    fn bg_pattern_addr(&self, high: bool) -> u16 {
+        let table = ((self.ctrl as u16 & 0x10) << 8) | ((self.nt_byte as u16) << 4);
+        table | ((high as u16) << 3) | ((self.v >> 12) & 7)
     }
 
     // ================================================================== pixels
 
     fn draw_pixel(&mut self) {
         let x = (self.dot - 1) as usize;
+        let sprite = self.clock_sprites();
         let color_index = if self.rendering_enabled || (self.v & 0x3F00) != 0x3F00 {
-            let c = self.pixel_color();
+            let c = self.pixel_color(sprite);
             let addr = if c & 3 != 0 { c as u16 } else { 0 };
             self.read_palette(0x3F00 | addr)
         } else {
@@ -637,7 +733,25 @@ impl Ppu {
         self.frame[self.scanline as usize * WIDTH + x] = color_index as u16 | (emphasis << 6);
     }
 
-    fn pixel_color(&mut self) -> u8 {
+    fn clock_sprites(&mut self) -> Option<(u8, u8, bool)> {
+        let mut pixel = None;
+        for slot in &mut self.slots {
+            if slot.counting {
+                slot.x = slot.x.saturating_sub(1);
+                slot.counting = slot.x != 0;
+            } else if self.rendering_enabled {
+                let color = (slot.lo >> 7) | ((slot.hi >> 6) & 2);
+                if color != 0 && pixel.is_none() {
+                    pixel = Some((color, slot.attr, slot.is_sprite0));
+                }
+                slot.lo <<= 1;
+                slot.hi <<= 1;
+            }
+        }
+        pixel
+    }
+
+    fn pixel_color(&mut self, sprite: Option<(u8, u8, bool)>) -> u8 {
         let dot = self.dot as usize;
         let show_bg = self.mask & 0x08 != 0;
         let show_sp = self.mask & 0x10 != 0;
@@ -645,42 +759,25 @@ impl Ppu {
         let sp_min = if self.mask & 0x04 != 0 { 0 } else { 8 };
 
         let mut bg = 0u8;
-        let mut bg_raw = 0u8;
-        if dot > bg_min {
+        if show_bg && dot > bg_min {
             let fx = self.fine_x as u16;
-            bg_raw = ((((self.shift_lo << fx) & 0x8000) >> 15) | (((self.shift_hi << fx) & 0x8000) >> 14)) as u8;
-            if show_bg {
-                bg = bg_raw;
-            }
+            bg = ((((self.shift_lo << fx) & 0x8000) >> 15) | (((self.shift_hi << fx) & 0x8000) >> 14)) as u8;
         }
 
-        if self.line_has_sprite[dot] && dot > sp_min {
-            for i in 0..self.slot_count {
-                let s = self.slots[i];
-                let shift = dot as i32 - s.x as i32 - 1;
-                if !(0..8).contains(&shift) {
-                    continue;
+        if let Some((color, attr, is_sprite0)) = sprite {
+            if show_sp && dot > sp_min {
+                if is_sprite0 && bg != 0 && dot != 256 {
+                    self.next_sprite_flags |= SPRITE_ZERO_HIT;
                 }
-                let color = if s.attr & 0x40 != 0 {
-                    ((s.lo >> shift) & 1) | (((s.hi >> shift) & 1) << 1)
-                } else {
-                    ((s.lo << shift) & 0x80) >> 7 | ((s.hi << shift) & 0x80) >> 6
-                };
-                if color != 0 {
-                    if s.is_sprite0 && bg_raw != 0 && dot != 256 && show_bg && show_sp && !self.sprite0_hit {
-                        self.sprite0_hit = true;
-                    }
-                    if show_sp && (bg == 0 || s.attr & 0x20 == 0) {
-                        return 0x10 | ((s.attr & 3) << 2) | color;
-                    }
-                    break;
+                if bg == 0 || attr & 0x20 == 0 {
+                    return 0x10 | ((attr & 3) << 2) | color;
                 }
             }
         }
 
-        let fx = self.fine_x as u32;
-        let pal = if fx + ((self.dot - 1) & 7) < 8 { self.prev_palette } else { self.cur_palette };
-        pal + bg
+        let bit = 7 - self.fine_x;
+        let palette = ((self.attr_shift_lo >> bit) & 1) | (((self.attr_shift_hi >> bit) & 1) << 1);
+        (palette << 2) | bg
     }
 
     // ================================================================== sprites
@@ -692,20 +789,17 @@ impl Ppu {
         let dot = self.dot;
         if dot < 65 {
             self.oam_copybuffer = 0xFF;
-            self.sec_oam[((dot - 1) >> 1) as usize] = 0xFF;
+            if dot & 1 == 0 && self.sec_oam_addr < 32 {
+                self.sec_oam[self.sec_oam_addr] = 0xFF;
+                self.sec_oam_addr += 1;
+            }
             return;
         }
         if dot == 65 {
             self.sprite0_added = false;
             self.sprite_in_range = false;
-            self.sec_oam_addr = 0;
             self.overflow_bug_counter = 0;
             self.oam_copy_done = false;
-            self.sprite_addr_h = (self.oam_addr >> 2) & 0x3F;
-            self.sprite_addr_l = self.oam_addr & 3;
-        } else if dot == 256 {
-            self.sec_has_sprite0 = self.sprite0_added;
-            self.sec_count = self.sec_oam_addr >> 2;
         }
         if dot & 1 == 1 {
             self.oam_copybuffer = self.oam[self.oam_addr as usize];
@@ -713,93 +807,55 @@ impl Ppu {
         }
         let height: i32 = if self.ctrl & 0x20 != 0 { 16 } else { 8 };
         let line = self.scanline as i32;
+        let value = self.oam_copybuffer as i32;
+        let in_range = line >= value && line < value + height;
+        let old_addr = self.oam_addr;
         if self.oam_copy_done {
-            self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
-            if self.sec_oam_addr >= 0x20 {
-                self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 0x1F];
-            }
-        } else {
-            let y = self.oam_copybuffer as i32;
-            if !self.sprite_in_range && line >= y && line < y + height {
-                self.sprite_in_range = true;
-            }
-            if self.sec_oam_addr < 0x20 {
-                self.sec_oam[self.sec_oam_addr] = self.oam_copybuffer;
-                if self.sprite_in_range {
-                    self.sprite_addr_l += 1;
-                    self.sec_oam_addr += 1;
-                    // "Sprite zero" is whichever sprite is processed first (at dot 66),
-                    // not necessarily OAM entry 0 (misaligned / non-zero OAMADDR).
-                    if dot == 66 {
-                        self.sprite0_added = true;
-                    }
-                    if self.sec_oam_addr & 3 == 0 {
-                        self.sprite_in_range = false;
-                        self.sprite_addr_l = 0;
-                        self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
-                        if self.sprite_addr_h == 0 {
-                            self.oam_copy_done = true;
-                        }
-                    }
-                } else {
-                    // Y out of range: OAMADDR += 4 then & $FC (re-aligns a misaligned OAMADDR).
-                    self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
-                    self.sprite_addr_l = 0;
-                    if self.sprite_addr_h == 0 {
-                        self.oam_copy_done = true;
-                    }
+            // Primary OAM keeps scanning Y bytes. The write-disable signal turns
+            // the even dot into a read from the current secondary OAM address.
+            self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 0x1F];
+            self.oam_addr = self.oam_addr.wrapping_add(4) & 0xFC;
+        } else if self.sec_oam_addr < 32 {
+            self.sec_oam[self.sec_oam_addr] = self.oam_copybuffer;
+            if self.sprite_in_range || in_range {
+                self.sprite0_added |= dot == 66;
+                self.oam_addr = self.oam_addr.wrapping_add(1);
+                self.sec_oam_addr += 1;
+                self.sprite_in_range = self.sec_oam_addr & 3 != 0;
+                // At the X byte the comparator is active again. A miss clears
+                // the primary byte index after incrementing the full address.
+                if !self.sprite_in_range && !in_range {
+                    self.oam_addr &= 0xFC;
                 }
             } else {
-                // Secondary OAM full: writes become reads; look for a 9th sprite.
-                self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 0x1F];
-                if self.sprite_in_range {
-                    self.sprite_overflow = true;
-                    self.sprite_addr_l += 1;
-                    if self.sprite_addr_l == 4 {
-                        self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
-                        self.sprite_addr_l = 0;
-                    }
-                    if self.overflow_bug_counter == 0 {
-                        self.overflow_bug_counter = 3;
-                    } else {
-                        self.overflow_bug_counter -= 1;
-                        if self.overflow_bug_counter == 0 {
-                            self.oam_copy_done = true;
-                            self.sprite_addr_l = 0;
-                        }
-                    }
-                } else {
-                    // Hardware bug: both the sprite index and the byte index advance
-                    // (no carry between them; matches blargg's sprite_overflow_tests).
-                    self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
-                    self.sprite_addr_l = (self.sprite_addr_l + 1) & 3;
-                    if self.sprite_addr_h == 0 {
-                        self.oam_copy_done = true;
-                    }
+                self.oam_addr = self.oam_addr.wrapping_add(4) & 0xFC;
+            }
+        } else {
+            self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 0x1F];
+            if in_range || self.overflow_bug_counter != 0 {
+                self.next_sprite_flags |= SPRITE_OVERFLOW;
+                self.oam_addr = self.oam_addr.wrapping_add(1);
+                self.overflow_bug_counter = (self.overflow_bug_counter + 1) & 3;
+                if self.overflow_bug_counter == 0 {
+                    self.oam_copy_done = true;
+                    self.oam_addr &= 0xFC;
                 }
+            } else {
+                // With writes disabled the sprite and byte indices advance
+                // independently (no carry from the low two bits).
+                self.oam_addr = (self.oam_addr.wrapping_add(4) & 0xFC)
+                    | (self.oam_addr.wrapping_add(1) & 3);
             }
         }
-        self.oam_addr = (self.sprite_addr_l & 3) | (self.sprite_addr_h << 2);
-    }
-
-    fn prepare_sprite_slots(&mut self) {
-        self.line_has_sprite = [false; 257];
-        self.slot_count = 0;
-        // On the pre-render line no evaluation happened: the fetches below still use the
-        // stale secondary OAM from the last visible line (this matters for A12-clocked
-        // mapper IRQs), but nothing is loaded for display.
+        self.oam_copy_done |= self.oam_addr < old_addr && old_addr >= 0xFC;
     }
 
     fn fetch_sprite_pattern(&mut self, cart: &mut dyn Mapper, i: usize, high: bool) {
         let tall = self.ctrl & 0x20 != 0;
         let line = self.scanline;
-        let (y, tile, attr, x, valid) = if i < self.sec_count {
-            let s = &self.sec_oam[i * 4..i * 4 + 4];
-            (s[0], s[1], s[2], s[3], true)
-        } else {
-            (0xFF, 0xFF, 0xFF, 0xFF, false)
-        };
+        let [y, tile, attr, _] = self.sprite_bytes;
         let height: u16 = if tall { 16 } else { 8 };
+        let valid = ((line as u8) as u16).checked_sub(y as u16).is_some_and(|row| row < height);
         // Mask first: $2000 may switch sprite size between evaluation and this fetch.
         let mut row = ((line as i32 - y as i32).rem_euclid(256) as u16) & (height - 1);
         if valid && attr & 0x80 != 0 {
@@ -818,19 +874,16 @@ impl Ppu {
             let table = if self.ctrl & 0x08 != 0 { 0x1000 } else { 0 };
             table | ((tile as u16) << 4) | (row & 7)
         };
-        let data = self.fetch(cart, addr + if high { 8 } else { 0 });
-        if !valid || self.scanline == self.prerender_line {
+        let latch = self.dot & 1 != 0;
+        let data = self.render_bus(cart, addr + if high { 8 } else { 0 }, latch);
+        if latch {
             return;
         }
-        if !high {
-            self.slots[i] = SpriteSlot { x, lo: data, hi: 0, attr, is_sprite0: i == 0 && self.sec_has_sprite0 };
+        let pixels = if !valid { 0 } else if attr & 0x40 != 0 { data.reverse_bits() } else { data };
+        if high {
+            self.slots[i].hi = pixels;
         } else {
-            self.slots[i].hi = data;
-            self.slot_count = i + 1;
-            let start = x as usize + 1;
-            for d in start..(start + 8).min(257) {
-                self.line_has_sprite[d] = true;
-            }
+            self.slots[i].lo = pixels;
         }
     }
 }

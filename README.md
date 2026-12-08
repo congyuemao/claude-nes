@@ -16,12 +16,12 @@ summary. Failures are listed, not hidden.
 | Benchmark | Result | Notes |
 |---|---|---|
 | **nestest** (CPU, official + unofficial opcodes) | **8991 / 8991 log lines match**, including cycle counts | compared line by line against the reference log |
-| **Test ROM suite** (blargg, kevtris, bisqwit, etc.) | **157 / 157 scored tests pass** | 165 ROMs run; see categories below |
+| **Test ROM suite** (blargg, kevtris, bisqwit, etc.) | **202 / 202 scored tests pass** | 211 ROMs run; see categories below |
 | **Holy Mapperel** (board tests: banking, WRAM, CHR RAM/ROM, IRQ) | **40 / 40 pass** | every configuration in release v0.02 |
-| **AccuracyCoin** (147 hardware-verified tests) | **133 / 147** | version `a4807f1` (2026-12-03); remaining 14 are listed below |
-| **Mapper coverage** | **108+ iNES mappers** | covers **99.8 %** of the 2,028 licensed cartridge dumps in the BootGod NesCartDB 2017 snapshot (2,282 of 2,286 games); 90.9 % of unlicensed dumps |
+| **AccuracyCoin** (147 hardware-verified tests) | **147 / 147** | version `a4807f1` (2026-12-03), ROM SHA-1 `e7d784e0...` |
+| **Mapper coverage** | **118 iNES mappers** | every board used by the 2,028 licensed and 121 unlicensed cartridge dumps in the BootGod NesCartDB 2017 snapshot (100 %) has an implementation; see limitations |
 | Expansion audio | VRC6, VRC7 (FM), Sunsoft 5B, Namco 163, MMC5 | |
-| Speed | ~350 fps native, ~236 fps in a browser (WebAssembly) | real time is 60 fps |
+| Speed | ~270 fps native, ~200 fps in a browser (WebAssembly), with full accuracy | real time is 60 fps |
 
 ### Test ROM suite categories
 
@@ -35,22 +35,17 @@ summary. Failures are listed, not hidden.
 | Sprite 0 hit (11) and sprite overflow (5, incl. timing) | all pass |
 | APU (apu_test, blargg 2005 set, apu_reset, PAL APU tests) | all pass |
 | DMA (sprdma_and_dmc_dma, DMC DMA during reads) | all pass |
-| MMC3 IRQ (mmc3_test_2, mmc3_irq_tests) | all pass for the MMC3B/C revision |
+| MMC3 IRQ (mmc3_test, mmc3_test_2, mmc3_irq_tests) | all pass for the MMC3B/C revision |
+| Holy Mapperel board tests (40 configurations) | all pass |
 
 Not scored, and why:
 
 - `dmc_tests/*` (4) and `dmc_dma_during_read4/{dma_2007_read,double_2007_read}` (2): these ROMs print
   raw values without a pass/fail criterion. They run without errors.
-- `mmc3_test_2/6-MMC3_alt` and `mmc3_irq_tests/5.MMC3_rev_A`: they test the *older* MMC3A chip, whose
-  IRQ behavior is mutually exclusive with the MMC3B/C behavior tested by their siblings (which pass).
-  MMC3A behavior is used when a NES 2.0 header says submapper 4.
-
-### AccuracyCoin: what still fails
-
-All failures are deep PPU-internals research tests from 2025: `$2002 flag timing`, `Arbitrary sprite zero`
-(misaligned OAM case), `Misaligned OAM behavior`, `OAM corruption`, `$2004 stress`, `$2007 stress`,
-`Stale BG shift registers`, `BG serial in`, `ALE + read`, `Hybrid addresses`, `Sprites on scanline 0`,
-`Stale sprite shift registers`, `Frozen OAM2 increment`, `Misaligned OAM2 address`.
+- `mmc3_test_2/6-MMC3_alt`, `mmc3_irq_tests/5.MMC3_rev_A` and `mmc3_test/6-MMC6`: they test the older MMC3A
+  chip or the MMC6, whose behavior is mutually exclusive with the MMC3B/C behavior tested by their siblings
+  (which pass) and cannot be selected from these ROMs' iNES headers. The variants are used when a NES 2.0
+  header names them (submapper 4 / 1).
 
 ### Known limitations
 

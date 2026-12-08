@@ -23,6 +23,7 @@ mod irem;
 mod j87;
 mod jaleco;
 mod latches;
+mod maxi15;
 mod mmc1;
 mod mmc2;
 mod mmc3;
@@ -33,11 +34,13 @@ mod namco163;
 mod nina;
 pub mod nrom;
 mod pattern_latches;
+mod racermate;
 mod rambo;
 mod sachen;
 mod speech;
 mod sunsoft;
 mod taito;
+mod tc112;
 mod unrom512;
 mod uxrom;
 mod vrc;
@@ -47,6 +50,8 @@ mod vrc7;
 
 #[cfg(test)]
 mod tests;
+
+pub use mmc1::NWC_DIP_SWITCHES;
 
 fn single_screen(upper: bool) -> Mirroring {
     if upper {
@@ -75,10 +80,11 @@ fn mmc_mirroring(value: u8) -> Mirroring {
 /// Mapper numbers this build supports (used for coverage reports).
 pub const SUPPORTED: &[u16] = &[
     0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 13, 15, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 32, 33, 34,
-    38, 41, 48, 57, 58, 61, 62, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 82,
-    85, 86, 87, 88, 89, 92, 93, 94, 95, 96, 97, 101, 107, 113, 118, 119, 133, 140, 145, 146, 147,
-    148, 149, 150, 152, 153, 154, 156, 157, 159, 177, 179, 180, 184, 185, 200, 201, 202, 203, 206,
-    207, 210, 212, 213, 225, 226, 227, 228, 229, 231, 232, 233, 235, 240, 241, 242, 243, 246,
+    37, 38, 41, 47, 48, 57, 58, 61, 62, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79,
+    80, 82, 85, 86, 87, 88, 89, 92, 93, 94, 95, 96, 97, 101, 105, 107, 113, 118, 119, 133, 140,
+    141, 144, 145, 146, 147, 148, 149, 150, 152, 153, 154, 156, 157, 158, 159, 168, 177, 179, 180,
+    184, 185, 189, 193, 200, 201, 202, 203, 206, 207, 210, 212, 213, 225, 226, 227, 228, 229, 231,
+    232, 233, 234, 235, 240, 241, 242, 243, 246,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,14 +114,14 @@ pub fn create(info: &RomInfo) -> Result<Box<dyn Mapper>, CartError> {
 pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn Mapper>, CartError> {
     let m: Box<dyn Mapper> = match info.mapper {
         0 => Box::new(nrom::Nrom::new(info)),
-        1 => Box::new(mmc1::Mmc1::new(info)),
+        1 | 105 => Box::new(mmc1::Mmc1::new(info)),
         2 | 94 | 180 => Box::new(uxrom::new(info)),
         3 => Box::new(cnrom::new(info)),
         4 if matches!(info.submapper, 0 | 1 | 2 | 4) => Box::new(mmc3::Mmc3::new(info)),
         5 => Box::new(mmc5::Mmc5::new(info)),
         7 => Box::new(axrom::new(info)),
         9 | 10 => Box::new(mmc2::LatchBoard::new(info)),
-        11 => Box::new(color_dreams::new(info)),
+        11 | 144 => Box::new(color_dreams::new(info)),
         13 => Box::new(cprom::new(info)),
         15 | 41 | 57 | 58 | 61 | 62 | 200 | 201 | 202 | 203 | 212 | 213 | 225 | 226 | 227 | 228
         | 229 | 231 | 232 | 233 | 235 | 241 | 242 => Box::new(multicarts::Multicart::new(info)),
@@ -131,20 +137,23 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
         34 => Box::new(bnrom::new(info)),
         38 | 70 | 78 | 89 | 97 | 101 | 107 | 113 | 133 | 145 | 148 | 149 | 152 | 177 | 179
         | 184 | 240 => Box::new(latches::new(info)),
-        64 => Box::new(rambo::Rambo::new(info)),
+        64 | 158 => Box::new(rambo::Rambo::new(info)),
         66 | 140 => Box::new(gxrom::new(info)),
         67 | 68 => Box::new(sunsoft::Sunsoft::new(info)),
         69 => Box::new(fme7::Fme7::new(info)),
         71 => Box::new(camerica::new(info)),
         72 | 77 | 86 | 92 | 93 | 96 | 156 => Box::new(pattern_latches::PatternBoard::new(info)),
         73 | 75 => Box::new(vrc13::Vrc13::new(info)),
-        76 | 88 | 95 | 118 | 119 | 154 | 206 => Box::new(mmc3::Mmc3::new(info)),
+        37 | 47 | 76 | 88 | 95 | 118 | 119 | 154 | 189 | 206 => Box::new(mmc3::Mmc3::new(info)),
         79 | 146 => Box::new(nina::new(info)),
         80 | 82 | 207 => Box::new(taito::X1::new(info)),
         85 => Box::new(vrc7::Vrc7::new(info)),
         87 => Box::new(j87::new(info)),
-        147 | 150 | 243 => Box::new(sachen::Sachen::new(info)),
+        141 | 147 | 150 | 243 => Box::new(sachen::Sachen::new(info)),
+        168 => Box::new(racermate::Racermate::new(info)),
         185 => Box::new(cnrom::Protected::new(info)),
+        193 => Box::new(tc112::new(info)),
+        234 => Box::new(maxi15::Maxi15::new(info)),
         246 => Box::new(cne::Cne::new(info)),
         _ => {
             return Err(CartError::UnsupportedMapper {

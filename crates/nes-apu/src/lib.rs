@@ -41,6 +41,9 @@ pub struct Apu {
     dmc: Dmc,
     // Which lengths were nonzero at the beginning of this cycle's half clock.
     reload_blocked: u8,
+    // Memo of the last mixer evaluation (channel levels -> output). The mixer runs once
+    // per CPU cycle while the levels change far less often.
+    mix_cache: std::cell::Cell<(u32, f32)>,
 }
 
 impl Apu {
@@ -55,6 +58,7 @@ impl Apu {
             noise: Noise::new(),
             dmc: Dmc::new(),
             reload_blocked: 0,
+            mix_cache: std::cell::Cell::new((u32::MAX, 0.0)),
         }
     }
 
@@ -205,10 +209,19 @@ impl Apu {
     /// Instantaneous unfiltered mono DAC level. The algebraic form below
     /// also covers zero input. See <https://www.nesdev.org/wiki/APU_Mixer>.
     pub fn output(&self) -> f32 {
-        let pulses = f32::from(self.pulse[0].output() + self.pulse[1].output());
-        let tnd = f32::from(self.triangle.output()) / 8227.0
-            + f32::from(self.noise.output()) / 12241.0
-            + f32::from(self.dmc.level) / 22638.0;
-        95.88 * pulses / (8128.0 + 100.0 * pulses) + 159.79 * tnd / (1.0 + 100.0 * tnd)
+        let p = u32::from(self.pulse[0].output() + self.pulse[1].output());
+        let t = u32::from(self.triangle.output());
+        let n = u32::from(self.noise.output());
+        let d = u32::from(self.dmc.level);
+        let key = p | t << 5 | n << 9 | d << 13;
+        let (last, value) = self.mix_cache.get();
+        if key == last {
+            return value;
+        }
+        let pulses = p as f32;
+        let tnd = t as f32 / 8227.0 + n as f32 / 12241.0 + d as f32 / 22638.0;
+        let out = 95.88 * pulses / (8128.0 + 100.0 * pulses) + 159.79 * tnd / (1.0 + 100.0 * tnd);
+        self.mix_cache.set((key, out));
+        out
     }
 }

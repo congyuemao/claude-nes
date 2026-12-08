@@ -52,11 +52,13 @@ impl Mmc1 {
         if event {
             base.prg_ram.resize(0x2000, 0);
         }
-        let snrom = !event && base.chr.len() == 0x2000
+        let snrom = !event
+            && base.chr.len() == 0x2000
             && base.prg_ram.len() == 0x2000
             && base.prg_rom.len() <= 0x40000
             && info.submapper != 5;
-        let chr_controls_cpu = event || snrom || base.prg_ram.len() > 0x2000 || base.prg_rom.len() > 0x40000;
+        let chr_controls_cpu =
+            event || snrom || base.prg_ram.len() > 0x2000 || base.prg_rom.len() > 0x40000;
         let mut board = Self {
             base,
             shift: 0x10,
@@ -95,7 +97,11 @@ impl Mmc1 {
         if self.base.submapper == 5 {
             self.base.set_prg_32k(0);
         } else {
-            let last = if self.base.prg_rom.len() > 0x40000 { (outer | 15) as isize } else { -1 };
+            let last = if self.base.prg_rom.len() > 0x40000 {
+                (outer | 15) as isize
+            } else {
+                -1
+            };
             self.map_prg(outer, 15, last);
         }
         let ram_bank = if self.base.prg_ram.len() > 0x4000 {
@@ -145,7 +151,11 @@ impl Mapper for Mmc1 {
         &mut self.base
     }
     fn name(&self) -> &'static str {
-        if self.event.is_some() { "NES-EVENT" } else { "MMC1" }
+        if self.event.is_some() {
+            "NES-EVENT"
+        } else {
+            "MMC1"
+        }
     }
 
     fn cpu_write(&mut self, addr: u16, value: u8) {
@@ -190,7 +200,9 @@ impl Mapper for Mmc1 {
     }
 
     fn irq(&self) -> bool {
-        self.event.as_ref().is_some_and(|timer| timer.cycles == EventTimer::LIMIT)
+        self.event
+            .as_ref()
+            .is_some_and(|timer| timer.cycles == EventTimer::LIMIT)
     }
 
     fn ppu_bus_address(&mut self, addr: u16) {
@@ -218,5 +230,36 @@ impl Mapper for Mmc1 {
             self.inhibit = 0;
             self.sync();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mappers::tests::{info, write_mmc1};
+
+    #[test]
+    fn nwc_irq_asserts_at_the_dip_deadline_and_clears_on_timer_reset() {
+        let mut cart = Mmc1::new(&info(105, 0, 16, 0));
+        write_mmc1(&mut cart, 0xa000, 0);
+        cart.cpu_clock();
+        assert_eq!(cart.event.as_ref().unwrap().cycles, 1);
+        // Skip the first five minutes. Exercise the actual M2 clock, IRQ line
+        // and serial reset for the cycles on either side of the threshold.
+        assert_eq!(EventTimer::LIMIT, 0x2000_0000);
+        cart.event.as_mut().unwrap().cycles = EventTimer::LIMIT - 2;
+        cart.cpu_clock();
+        assert!(!cart.irq());
+        cart.cpu_clock();
+        assert!(cart.irq());
+        cart.cpu_clock();
+        assert!(cart.irq());
+        write_mmc1(&mut cart, 0xa000, 0x10);
+        cart.cpu_clock();
+        assert!(!cart.irq());
+        assert_eq!(cart.event.as_ref().unwrap().cycles, 0);
+        write_mmc1(&mut cart, 0xa000, 0);
+        cart.cpu_clock();
+        assert_eq!(cart.event.as_ref().unwrap().cycles, 1);
     }
 }

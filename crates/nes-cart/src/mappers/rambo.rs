@@ -99,7 +99,11 @@ impl Mapper for Rambo {
         &mut self.base
     }
     fn name(&self) -> &'static str {
-        if self.base.mapper_id == 158 { "Tengen 800037" } else { "Tengen RAMBO-1" }
+        if self.base.mapper_id == 158 {
+            "Tengen 800037"
+        } else {
+            "Tengen RAMBO-1"
+        }
     }
     fn cpu_write(&mut self, a: u16, v: u8) {
         if a < 0x8000 {

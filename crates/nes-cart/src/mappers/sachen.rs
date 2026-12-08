@@ -45,7 +45,8 @@ impl Sachen {
                 1 => self.base.set_mirroring(Mirroring::Horizontal),
                 2 => {
                     for slot in 0..4 {
-                        self.base.set_nametable(slot, NtSource::Ciram(u8::from(slot != 0)));
+                        self.base
+                            .set_nametable(slot, NtSource::Ciram(u8::from(slot != 0)));
                     }
                 }
                 _ => self.base.set_mirroring(Mirroring::SingleScreenA),

@@ -59,6 +59,67 @@ fn main() -> ExitCode {
             flag_value(&args, "--md").as_deref(),
             flag_value(&args, "--png").as_deref(),
         ),
+        "audio" if args.len() >= 3 => {
+            // Record audio (48 kHz mono) and print RMS per 100 ms window; optional WAV dump.
+            let data = std::fs::read(&args[1]).expect("read rom");
+            let mut nes = Nes::from_rom(&data).expect("load");
+            let frames: u32 = args[2].parse().unwrap_or(600);
+            nes.enable_audio(48_000);
+            let mut samples = Vec::new();
+            for _ in 0..frames {
+                nes.run_frame();
+                nes.take_audio(&mut samples);
+            }
+            let win = 4800;
+            let mut line = String::new();
+            let (mut peak, mut max_step, mut sum) = (0f32, 0f32, 0f64);
+            for (i, w) in samples.chunks(win).enumerate() {
+                let rms = (w.iter().map(|s| (*s as f64) * (*s as f64)).sum::<f64>() / w.len() as f64).sqrt();
+                line.push_str(&format!("{:.3} ", rms));
+                if (i + 1) % 10 == 0 {
+                    println!("{:>5.1}s  {}", (i + 1) as f32 / 10.0, line.trim_end());
+                    line.clear();
+                }
+            }
+            if !line.is_empty() {
+                println!("  end  {}", line.trim_end());
+            }
+            for (i, s) in samples.iter().enumerate() {
+                peak = peak.max(s.abs());
+                sum += *s as f64;
+                if i > 0 {
+                    max_step = max_step.max((s - samples[i - 1]).abs());
+                }
+            }
+            println!(
+                "samples={} peak={:.3} dc={:.4} max_step={:.3}",
+                samples.len(),
+                peak,
+                sum / samples.len().max(1) as f64,
+                max_step
+            );
+            if let Some(out) = flag_value(&args, "--wav") {
+                let mut w = Vec::with_capacity(44 + samples.len() * 2);
+                let len = (samples.len() * 2) as u32;
+                w.extend_from_slice(b"RIFF");
+                w.extend_from_slice(&(36 + len).to_le_bytes());
+                w.extend_from_slice(b"WAVEfmt ");
+                w.extend_from_slice(&16u32.to_le_bytes());
+                w.extend_from_slice(&1u16.to_le_bytes());
+                w.extend_from_slice(&1u16.to_le_bytes());
+                w.extend_from_slice(&48_000u32.to_le_bytes());
+                w.extend_from_slice(&96_000u32.to_le_bytes());
+                w.extend_from_slice(&2u16.to_le_bytes());
+                w.extend_from_slice(&16u16.to_le_bytes());
+                w.extend_from_slice(b"data");
+                w.extend_from_slice(&len.to_le_bytes());
+                for s in &samples {
+                    w.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+                }
+                std::fs::write(out, w).expect("write wav");
+            }
+            ExitCode::SUCCESS
+        }
         "info" if args.len() >= 3 => {
             let data = std::fs::read(&args[1]).expect("read rom");
             let mut nes = Nes::from_rom(&data).expect("load");

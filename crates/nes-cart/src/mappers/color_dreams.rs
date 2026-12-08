@@ -3,7 +3,11 @@ use super::discrete::Discrete;
 use crate::RomInfo;
 
 pub(super) fn new(info: &RomInfo) -> Discrete {
-    let name = if info.mapper == 144 { "AGCI 50282" } else { "Color Dreams" };
+    let name = if info.mapper == 144 {
+        "AGCI 50282"
+    } else {
+        "Color Dreams"
+    };
     Discrete::new(info, name, |base, addr, value| {
         if addr >= 0x8000 {
             let data = if base.mapper_id == 144 {
