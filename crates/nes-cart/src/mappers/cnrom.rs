@@ -15,6 +15,7 @@ pub(super) fn new(info: &RomInfo) -> Discrete {
     })
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Protected {
     base: CartBase,
     chip_select: Option<u8>,
@@ -50,6 +51,8 @@ impl Protected {
 }
 
 impl Mapper for Protected {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

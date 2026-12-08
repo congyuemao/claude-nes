@@ -10,7 +10,7 @@ pub(super) fn mirroring(value: u8) -> Mirroring {
     }
 }
 
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(super) struct VrcIrq {
     pub latch: u8,
     counter: u8,
@@ -52,6 +52,7 @@ impl VrcIrq {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Vrc24 {
     base: CartBase,
     pins: (u16, u16),
@@ -107,6 +108,8 @@ impl Vrc24 {
 }
 
 impl Mapper for Vrc24 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

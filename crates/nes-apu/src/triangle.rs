@@ -2,7 +2,7 @@
 
 use crate::units::{Divider, Length};
 
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Triangle {
     pub(crate) length: Length,
     period: u16,

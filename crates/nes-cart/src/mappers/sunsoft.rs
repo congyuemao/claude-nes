@@ -1,5 +1,6 @@
 use super::vrc::mirroring;
 use crate::{CartBase, Mapper, NtSource, RomInfo};
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Sunsoft {
     base: CartBase,
     nt: [u8; 2],
@@ -54,6 +55,8 @@ impl Sunsoft {
     }
 }
 impl Mapper for Sunsoft {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

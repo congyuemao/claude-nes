@@ -3,6 +3,7 @@
 use super::hv_mirroring;
 use crate::{CartBase, Mapper, Mirroring, NtSource, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Multicart {
     base: CartBase,
     regs: [u8; 2],
@@ -305,6 +306,8 @@ impl Multicart {
     }
 }
 impl Mapper for Multicart {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

@@ -1,5 +1,6 @@
 use super::hv_mirroring;
 use crate::{CartBase, Mapper, NtSource, RomInfo};
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Rambo {
     base: CartBase,
     select: u8,
@@ -92,6 +93,8 @@ impl Rambo {
     }
 }
 impl Mapper for Rambo {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

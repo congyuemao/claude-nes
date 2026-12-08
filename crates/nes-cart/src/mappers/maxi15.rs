@@ -2,6 +2,7 @@
 use super::hv_mirroring;
 use crate::{CartBase, Mapper, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Maxi15 {
     base: CartBase,
     outer: u8,
@@ -59,6 +60,8 @@ impl Maxi15 {
 }
 
 impl Mapper for Maxi15 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

@@ -52,6 +52,34 @@ fn load_request_delay_depends_on_write_parity_and_status_changes_at_completion()
 }
 
 #[test]
+fn snapshot_preserves_an_in_flight_fetch_and_pending_frame_counter_write() {
+    let mut apu = Apu::new(Region::Ntsc);
+    apu.write(0x4010, 0x8f);
+    apu.write(0x4012, 0xf1);
+    write_cycle(&mut apu, 0x4015, 0x10);
+    advance(&mut apu, 3);
+    assert!(apu.dmc_dma_pending());
+    apu.write(0x4017, 0x80);
+    let saved = bincode::serialize(&apu).unwrap();
+    let mut restored: Apu = bincode::deserialize(&saved).unwrap();
+    assert_eq!(restored.dmc_dma_address(), 0xfc40);
+    for chip in [&mut apu, &mut restored] {
+        advance(chip, 2);
+        chip.dmc_dma_complete(0x55);
+        assert!(chip.irq());
+    }
+    for _ in 0..1000 {
+        apu.clock();
+        restored.clock();
+        assert_eq!(restored.output().to_bits(), apu.output().to_bits());
+    }
+    assert_eq!(
+        bincode::serialize(&restored).unwrap(),
+        bincode::serialize(&apu).unwrap()
+    );
+}
+
+#[test]
 fn rates_set_reload_cadence_in_cpu_cycles() {
     let ntsc = [
         428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54,

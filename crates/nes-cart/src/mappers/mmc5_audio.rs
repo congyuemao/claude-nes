@@ -1,4 +1,4 @@
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 struct Pulse {
     control: u8,
     period: u16,
@@ -69,7 +69,7 @@ impl Pulse {
         }
     }
 }
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(super) struct Audio {
     pulse: [Pulse; 2],
     ticks: u16,

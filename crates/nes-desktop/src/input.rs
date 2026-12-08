@@ -14,6 +14,7 @@ P1  Arrows move, X = A, Z = B, Enter = Start, either Shift = Select
 P2  I/J/K/L move, N = A, M = B, Space = Start, right Ctrl = Select
 Pads  D-pad moves, east = A, south = B (Nintendo layout), Start / Back = Start / Select
 Esc quits, P pauses, Ctrl+R resets, hold Tab for 4x (muted)
+1–4 select a state slot (default 1), F5 saves, F8 loads
 F11 or Alt+Enter toggles fullscreen. Drop a .nes file to open it. F1 shows controls.";
 
 pub fn alt(keymod: Mod) -> bool {

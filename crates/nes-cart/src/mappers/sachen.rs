@@ -1,5 +1,6 @@
 use crate::{CartBase, Mapper, Mirroring, NtSource, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Sachen {
     base: CartBase,
     regs: [u8; 8],
@@ -84,6 +85,8 @@ impl Sachen {
     }
 }
 impl Mapper for Sachen {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

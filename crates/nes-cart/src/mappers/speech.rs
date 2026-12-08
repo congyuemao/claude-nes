@@ -23,7 +23,9 @@ const DELTA: [[i16; 8]; 16] = [
     [6, 20, 36, 54, 76, 104, 144, 214],
 ];
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Speech {
+    #[serde(skip)]
     rom: Vec<u8>,
     cpu_hz: u32,
     fraction: u32,
@@ -44,6 +46,18 @@ pub(super) struct Speech {
     first_block: bool,
 }
 impl Speech {
+    pub(super) fn attach_rom(
+        saved: &mut Option<Self>,
+        live: &mut Option<Self>,
+    ) -> Result<(), String> {
+        match (saved, live) {
+            (Some(saved), Some(live)) => saved.rom = std::mem::take(&mut live.rom),
+            (None, None) => {}
+            _ => return Err("Speech chip configuration differs".into()),
+        }
+        Ok(())
+    }
+
     pub fn new(i: &RomInfo) -> Option<Self> {
         if !matches!(i.mapper, 18 | 72 | 86 | 92)
             || (i.mapper == 86 && i.submapper != 0)

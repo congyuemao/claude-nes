@@ -34,12 +34,13 @@ impl Steps {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Clocks {
     pub(crate) quarter: bool,
     pub(crate) half: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct FrameCounter {
     // Position to process on the NEXT CPU clock. The extra cycle following
     // the last step doubles as cycle zero of the next sequence.

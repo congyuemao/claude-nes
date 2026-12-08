@@ -261,13 +261,17 @@
   document.addEventListener("pointerup", unlockAudio, { capture: true });
   document.addEventListener("keydown", unlockAudio, { capture: true });
 
-  // Open only for a battery-backed cartridge. A restricted origin can still play.
+  // Open on demand for either battery RAM or a quick state.
   let database;
   function getDatabase() {
     if (!database) {
       database = new Promise((resolve, reject) => {
-        const request = indexedDB.open("claude-nes", 1);
-        request.onupgradeneeded = () => request.result.createObjectStore("sram");
+        const request = indexedDB.open("claude-nes", 2);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains("sram")) db.createObjectStore("sram");
+          db.createObjectStore("states");
+        };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
         request.onblocked = () => reject(Error("Storage busy"));
@@ -275,6 +279,55 @@
     }
     return database;
   }
+  let statePending = false;
+  function lastError() {
+    return Error(decode.decode(new Uint8Array(wasm.memory.buffer, wasm.last_error_ptr(), wasm.last_error_len())));
+  }
+  async function quickState(save) {
+    if (!game || busy || statePending) return;
+    statePending = true;
+    status();
+    const note = $("state-note");
+    try {
+      let snapshot;
+      if (save) {
+        const length = wasm.state_save();
+        if (!length) throw lastError();
+        snapshot = new Uint8Array(wasm.memory.buffer, wasm.state_ptr(), length).slice();
+      }
+      const db = await getDatabase();
+      if (save) {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction("states", "readwrite");
+          tx.objectStore("states").put(snapshot, game.crc);
+          tx.oncomplete = resolve;
+          tx.onabort = () => reject(tx.error || Error("Save aborted"));
+        });
+        note.textContent = "State saved (已存档)";
+      } else {
+        const saved = await new Promise((resolve, reject) => {
+          const req = db.transaction("states").objectStore("states").get(game.crc);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        if (saved === undefined) throw Error("No state saved for this ROM (此游戏尚无存档)");
+        if (!(saved instanceof Uint8Array)) throw Error("Invalid state (存档无效)");
+        if (withBytes(saved, wasm.state_load) !== 0) throw lastError();
+        frameMs = 1e6 / wasm.frame_rate_milli();
+        clockReset();
+        render();
+        note.textContent = "State loaded (已读档)";
+      }
+    } catch (e) {
+      note.textContent = (save ? "Save failed (存档失败) · " : "Load failed (读档失败) · ") + (e.message || e);
+    } finally {
+      statePending = false;
+      status();
+      focusScreen();
+    }
+  }
+  $("save-state").onclick = () => quickState(true);
+  $("load-state").onclick = () => quickState(false);
   function ram() {
     const n = wasm.sram_len();
     return new Uint8Array(wasm.memory.buffer, wasm.sram_ptr(), n);
@@ -364,7 +417,13 @@
     wasm.set_buttons(1, gamepadBits(pads[1]));
   }
   document.addEventListener("keydown", e => {
-    if (!game || busy || e.metaKey || e.altKey) return;
+    if (!game || e.metaKey || e.altKey) return;
+    if (!e.ctrlKey && (e.code === "F5" || e.code === "F8")) {
+      e.preventDefault();
+      if (!e.repeat) quickState(e.code === "F5");
+      return;
+    }
+    if (busy) return;
     if (e.code === "KeyP" && !e.ctrlKey || e.code === "KeyR" && e.ctrlKey) {
       e.preventDefault();
       if (!e.repeat) { if (e.ctrlKey) resetGame(); else togglePause(); }
@@ -401,7 +460,8 @@
     const labels = { loading: "Loading (载入中)", idle: "Standby (待机)", paused: "Paused (暂停)", playing: "Playing (运行中)" };
     $("state").textContent = labels[mode];
     $("state").dataset.mode = mode;
-    $("open").disabled = $("drop-hint").disabled = !wasm || busy;
+    $("open").disabled = $("drop-hint").disabled = !wasm || busy || statePending;
+    $("save-state").disabled = $("load-state").disabled = !game || busy || statePending;
     $("reset").disabled = $("pause").disabled = !game || busy;
     $("pause").lastElementChild.textContent = paused ? "Resume (继续)" : "Pause (暂停)";
     $("pause").firstElementChild.textContent = paused ? "▷" : "Ⅱ";
@@ -458,7 +518,7 @@
   window.addEventListener("pagehide", () => { persist(); clearInput(); clockReset(); });
 
   async function openFile(file) {
-    if (!file || busy || !wasm) return;
+    if (!file || busy || statePending || !wasm) return;
     busy = true;
     $("error").hidden = true;
     status();
@@ -468,8 +528,9 @@
       const { name, data } = await readCartridge(file);
       await persist();
       if (withBytes(data, wasm.load_rom) !== 0) {
-        throw Error(decode.decode(new Uint8Array(wasm.memory.buffer, wasm.last_error_ptr(), wasm.last_error_len())));
+        throw lastError();
       }
+      $("state-note").textContent = "";
       game = { crc: wasm.rom_crc32() >>> 0 };
       paused = false;
       frameMs = 1e6 / wasm.frame_rate_milli();

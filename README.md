@@ -52,7 +52,6 @@ Not scored, and why:
 - Commercial games were not available to the author, so mapper support is verified by unit tests, test
   ROMs and freely distributable homebrew/demos, not by playing the commercial library.
 - Famicom Disk System, Vs. System and PlayChoice-10 are not supported yet.
-- No save states yet.
 - `Stars SE` (2000 demo) hangs: its ripped music driver executes `CLI` while the APU frame IRQ is
   pending and its IRQ handler never acknowledges it. Any emulator that implements frame IRQs does the same.
 
@@ -60,7 +59,9 @@ Not scored, and why:
 
 - **Desktop**: `cargo run --release -p nes-desktop -- path/to/game.nes` (or drag a ROM onto the window).
   Arrows = D-pad, X = A, Z = B, Enter = Start, Shift = Select, P = pause, Ctrl+R = reset, Tab = fast-forward.
+  Number keys 1–4 select a save slot (default 1). F5 saves and F8 loads `<rom>.state<N>` next to the ROM.
 - **Browser**: `node scripts/build-web.mjs`, then serve `dist/web/` or open `dist/web-single/index.html`.
+  F5 saves and F8 loads one quick slot per ROM in this browser’s IndexedDB.
 
 ## Layout
 
@@ -80,6 +81,7 @@ sh scripts/fetch-test-roms.sh
 cargo build --release -p nes-headless
 ./target/release/nes-headless nestest test-roms/ntr/other/nestest.nes test-roms/ntr/other/nestest.log
 ./target/release/nes-headless suite tests/suite.txt
+./target/release/nes-headless statetest test-roms/homebrew/nova.nes 120
 ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv
 ```
 

@@ -5,7 +5,7 @@ use crate::units::{Divider, Envelope, Length};
 // Bit n gives the output on the nth sequencer step after a phase reset.
 const DUTY: [u8; 4] = [0b0000_0010, 0b0000_0110, 0b0001_1110, 0b1111_1001];
 
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Pulse {
     pub(crate) length: Length,
     pub(crate) envelope: Envelope,

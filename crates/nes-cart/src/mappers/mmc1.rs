@@ -6,7 +6,7 @@ use crate::{CartBase, Mapper, RomInfo};
 /// All open gives 0x2000_0000 M2 cycles, about five minutes on NTSC.
 pub const NWC_DIP_SWITCHES: u8 = 0;
 
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 struct EventTimer {
     running: bool,
     unlocked: bool,
@@ -31,6 +31,7 @@ impl EventTimer {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Mmc1 {
     base: CartBase,
     shift: u8,
@@ -144,6 +145,8 @@ impl Mmc1 {
 }
 
 impl Mapper for Mmc1 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

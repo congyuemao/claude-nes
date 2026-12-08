@@ -31,7 +31,6 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 - 作者手上没有商业游戏 ROM，所以卡带芯片的支持是通过单元测试、测试 ROM 和可自由分发的自制游戏验证的，
   **不是**逐个玩商业游戏验证的。
 - 暂不支持 FDS 磁碟机、Vs. System、PlayChoice-10。
-- 暂无即时存档。
 - 2000 年的演示程序 `Stars SE` 会卡住：它的音乐代码在 APU 帧中断挂起时执行了 `CLI`，而中断处理程序从不清除中断。
   任何正确实现了帧中断的模拟器都会这样，这是该演示程序自身的问题。
 
@@ -39,7 +38,8 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 
 - **桌面版**：`cargo run --release -p nes-desktop -- 游戏.nes`，或者把 ROM 拖进窗口。
   方向键 = 十字键，X = A，Z = B，回车 = Start，Shift = Select，P = 暂停，Ctrl+R = 复位，按住 Tab = 快进。
+  数字键 1–4 选择存档槽（默认 1），F5 存档，F8 读档，文件位于 ROM 旁的 `<rom>.state<N>`。
 - **网页版**：`node scripts/build-web.mjs`，然后用任意静态服务器打开 `dist/web/`，或直接打开 `dist/web-single/index.html`。
-  支持拖入 .nes / .zip、键盘、手柄和手机触屏按键，电池存档保存在浏览器本地。
+  支持拖入 .nes / .zip、键盘、手柄和手机触屏按键，电池存档保存在浏览器本地。F5 / F8 可存取即时存档，每个 ROM 在 IndexedDB 中有一个存档槽。
 
 测试 ROM 和游戏 ROM 的版权归各自作者所有，本仓库不包含任何 ROM。

@@ -1,6 +1,7 @@
 use super::mmc5_audio::Audio;
 use crate::{CartBase, Mapper, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Mmc5 {
     base: CartBase,
     prg: [u8; 5],
@@ -13,6 +14,7 @@ pub(super) struct Mmc5 {
     last_bg: bool,
     nt: u8,
     fill: [u8; 2],
+    #[serde(with = "crate::byte_array")]
     ex: [u8; 1024],
     ex_mode: u8,
     attribute: u8,
@@ -180,6 +182,8 @@ impl Mmc5 {
     }
 }
 impl Mapper for Mmc5 {
+    crate::mapper::impl_mapper_state!();
+
     fn name(&self) -> &'static str {
         "MMC5"
     }

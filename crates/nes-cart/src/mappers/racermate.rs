@@ -1,6 +1,7 @@
 //! RacerMate Challenge II. The shipped boards use D2 to clear the counter.
 use crate::{CartBase, Mapper, Mirroring, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Racermate {
     base: CartBase,
     nvram_start: usize,
@@ -41,6 +42,8 @@ impl Racermate {
 }
 
 impl Mapper for Racermate {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

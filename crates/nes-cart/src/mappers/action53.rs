@@ -2,6 +2,7 @@
 use super::mmc_mirroring;
 use crate::{CartBase, Mapper, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Action53 {
     base: CartBase,
     select: u8,
@@ -53,6 +54,8 @@ impl Action53 {
 }
 
 impl Mapper for Action53 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

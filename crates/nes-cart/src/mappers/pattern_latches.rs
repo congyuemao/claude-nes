@@ -1,6 +1,7 @@
 //! Boards with edge-triggered CHR selects or additional PPU memory.
 use super::{hv_mirroring, speech::Speech};
 use crate::{CartBase, Mapper, Mirroring, RomInfo};
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct PatternBoard {
     base: CartBase,
     latch: u8,
@@ -11,6 +12,10 @@ pub(super) struct PatternBoard {
     banks: [u16; 8],
 }
 impl PatternBoard {
+    fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
+        Speech::attach_rom(&mut self.speech, &mut live.speech)
+    }
+
     pub fn new(i: &RomInfo) -> Self {
         let mut base = CartBase::new(i);
         let mut ram = Vec::new();
@@ -49,6 +54,8 @@ impl PatternBoard {
     }
 }
 impl Mapper for PatternBoard {
+    crate::mapper::impl_mapper_state!(restore_resources);
+
     fn base(&self) -> &CartBase {
         &self.base
     }

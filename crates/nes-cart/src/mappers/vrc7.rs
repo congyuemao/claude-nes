@@ -25,7 +25,7 @@ const PATCH: [[u8; 8]; 16] = [
 const MULT: [f32; 16] = [
     0.5, 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 10., 12., 12., 15., 15.,
 ];
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, PartialEq)]
 enum Stage {
     #[default]
     Off,
@@ -34,13 +34,13 @@ enum Stage {
     Sustain,
     Release,
 }
-#[derive(Default, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy)]
 struct Operator {
     phase: f32,
     db: f32,
     stage: Stage,
 }
-#[derive(Default, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy)]
 struct Voice {
     ops: [Operator; 2],
     feedback: [f32; 2],
@@ -49,17 +49,25 @@ struct Voice {
     instrument: u8,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Opll {
     custom: [u8; 8],
     voices: [Voice; 6],
     select: u8,
+    #[serde(skip, default = "empty_table")]
     sine: [f32; 1024],
+    #[serde(skip, default = "empty_table")]
     attenuation: [f32; 512],
+    #[serde(skip, default = "empty_table")]
     rates: [f32; 64],
     ticks: u32,
     divider: u8,
     output: f32,
 }
+fn empty_table<const N: usize>() -> [f32; N] {
+    [0.0; N]
+}
+
 impl Default for Opll {
     fn default() -> Self {
         Self {
@@ -206,6 +214,7 @@ impl Opll {
         self.output = mix * 0.085;
     }
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Vrc7 {
     base: CartBase,
     irq: VrcIrq,
@@ -213,6 +222,13 @@ pub(super) struct Vrc7 {
     reset_audio: bool,
 }
 impl Vrc7 {
+    fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
+        self.opll.sine = live.opll.sine;
+        self.opll.attenuation = live.opll.attenuation;
+        self.opll.rates = live.opll.rates;
+        Ok(())
+    }
+
     pub fn new(info: &RomInfo) -> Self {
         let mut base = CartBase::new(info);
         base.set_prg_8k(3, -1);
@@ -226,6 +242,8 @@ impl Vrc7 {
     }
 }
 impl Mapper for Vrc7 {
+    crate::mapper::impl_mapper_state!(restore_resources);
+
     fn name(&self) -> &'static str {
         "VRC7"
     }

@@ -1,6 +1,7 @@
 use super::{a12::A12, hv_mirroring};
 use crate::{CartBase, Mapper, NtSource, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Tc0190 {
     base: CartBase,
     edge: A12,
@@ -29,6 +30,8 @@ impl Tc0190 {
     }
 }
 impl Mapper for Tc0190 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }
@@ -107,6 +110,7 @@ impl Mapper for Tc0190 {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct X1 {
     base: CartBase,
     chr: [u8; 6],
@@ -177,6 +181,8 @@ impl X1 {
     }
 }
 impl Mapper for X1 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

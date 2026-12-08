@@ -1,13 +1,14 @@
 //! Namco 129/163 and their reduced-function 175/340 relatives.
 use crate::{CartBase, Mapper, Mirroring, NtSource, RomInfo};
 
-#[derive(PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
 enum Chip {
     N163,
     N175,
     N340,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Namco {
     base: CartBase,
     chip: Chip,
@@ -128,6 +129,8 @@ impl Namco {
     }
 }
 impl Mapper for Namco {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

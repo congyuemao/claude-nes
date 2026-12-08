@@ -44,6 +44,9 @@
           <button id="open" class="primary" disabled><i class="open-icon" aria-hidden="true">↥</i>Open ROM <span lang="zh">(打开游戏)</span></button>
           <div class="transport"><button id="pause" disabled><b aria-hidden="true">Ⅱ</b><span>Pause (暂停)</span></button>
             <button id="reset" disabled><b aria-hidden="true">↺</b>Reset (重置)</button></div>
+          <div class="transport"><button id="save-state" title="F5" disabled>Save state (存档)</button>
+            <button id="load-state" title="F8" disabled>Load state (读档)</button></div>
+          <p id="state-note" class="note" role="status"></p>
         </section>
         <section><h2>Display <small lang="zh">显示</small></h2>
           <label class="row" for="aspect"><span>8:7 pixels <small lang="zh">(像素比)</small></span><input type="checkbox" class="switch" id="aspect"></label>
@@ -65,7 +68,8 @@
       <dl><div><dt>Move <small>(移动)</small></dt><dd><kbd>↑↓←→</kbd> / <kbd>WASD</kbd></dd></div>
         <div><dt>A / B</dt><dd><kbd>X</kbd> <kbd>Z</kbd> / <kbd>K</kbd> <kbd>J</kbd></dd></div>
         <div><dt>Start / Select <small>(开始 / 选择)</small></dt><dd><kbd>Enter</kbd> / <kbd>Shift</kbd></dd></div>
-        <div><dt>Pause / Reset <small>(暂停 / 重置)</small></dt><dd><kbd>P</kbd> / <kbd>Ctrl</kbd> + <kbd>R</kbd></dd></div></dl>
+        <div><dt>Pause / Reset <small>(暂停 / 重置)</small></dt><dd><kbd>P</kbd> / <kbd>Ctrl</kbd> + <kbd>R</kbd></dd></div>
+        <div><dt>Save / Load <small>(存档 / 读档)</small></dt><dd><kbd>F5</kbd> / <kbd>F8</kbd></dd></div></dl>
       <p>Standard gamepads <span lang="zh">(标准手柄)</span><span class="guide-rule"></span>1–2 players <span lang="zh">(玩家)</span></p>
     </section>
   </main>

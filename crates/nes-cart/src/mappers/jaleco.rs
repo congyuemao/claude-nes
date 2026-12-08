@@ -1,5 +1,6 @@
 use super::{speech::Speech, vrc::mirroring};
 use crate::{CartBase, Mapper, RomInfo};
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Ss88006 {
     base: CartBase,
     banks: [u8; 12],
@@ -11,6 +12,10 @@ pub(super) struct Ss88006 {
     pending: bool,
 }
 impl Ss88006 {
+    fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
+        Speech::attach_rom(&mut self.speech, &mut live.speech)
+    }
+
     pub fn new(i: &RomInfo) -> Self {
         let mut base = CartBase::new(i);
         base.set_prg_8k(3, -1);
@@ -28,6 +33,8 @@ impl Ss88006 {
     }
 }
 impl Mapper for Ss88006 {
+    crate::mapper::impl_mapper_state!(restore_resources);
+
     fn base(&self) -> &CartBase {
         &self.base
     }

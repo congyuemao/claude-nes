@@ -11,7 +11,7 @@
 
 use crate::rom::{Mirroring, RomInfo};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NtSource {
     /// Page (0..=3) of CIRAM (pages 2/3 only exist on four-screen boards).
     Ciram(u8),
@@ -19,11 +19,14 @@ pub enum NtSource {
     Chr(u32),
 }
 
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct CartBase {
     pub mapper_id: u16,
     pub submapper: u8,
+    #[serde(skip)]
     pub prg_rom: Vec<u8>,
+    // CHR RAM travels separately so CHR ROM never enters the state.
+    #[serde(skip)]
     pub chr: Vec<u8>,
     pub chr_is_ram: bool,
     pub prg_ram: Vec<u8>,
@@ -43,7 +46,36 @@ pub struct CartBase {
     pub header_mirroring: Mirroring,
 }
 
+// Bank maps normally address a complete page. NES 2.0 also permits devices
+// smaller than a page, which mirror within it. Only those reads need a divide.
+#[inline]
+fn read_mapped(memory: &[u8], offset: usize) -> u8 {
+    memory.get(offset).copied().unwrap_or_else(|| memory[offset % memory.len()])
+}
+
 impl CartBase {
+    pub(crate) fn check_memory(&self, live: &Self, chr_ram: &[u8]) -> Result<(), String> {
+        if self.mapper_id != live.mapper_id
+            || self.submapper != live.submapper
+            || self.chr_is_ram != live.chr_is_ram
+            || chr_ram.len() != if live.chr_is_ram { live.chr.len() } else { 0 }
+            || self.prg_ram.len() != live.prg_ram.len()
+            || self.ciram.len() != live.ciram.len()
+        {
+            return Err("Mapper or cartridge memory configuration differs".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn attach_memory(&mut self, live: &mut Self, chr_ram: Vec<u8>) {
+        self.prg_rom = std::mem::take(&mut live.prg_rom);
+        self.chr = if self.chr_is_ram {
+            chr_ram
+        } else {
+            std::mem::take(&mut live.chr)
+        };
+    }
+
     pub fn new(info: &RomInfo) -> Self {
         let chr_is_ram = info.chr_rom.is_empty();
         let chr = if chr_is_ram {
@@ -191,8 +223,7 @@ impl CartBase {
     pub fn read_prg(&self, addr: u16) -> u8 {
         let a = (addr as usize) & 0x7FFF;
         let off = self.prg_map[a >> 13] + (a & 0x1FFF);
-        // prg_map offsets are always in range by construction
-        self.prg_rom[off % self.prg_rom.len()]
+        read_mapped(&self.prg_rom, off)
     }
 
     #[inline]
@@ -218,7 +249,7 @@ impl CartBase {
     pub fn read_chr(&self, addr: u16) -> u8 {
         let a = addr as usize & 0x1FFF;
         let off = self.chr_map[a >> 10] + (a & 0x3FF);
-        self.chr[off % self.chr.len()]
+        read_mapped(&self.chr, off)
     }
 
     #[inline]
@@ -238,11 +269,11 @@ impl CartBase {
         match self.nt_map[a >> 10] {
             NtSource::Ciram(p) => {
                 let off = (p as usize) * 0x400 + (a & 0x3FF);
-                self.ciram[off % self.ciram.len()]
+                read_mapped(&self.ciram, off)
             }
             NtSource::Chr(page) => {
                 let off = page as usize * 0x400 + (a & 0x3FF);
-                self.chr[off % self.chr.len()]
+                read_mapped(&self.chr, off)
             }
         }
     }

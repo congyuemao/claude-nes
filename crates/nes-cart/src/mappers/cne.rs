@@ -1,5 +1,6 @@
 //! C&E Feng Shen Bang. The last ROM window has a special A17 decode.
 use crate::{CartBase, Mapper, RomInfo};
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Cne {
     base: CartBase,
     last: u8,
@@ -24,6 +25,8 @@ impl Cne {
     }
 }
 impl Mapper for Cne {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

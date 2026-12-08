@@ -123,6 +123,8 @@ fn event_loop(
     let start = Instant::now();
     let mut fps_start = start;
     let mut last_save = start;
+    let mut slot = 1;
+    let mut notice_until = start;
     let mut fps_frames = 0;
     let mut total = 0;
     let mut redraw = true;
@@ -169,6 +171,42 @@ fn event_loop(
                     ..
                 } => match key {
                     Scancode::Escape => return Ok(()),
+                    Scancode::_1
+                    | Scancode::_2
+                    | Scancode::_3
+                    | Scancode::_4
+                    | Scancode::F5
+                    | Scancode::F8 => {
+                        let Some(game) = &mut session.game else {
+                            continue;
+                        };
+                        let message = match key {
+                            Scancode::F5 => {
+                                game.save_state(slot).map(|()| format!("Saved slot {slot}"))
+                            }
+                            Scancode::F8 => game.load_state(slot).map(|()| {
+                                session.restart_clock();
+                                redraw = true;
+                                format!("Loaded slot {slot}")
+                            }),
+                            _ => {
+                                slot = match key {
+                                    Scancode::_1 => 1,
+                                    Scancode::_2 => 2,
+                                    Scancode::_3 => 3,
+                                    _ => 4,
+                                };
+                                Ok(format!("Selected slot {slot}"))
+                            }
+                        }
+                        .unwrap_or_else(|e| format!("Slot {slot}: {e}"));
+                        screen
+                            .canvas
+                            .window_mut()
+                            .set_title(&message)
+                            .map_err(|e| e.to_string())?;
+                        notice_until = Instant::now() + Duration::from_secs(2);
+                    }
                     Scancode::F1 => println!("{}", input::HELP),
                     Scancode::O if input::ctrl(keymod) => {
                         println!("Drop a .nes file onto the window to open it.")
@@ -227,7 +265,7 @@ fn event_loop(
             }
             last_save = now;
         }
-        if now - fps_start >= Duration::from_secs(1) {
+        if now >= notice_until && now - fps_start >= Duration::from_secs(1) {
             let fps = f64::from(fps_frames) / (now - fps_start).as_secs_f64();
             screen
                 .canvas

@@ -331,6 +331,76 @@ fn vrc7_submappers_irq_and_opll_key_on() {
     }
 }
 
+#[test]
+fn active_expansion_chips_replay_their_audio_and_irq_lines() {
+    for (mapper, sub) in [(24, 0), (85, 2), (19, 3), (5, 0)] {
+        let mut cart = board(mapper, sub, 8, 4);
+        let writes: &[(u16, u8)] = match mapper {
+            24 => &[
+                (0x9000, 0x3f),
+                (0x9001, 12),
+                (0x9002, 128),
+                (0xf000, 0xf0),
+                (0xf001, 2),
+            ],
+            85 => &[
+                (0x9010, 0x30),
+                (0x9030, 0x30),
+                (0x9010, 0x10),
+                (0x9030, 0xa1),
+                (0x9010, 0x20),
+                (0x9030, 0x17),
+                (0xe010, 0xf0),
+                (0xf000, 2),
+            ],
+            19 => &[
+                (0xf800, 0),
+                (0x4800, 0xef),
+                (0xf800, 0x78),
+                (0x4800, 5),
+                (0xf800, 0x7f),
+                (0x4800, 15),
+                (0x5000, 0),
+                (0x5800, 0xf0),
+            ],
+            5 => &[
+                (0x5104, 2),
+                (0x5c12, 0x57),
+                (0x5015, 1),
+                (0x5000, 0x9f),
+                (0x5002, 12),
+                (0x5003, 8),
+            ],
+            _ => unreachable!(),
+        };
+        for &(addr, value) in writes {
+            cart.cpu_write(addr, value);
+        }
+        clocks(&mut *cart, 493);
+        let saved = cart.save_state();
+        let probe = |m: &mut dyn Mapper| -> Vec<_> {
+            (0..8192)
+                .map(|_| {
+                    m.cpu_clock();
+                    (m.audio_output().to_bits(), m.irq())
+                })
+                .collect()
+        };
+        let expected = probe(&mut *cart);
+        assert!(
+            expected.iter().any(|&(s, _)| s != 0),
+            "mapper {mapper} was silent"
+        );
+        for &(addr, value) in writes {
+            cart.cpu_write(addr, !value);
+        }
+        assert_ne!(cart.save_state(), saved);
+        cart.load_state(&saved).unwrap();
+        assert_eq!(cart.save_state(), saved);
+        assert_eq!(probe(&mut *cart), expected, "mapper {mapper}");
+    }
+}
+
 fn bus(m: &mut dyn Mapper, scl: bool, sda: bool) {
     m.cpu_write(0x800d, (u8::from(scl) << 5) | (u8::from(sda) << 6));
 }
@@ -382,6 +452,13 @@ fn bandai_serial_save_round_trip() {
         }
         send_byte(m, if small { 0x36 * 2 } else { 0x36 });
         send_byte(m, 0xb5);
+        // The first byte is still in the chip's page buffer until STOP.
+        let mid_transaction = m.save_state();
+        send_byte(m, 0x00);
+        stop(m);
+        assert_eq!(m.battery_ram().unwrap()[0x37], 0x00);
+        m.load_state(&mid_transaction).unwrap();
+        assert_eq!(m.save_state(), mid_transaction);
         send_byte(m, 0x49);
         stop(m);
         let save = m.battery_ram().unwrap().to_vec();

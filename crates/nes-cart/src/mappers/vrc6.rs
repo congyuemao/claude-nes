@@ -1,7 +1,7 @@
 use super::vrc::{mirroring, VrcIrq};
 use crate::{CartBase, Mapper, NtSource, RomInfo};
 
-#[derive(Default, Copy, Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Copy, Clone)]
 struct Oscillator {
     control: u8,
     period: u16,
@@ -56,6 +56,7 @@ impl Oscillator {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Vrc6 {
     base: CartBase,
     irq: VrcIrq,
@@ -134,6 +135,8 @@ impl Vrc6 {
     }
 }
 impl Mapper for Vrc6 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

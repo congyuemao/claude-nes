@@ -2,6 +2,7 @@
 use super::vrc::mirroring;
 use crate::{CartBase, Mapper, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Psg {
     select: u8,
     regs: [u8; 16],
@@ -14,6 +15,7 @@ struct Psg {
     env_step: u8,
     ascending: bool,
     holding: bool,
+    #[serde(skip)]
     levels: [f32; 32],
 }
 impl Default for Psg {
@@ -124,6 +126,7 @@ impl Psg {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Fme7 {
     base: CartBase,
     command: u8,
@@ -134,6 +137,11 @@ pub(super) struct Fme7 {
     psg: Psg,
 }
 impl Fme7 {
+    fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
+        self.psg.levels = live.psg.levels;
+        Ok(())
+    }
+
     pub fn new(info: &RomInfo) -> Self {
         let mut base = CartBase::new(info);
         base.set_prg_8k(3, -1);
@@ -158,6 +166,8 @@ impl Fme7 {
     }
 }
 impl Mapper for Fme7 {
+    crate::mapper::impl_mapper_state!(restore_resources);
+
     fn name(&self) -> &'static str {
         "Sunsoft FME-7 / 5B"
     }

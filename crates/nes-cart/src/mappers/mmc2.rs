@@ -2,6 +2,7 @@
 use super::hv_mirroring;
 use crate::{CartBase, Mapper, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct LatchBoard {
     base: CartBase,
     mmc4: bool,
@@ -35,6 +36,8 @@ impl LatchBoard {
 }
 
 impl Mapper for LatchBoard {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

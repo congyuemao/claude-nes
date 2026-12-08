@@ -2,6 +2,7 @@
 
 mod png;
 mod runner;
+mod statetest;
 
 use std::process::ExitCode;
 
@@ -9,7 +10,7 @@ use nes_core::Nes;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  nes-headless nestest <nestest.nes> <nestest.log>\n  nes-headless run <rom> [--frames N] [--png out.png]\n  nes-headless shot <rom> <frames> <out.png> [--input SCRIPT]\n  nes-headless suite <suite.txt> [--json out.json] [--md out.md]\n  nes-headless scan <dir> [--frames N] [--json out.json]"
+        "usage:\n  nes-headless statetest <rom> <frames>\n  nes-headless nestest <nestest.nes> <nestest.log>\n  nes-headless run <rom> [--frames N] [--png out.png]\n  nes-headless shot <rom> <frames> <out.png> [--input SCRIPT]\n  nes-headless suite <suite.txt> [--json out.json] [--md out.md]\n  nes-headless scan <dir> [--frames N] [--json out.json]"
     );
     ExitCode::from(2)
 }
@@ -20,6 +21,21 @@ fn main() -> ExitCode {
         return usage();
     }
     match args[0].as_str() {
+        "statetest" if args.len() == 3 => {
+            let Ok(frames) = args[2].parse::<u32>() else {
+                return usage();
+            };
+            if frames == 0 {
+                return usage();
+            }
+            match statetest::run(&args[1], frames) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "nestest" if args.len() >= 3 => nestest(&args[1], &args[2]),
         "run" if args.len() >= 2 => {
             let frames = flag_value(&args, "--frames").and_then(|s| s.parse().ok()).unwrap_or(3600);

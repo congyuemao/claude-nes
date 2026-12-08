@@ -1,5 +1,6 @@
 use super::hv_mirroring;
 use crate::{CartBase, Mapper, Mirroring, RomInfo};
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Irem {
     base: CartBase,
     prg: u8,
@@ -33,6 +34,8 @@ impl Irem {
     }
 }
 impl Mapper for Irem {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

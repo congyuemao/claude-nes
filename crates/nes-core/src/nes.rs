@@ -6,13 +6,14 @@
 //! lines are sampled at the end of each cycle (so the 6502 "poll on the second-to-last
 //! cycle" behavior falls out naturally).
 
+use bincode::Options;
 use nes_cart::{Mapper, RomInfo, Timing};
 
 use crate::apu::{Apu, AudioResampler};
 use crate::controller::Controller;
 use crate::ppu::Ppu;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Region {
     Ntsc,
     Pal,
@@ -61,7 +62,37 @@ pub struct CpuState {
     pub cycles: u64,
 }
 
-pub struct Nes {
+// Keep registers and devices directly on Nes. Both wire representations come from
+// this field list so a new emulation field participates in save and load together.
+macro_rules! define_console {
+    ($( $(#[$attr:meta])* $vis:vis $field:ident: $ty:ty, )*) => {
+        pub struct Nes {
+            $( $(#[$attr])* $vis $field: $ty, )*
+            pub cart: Box<dyn Mapper>,
+            rom_crc32: u32,
+            resampler: Option<AudioResampler>,
+            audio_buf: Vec<f32>,
+        }
+
+        #[derive(serde::Serialize)]
+        struct MachineRef<'a> { $( $field: &'a $ty, )* }
+
+        #[derive(serde::Deserialize)]
+        struct MachineState { $( $field: $ty, )* }
+
+        impl Nes {
+            fn machine_ref(&self) -> MachineRef<'_> {
+                MachineRef { $( $field: &self.$field, )* }
+            }
+
+            fn install_machine(&mut self, state: MachineState) {
+                $( self.$field = state.$field; )*
+            }
+        }
+    };
+}
+
+define_console! {
     // ---- CPU registers
     pub a: u8,
     pub x: u8,
@@ -101,7 +132,6 @@ pub struct Nes {
     internal_bus: u8,
     pub ppu: Ppu,
     pub apu: Apu,
-    pub cart: Box<dyn Mapper>,
     pub controllers: [Controller; 2],
     pending_strobe: Option<u8>,
     last_ctrl_read: [u64; 2],
@@ -109,13 +139,83 @@ pub struct Nes {
     pub region: Region,
     pub mapper_id: u16,
     pub submapper: u8,
+}
 
-    // ---- audio
-    resampler: Option<AudioResampler>,
-    audio_buf: Vec<f32>,
+const STATE_VERSION: u32 = 1;
+
+fn checksum(bytes: &[u8]) -> u32 {
+    let mut crc = nes_cart::rom::Crc32::new();
+    crc.update(bytes);
+    crc.finish()
 }
 
 impl Nes {
+    /// CNES, little-endian version and ROM CRC, followed by a bincode payload
+    /// (machine, mapper bytes, optional audio history, CRC32 of the preceding payload).
+    pub fn save_state(&self) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"CNES");
+        data.extend_from_slice(&STATE_VERSION.to_le_bytes());
+        data.extend_from_slice(&self.rom_crc32.to_le_bytes());
+        let mapper = self.cart.save_state();
+        let audio = self.resampler.as_ref().map(AudioResampler::history);
+        bincode::serialize_into(&mut data, &(self.machine_ref(), mapper, audio))
+            .expect("serialize NES");
+        data.extend_from_slice(&checksum(&data[12..]).to_le_bytes());
+        data
+    }
+
+    pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.len() < 12 || &data[..4] != b"CNES" {
+            return Err("Invalid CNES save-state header".into());
+        }
+        let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
+        if version != STATE_VERSION {
+            return Err(format!(
+                "Unsupported save-state version {version} (expected {STATE_VERSION})"
+            ));
+        }
+        let crc = u32::from_le_bytes(data[8..12].try_into().unwrap());
+        if crc != self.rom_crc32 {
+            return Err(format!(
+                "State belongs to a different ROM ({crc:08X}, expected {:08X})",
+                self.rom_crc32
+            ));
+        }
+        let body = &data[12..];
+        let end = body.len().checked_sub(4).ok_or("Truncated save state")?;
+        let (payload, trailer) = body.split_at(end);
+        if trailer != checksum(payload).to_le_bytes() {
+            return Err("Save-state checksum mismatch or truncated payload".into());
+        }
+
+        let (machine, mapper, audio): (MachineState, &[u8], Option<crate::apu::AudioHistory>) =
+            bincode::DefaultOptions::new()
+                .with_fixint_encoding()
+                .with_limit(payload.len() as u64)
+                .deserialize(payload)
+                .map_err(|e| format!("Invalid save-state payload: {e}"))?;
+        if machine.mapper_id != self.mapper_id
+            || machine.submapper != self.submapper
+            || machine.ram.len() != 0x800
+            || machine.ppu.frame_buffer().len() != crate::WIDTH * crate::HEIGHT
+        {
+            return Err("Incompatible console memory or mapper configuration".into());
+        }
+        // The mapper also decodes into a temporary. Nothing after this call can fail.
+        self.cart.load_state(mapper)?;
+        if let Some(r) = &mut self.resampler {
+            r.restore_history(machine.region.cpu_hz(), audio);
+        }
+        self.audio_buf.clear();
+        self.install_machine(machine);
+        Ok(())
+    }
+
+    pub fn rom_crc32(&self) -> u32 {
+        self.rom_crc32
+    }
+
     /// Build a console from a ROM image and power it on.
     pub fn from_rom(data: &[u8]) -> Result<Nes, String> {
         let (info, mapper) = nes_cart::load(data)?;
@@ -153,7 +253,6 @@ impl Nes {
             internal_bus: 0,
             ppu: Ppu::new(region),
             apu: Apu::new(region.apu_region()),
-            cart,
             controllers: [Controller::default(), Controller::default()],
             pending_strobe: None,
             last_ctrl_read: [u64::MAX - 1; 2],
@@ -161,6 +260,8 @@ impl Nes {
             region,
             mapper_id: info.mapper,
             submapper: info.submapper,
+            cart,
+            rom_crc32: info.crc32,
             resampler: None,
             audio_buf: Vec::new(),
         };

@@ -9,7 +9,7 @@ pub const BUTTON_DOWN: u8 = 0x20;
 pub const BUTTON_LEFT: u8 = 0x40;
 pub const BUTTON_RIGHT: u8 = 0x80;
 
-#[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub struct Controller {
     /// Currently held buttons (bit order A, B, Select, Start, Up, Down, Left, Right).
     pub buttons: u8,

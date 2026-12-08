@@ -2,6 +2,7 @@
 use super::single_screen;
 use crate::{CartBase, Mapper, Mirroring, NtSource, RomInfo};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Unrom512 {
     base: CartBase,
     conflicts: bool,
@@ -62,6 +63,8 @@ impl Unrom512 {
 }
 
 impl Mapper for Unrom512 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

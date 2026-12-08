@@ -2,7 +2,7 @@
 use super::hv_mirroring;
 use crate::{CartBase, Mapper, Mirroring, NtSource, RomInfo};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
 enum Board {
     Mmc3,
     Mmc6,
@@ -15,7 +15,7 @@ enum Board {
     Mapper189,
 }
 
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 struct ScanlineIrq {
     latch: u8,
     counter: u8,
@@ -68,6 +68,7 @@ impl ScanlineIrq {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Mmc3 {
     base: CartBase,
     board: Board,
@@ -278,6 +279,8 @@ impl Mmc3 {
 }
 
 impl Mapper for Mmc3 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

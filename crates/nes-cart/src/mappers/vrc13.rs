@@ -1,5 +1,6 @@
 use super::hv_mirroring;
 use crate::{CartBase, Mapper, Mirroring, RomInfo};
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Vrc13 {
     base: CartBase,
     chr: [u8; 2],
@@ -28,6 +29,8 @@ impl Vrc13 {
     }
 }
 impl Mapper for Vrc13 {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

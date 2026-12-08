@@ -232,6 +232,49 @@ fn unknown_cnrom_security_probe_is_rearmed_on_reset() {
     }
 }
 
+#[test]
+fn restored_subpage_roms_still_mirror_inside_the_bank_window() {
+    let mut i = info(0, 0, 2, 1);
+    i.prg_rom.truncate(768);
+    i.chr_rom.truncate(384);
+    i.prg_rom[17] = 0xa5;
+    i.chr_rom[3] = 0x7e;
+    let mut cart = create(&i).unwrap();
+    let saved = cart.save_state();
+    cart.load_state(&saved).unwrap();
+    assert_eq!(cart.cpu_peek(0x8000 + 768 + 17), 0xa5);
+    assert_eq!(cart.ppu_peek(384 + 3), 0x7e);
+}
+
+#[test]
+fn every_supported_mapper_restores_memory_and_keeps_rom_allocations() {
+    for &id in super::SUPPORTED {
+        let mut cart = board(id, 0, 8, 4);
+        let rom = cart.base().prg_rom.as_ptr();
+        let chr = cart.base().chr.as_ptr();
+        let chr_is_ram = cart.base().chr_is_ram;
+        cart.base_mut().ciram[0] = 0x37;
+        cart.base_mut().set_prg_8k(0, 3);
+        let saved = cart.save_state();
+        assert!(
+            saved.len() < cart.base().prg_rom.len(),
+            "mapper {id} serialized PRG ROM"
+        );
+        cart.base_mut().ciram[0] = 0x84;
+        cart.base_mut().set_prg_8k(0, 6);
+        assert!(cart.load_state(&saved[..saved.len() - 1]).is_err());
+        assert_eq!(cart.base().ciram[0], 0x84);
+        cart.load_state(&saved).unwrap();
+        assert_eq!(cart.base().ciram[0], 0x37);
+        assert_eq!(cart.base().prg_map[0], 3 * 0x2000);
+        assert_eq!(cart.base().prg_rom.as_ptr(), rom);
+        if !chr_is_ram {
+            assert_eq!(cart.base().chr.as_ptr(), chr);
+        }
+        assert_eq!(cart.save_state(), saved, "mapper {id}");
+    }
+}
+
 mod asic;
 mod boards;
 mod expansion;

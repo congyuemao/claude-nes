@@ -4,6 +4,7 @@ use crate::base::CartBase;
 use crate::mapper::Mapper;
 use crate::rom::RomInfo;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Nrom {
     base: CartBase,
 }
@@ -19,6 +20,8 @@ impl Nrom {
 }
 
 impl Mapper for Nrom {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

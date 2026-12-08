@@ -1,5 +1,5 @@
 //! Qualify rising PPU A12 edges with elapsed CPU clocks.
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(super) struct A12 {
     high: bool,
     low_clocks: u8,

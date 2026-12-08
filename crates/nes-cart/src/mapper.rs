@@ -114,4 +114,45 @@ pub trait Mapper: Send {
             b.prg_ram[..n].copy_from_slice(&data[..n]);
         }
     }
+
+    /// Serialize all board registers and writable memory.
+    fn save_state(&self) -> Vec<u8>;
+    /// Restore atomically, retaining the cartridge's ROM and board wiring.
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
 }
+
+pub(crate) fn encode<T: serde::Serialize>(board: &T, base: &CartBase) -> Vec<u8> {
+    let chr_ram = if base.chr_is_ram {
+        base.chr.as_slice()
+    } else {
+        &[]
+    };
+    bincode::serialize(&(board, chr_ram)).expect("serialize mapper")
+}
+
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<(T, Vec<u8>), String> {
+    use bincode::Options;
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(data.len() as u64)
+        .deserialize(data)
+        .map_err(|e| format!("Invalid mapper state: {e}"))
+}
+
+macro_rules! impl_mapper_state {
+    ($($restore:ident)?) => {
+        fn save_state(&self) -> Vec<u8> {
+            crate::mapper::encode(self, self.base())
+        }
+
+        fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+            let (mut saved, chr_ram): (Self, _) = crate::mapper::decode(data)?;
+            saved.base().check_memory(self.base(), &chr_ram)?;
+            $(saved.$restore(self)?;)?
+            saved.base_mut().attach_memory(self.base_mut(), chr_ram);
+            *self = saved;
+            Ok(())
+        }
+    };
+}
+pub(crate) use impl_mapper_state;

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub struct Game {
     pub nes: Nes,
     pub name: String,
-    save_path: PathBuf,
+    rom_path: PathBuf,
     last_save: Option<Vec<u8>>,
 }
 
@@ -38,9 +38,20 @@ impl Game {
         Ok(Self {
             nes,
             name,
-            save_path,
+            rom_path: path.to_owned(),
             last_save,
         })
+    }
+
+    pub fn save_state(&self, slot: u8) -> Result<(), String> {
+        let path = self.rom_path.with_added_extension(format!("state{slot}"));
+        replace_save(&path, &self.nes.save_state()).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn load_state(&mut self, slot: u8) -> Result<(), String> {
+        let path = self.rom_path.with_added_extension(format!("state{slot}"));
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.nes.load_state(&bytes)
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -48,8 +59,8 @@ impl Game {
             return Ok(());
         };
         if self.last_save.as_deref() != Some(ram) {
-            replace_save(&self.save_path, ram)
-                .map_err(|e| format!("{}: {e}", self.save_path.display()))?;
+            let path = self.rom_path.with_added_extension("sav");
+            replace_save(&path, ram).map_err(|e| format!("{}: {e}", path.display()))?;
             self.last_save = Some(ram.to_vec());
         }
         Ok(())
@@ -71,4 +82,37 @@ fn replace_save(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_slots_are_independent_and_can_be_replaced() {
+        let dir = std::env::temp_dir().join(format!("nes-slot-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let rom = dir.join("test.nes");
+        let mut image = vec![0; 16 + 0x4000];
+        image[..4].copy_from_slice(b"NES\x1a");
+        image[4] = 1;
+        fs::write(&rom, image).unwrap();
+        let mut game = Game::load(&rom).unwrap();
+        game.nes.a = 1;
+        game.save_state(1).unwrap();
+        game.nes.a = 2;
+        game.save_state(2).unwrap();
+        game.nes.a = 3;
+        game.save_state(1).unwrap();
+        game.load_state(2).unwrap();
+        assert_eq!(game.nes.a, 2);
+        assert!(game.load_state(3).is_err());
+        assert_eq!(game.nes.a, 2);
+        game.load_state(1).unwrap();
+        assert_eq!(game.nes.a, 3);
+        fs::remove_file(rom.with_added_extension("state1")).unwrap();
+        fs::remove_file(rom.with_added_extension("state2")).unwrap();
+        fs::remove_file(rom).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }

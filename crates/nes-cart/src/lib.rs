@@ -2,6 +2,7 @@
 //! implementations.
 
 pub mod base;
+pub mod byte_array;
 pub mod mapper;
 pub mod mappers;
 pub mod rom;

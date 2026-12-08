@@ -9,12 +9,12 @@ const [binary, rom] = await Promise.all([
 ]);
 const { instance } = await WebAssembly.instantiate(binary);
 const w = instance.exports;
-function load(data) {
+function load(data, fn = w.load_rom) {
   const ptr = w.alloc(data.length);
   assert.ok(ptr);
   try {
     new Uint8Array(w.memory.buffer, ptr, data.length).set(data);
-    return w.load_rom(ptr, data.length);
+    return fn(ptr, data.length);
   } finally { w.dealloc(ptr, data.length); }
 }
 assert.notEqual(load(Uint8Array.of(0)), 0);
@@ -24,18 +24,42 @@ assert.equal(w.last_error_len(), 0);
 assert.equal(w.frame_rate_milli(), 60099);
 w.audio_init(48000);
 let sampleCount = 0;
+function snapshot() {
+  const len = w.state_save();
+  assert.ok(len > 0);
+  return new Uint8Array(w.memory.buffer, w.state_ptr(), len).slice();
+}
+let saved, savedFrame;
+const pixels = () => new Uint32Array(w.memory.buffer, w.frame_ptr(), 256 * 240);
 const start = performance.now();
 for (let i = 0; i < 120; i++) {
   w.run_frame();
   sampleCount += w.audio_take();
+  if (i === 59) {
+    saved = snapshot();
+    savedFrame = pixels().slice();
+  }
 }
 const elapsed = performance.now() - start;
 const fps = 120000 / elapsed;
-const frame = new Uint32Array(w.memory.buffer, w.frame_ptr(), 256 * 240);
+const frame = pixels().slice();
+const endState = snapshot();
+assert.notDeepEqual(saved, endState);
 const colors = new Set(frame).size;
 assert.ok(colors > 1, "The last frame should contain more than one color");
 assert.ok(sampleCount > 90000 && sampleCount < 100000, "Expected about two seconds of mono audio");
 assert.equal(w.audio_take(), 0, "Taking audio should drain the buffer");
+assert.notEqual(load(saved.subarray(1), w.state_load), 0);
+assert.ok(w.last_error_len());
+assert.deepEqual(pixels(), frame);
+assert.equal(load(saved, w.state_load), 0);
+assert.equal(w.last_error_len(), 0);
+assert.deepEqual(pixels(), savedFrame);
+assert.deepEqual(snapshot(), saved);
+for (let i = 0; i < 60; i++) { w.run_frame(); w.audio_take(); }
+assert.deepEqual(pixels(), frame);
+assert.deepEqual(snapshot(), endState);
+console.log("Save-state replay matched frames 60 and 120");
 console.log(`01-basics.nes · 120 frames · ${colors} colors · ${sampleCount} samples · ${fps.toFixed(1)} FPS (48 kHz audio enabled)`);
 assert.ok(fps > 60, "Emulation was slower than real time");
 

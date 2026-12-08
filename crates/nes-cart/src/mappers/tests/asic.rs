@@ -256,7 +256,18 @@ fn jaleco_speech_boards_decode_mask_rom_and_stop_at_end_marker() {
             }),
             "mapper {id}"
         );
-        tick(&mut *m, 3000);
+        let saved = m.save_state();
+        let playback = |m: &mut dyn Mapper| -> Vec<_> {
+            (0..3000)
+                .map(|_| {
+                    m.cpu_clock();
+                    m.audio_output().to_bits()
+                })
+                .collect()
+        };
+        let expected = playback(&mut *m);
+        m.load_state(&saved).unwrap();
+        assert_eq!(playback(&mut *m), expected);
         assert_eq!(m.audio_output(), 0.);
         m.cpu_write(port, start);
         assert!((0..3000).any(|_| {

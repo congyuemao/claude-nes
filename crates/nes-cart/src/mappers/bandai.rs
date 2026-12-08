@@ -1,7 +1,7 @@
 use super::vrc::mirroring;
 use crate::{CartBase, Mapper, RomInfo};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq)]
 enum Phase {
     Idle,
     Device,
@@ -12,6 +12,7 @@ enum Phase {
     MasterAck,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Eeprom {
     small: bool,
     phase: Phase,
@@ -135,6 +136,7 @@ impl Eeprom {
         self.sda = sda;
     }
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Bandai {
     base: CartBase,
     board: u16,
@@ -242,6 +244,8 @@ impl Bandai {
     }
 }
 impl Mapper for Bandai {
+    crate::mapper::impl_mapper_state!();
+
     fn base(&self) -> &CartBase {
         &self.base
     }

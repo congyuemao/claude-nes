@@ -1,6 +1,15 @@
 //! Fractional box integration followed by the console's analog output filters.
 //! Filter cutoffs from <https://www.nesdev.org/wiki/APU_Mixer>.
 
+/// Only the uncompleted sample and filter delays affect future samples.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct AudioHistory {
+    output_rate: u32,
+    phase: f64,
+    area: f64,
+    delays: [f64; 3],
+}
+
 /// A mono sample-rate converter. Each input sample holds for one CPU cycle.
 pub struct AudioResampler {
     input_rate: f64,
@@ -30,6 +39,28 @@ impl AudioResampler {
                 Filter::new(rate, 14_000.0, false),
             ],
             ready: Vec::new(),
+        }
+    }
+
+    pub fn history(&self) -> AudioHistory {
+        AudioHistory {
+            output_rate: self.output_rate as u32,
+            phase: self.phase,
+            area: self.area,
+            delays: self.filters.each_ref().map(|filter| filter.state),
+        }
+    }
+
+    /// Drop already played/queued samples. At a different host rate, start a new interval.
+    pub fn restore_history(&mut self, input_rate: f64, history: Option<AudioHistory>) {
+        self.input_rate = input_rate;
+        self.ready.clear();
+        let history = history.filter(|h| h.output_rate == self.output_rate as u32);
+        self.phase = history.as_ref().map_or(0.0, |h| h.phase);
+        self.area = history.as_ref().map_or(0.0, |h| h.area);
+        let delays = history.map_or([0.0; 3], |h| h.delays);
+        for (filter, delay) in self.filters.iter_mut().zip(delays) {
+            filter.state = delay;
         }
     }
 

@@ -2,7 +2,7 @@
 
 /// A divider with a period of reload + 1 input clocks. Changing the period
 /// register does not disturb a count already in progress.
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Divider(u16);
 
 impl Divider {
@@ -24,7 +24,7 @@ const LENGTHS: [u8; 32] = [
     192, 24, 72, 26, 16, 28, 32, 30,
 ];
 
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Length {
     count: u8,
     enabled: bool,
@@ -83,7 +83,7 @@ impl Length {
 
 /// <https://www.nesdev.org/wiki/APU_Envelope>. Constant volume only selects
 /// which value drives the DAC. The decay generator continues running.
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct Envelope {
     control: u8,
     decay: u8,

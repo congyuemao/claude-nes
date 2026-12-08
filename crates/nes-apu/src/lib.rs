@@ -16,14 +16,14 @@ use dmc::Dmc;
 use frame_counter::{Clocks, FrameCounter};
 use noise::Noise;
 use pulse::Pulse;
-pub use resampler::AudioResampler;
+pub use resampler::{AudioHistory, AudioResampler};
 use triangle::Triangle;
 
 pub const NTSC_CPU_HZ: f64 = 1_789_772.727_272_7;
 pub const PAL_CPU_HZ: f64 = 1_662_607.03125;
 pub const DENDY_CPU_HZ: f64 = 1_773_447.5;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Region {
     Ntsc,
     Pal,
@@ -31,6 +31,7 @@ pub enum Region {
 }
 
 /// Five digital channels, the frame sequencer and the two nonlinear DAC groups.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Apu {
     region: Region,
     next_cycle: u64,
@@ -43,6 +44,7 @@ pub struct Apu {
     reload_blocked: u8,
     // Memo of the last mixer evaluation (channel levels -> output). The mixer runs once
     // per CPU cycle while the levels change far less often.
+    #[serde(skip)]
     mix_cache: std::cell::Cell<(u32, f32)>,
 }
 

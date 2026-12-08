@@ -9,11 +9,13 @@ const PAL: [u16; 16] = [
     398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 98, 78, 66, 50,
 ];
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Transfer {
     address: u16,
     cancelled: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dmc {
     control: u8,
     start_address: u16,

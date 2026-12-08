@@ -7,3 +7,5 @@ license.workspace = true
 [dependencies]
 nes-cart = { path = "../nes-cart" }
 nes-apu = { path = "../nes-apu" }
+serde = { version = "1", features = ["derive"] }
+bincode = "1.3"

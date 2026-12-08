@@ -4,22 +4,12 @@
 use nes_core::{palette, Nes};
 use std::{cell::RefCell, ptr, slice};
 
-struct Game {
-    nes: Nes,
-    crc: u32,
-}
-
-impl Game {
-    fn ram(&self) -> Option<&[u8]> {
-        self.nes.battery_ram()
-    }
-}
-
 struct Player {
-    game: Option<Game>,
+    game: Option<Nes>,
     palette: Vec<u32>,
     pixels: Vec<u8>,
     samples: Vec<f32>,
+    state: Vec<u8>,
     sample_rate: u32,
     error: String,
 }
@@ -30,6 +20,7 @@ thread_local! {
         palette: palette::ntsc_palette(),
         pixels: Vec::new(),
         samples: Vec::new(),
+        state: Vec::new(),
         sample_rate: 0,
         error: String::new(),
     });
@@ -97,10 +88,8 @@ pub unsafe extern "C" fn load_rom(data: *const u8, len: usize) -> i32 {
                     nes.enable_audio(p.sample_rate);
                 }
                 palette::frame_to_rgba(nes.frame_buffer(), &p.palette, &mut p.pixels);
-                p.game = Some(Game {
-                    nes,
-                    crc: info.crc32,
-                });
+                p.game = Some(nes);
+                p.state.clear();
                 p.samples.clear();
                 p.error.clear();
                 0
@@ -126,9 +115,9 @@ pub extern "C" fn last_error_len() -> usize {
 #[no_mangle]
 pub extern "C" fn run_frame() {
     PLAYER.with_borrow_mut(|p| {
-        if let Some(g) = &mut p.game {
-            g.nes.run_frame();
-            palette::frame_to_rgba(g.nes.frame_buffer(), &p.palette, &mut p.pixels);
+        if let Some(nes) = &mut p.game {
+            nes.run_frame();
+            palette::frame_to_rgba(nes.frame_buffer(), &p.palette, &mut p.pixels);
         }
     });
 }
@@ -147,9 +136,9 @@ pub extern "C" fn frame_ptr() -> *const u8 {
 #[no_mangle]
 pub extern "C" fn set_buttons(port: usize, bits: u8) {
     PLAYER.with_borrow_mut(|p| {
-        if let Some(g) = &mut p.game {
+        if let Some(nes) = &mut p.game {
             if port < 2 {
-                g.nes.set_buttons(port, bits);
+                nes.set_buttons(port, bits);
             }
         }
     });
@@ -160,8 +149,8 @@ pub extern "C" fn audio_init(rate: u32) {
     PLAYER.with_borrow_mut(|p| {
         if rate > 0 && p.sample_rate != rate {
             p.sample_rate = rate;
-            if let Some(g) = &mut p.game {
-                g.nes.enable_audio(rate);
+            if let Some(nes) = &mut p.game {
+                nes.enable_audio(rate);
             }
         }
     });
@@ -171,8 +160,8 @@ pub extern "C" fn audio_init(rate: u32) {
 pub extern "C" fn audio_take() -> u32 {
     PLAYER.with_borrow_mut(|p| {
         p.samples.clear();
-        if let Some(g) = &mut p.game {
-            g.nes.take_audio(&mut p.samples);
+        if let Some(nes) = &mut p.game {
+            nes.take_audio(&mut p.samples);
         }
         p.samples.len() as u32
     })
@@ -186,18 +175,66 @@ pub extern "C" fn audio_ptr() -> *const f32 {
 #[no_mangle]
 pub extern "C" fn reset() {
     PLAYER.with_borrow_mut(|p| {
-        if let Some(g) = &mut p.game {
-            g.nes.reset();
-            g.nes.take_audio(&mut p.samples);
+        if let Some(nes) = &mut p.game {
+            nes.reset();
+            nes.take_audio(&mut p.samples);
             p.samples.clear();
-            palette::frame_to_rgba(g.nes.frame_buffer(), &p.palette, &mut p.pixels);
+            palette::frame_to_rgba(nes.frame_buffer(), &p.palette, &mut p.pixels);
         }
     });
 }
 
 #[no_mangle]
+pub extern "C" fn state_save() -> u32 {
+    PLAYER.with_borrow_mut(|p| {
+        let Some(nes) = &p.game else {
+            p.error = "No cartridge loaded".into();
+            return 0;
+        };
+        p.state = nes.save_state();
+        p.error.clear();
+        p.state.len() as u32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn state_ptr() -> *const u8 {
+    PLAYER.with_borrow(|p| p.state.as_ptr())
+}
+
+/// # Safety
+/// Pass a live allocation containing at least `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn state_load(data: *const u8, len: usize) -> i32 {
+    let bytes = if data.is_null() {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(data, len) }
+    };
+    PLAYER.with_borrow_mut(|p| {
+        let Some(nes) = &mut p.game else {
+            p.error = "No cartridge loaded".into();
+            return 1;
+        };
+        if let Err(error) = nes.load_state(bytes) {
+            p.error = error;
+            return 1;
+        }
+        p.samples.clear();
+        palette::frame_to_rgba(nes.frame_buffer(), &p.palette, &mut p.pixels);
+        p.error.clear();
+        0
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn sram_len() -> usize {
-    PLAYER.with_borrow(|p| p.game.as_ref().and_then(Game::ram).map_or(0, <[u8]>::len))
+    PLAYER.with_borrow(|p| {
+        p.game
+            .as_ref()
+            .and_then(Nes::battery_ram)
+            .map_or(0, <[u8]>::len)
+    })
 }
 
 #[no_mangle]
@@ -205,7 +242,7 @@ pub extern "C" fn sram_ptr() -> *const u8 {
     PLAYER.with_borrow(|p| {
         p.game
             .as_ref()
-            .and_then(Game::ram)
+            .and_then(Nes::battery_ram)
             .map_or(ptr::null(), <[u8]>::as_ptr)
     })
 }
@@ -215,10 +252,9 @@ pub extern "C" fn sram_ptr() -> *const u8 {
 #[no_mangle]
 pub unsafe extern "C" fn sram_load(data: *const u8, len: usize) -> i32 {
     PLAYER.with_borrow_mut(|p| {
-        if let Some(g) = &mut p.game {
-            if !data.is_null() && len > 0 && g.ram().is_some_and(|ram| ram.len() == len) {
-                g.nes
-                    .load_battery_ram(unsafe { slice::from_raw_parts(data, len) });
+        if let Some(nes) = &mut p.game {
+            if !data.is_null() && len > 0 && nes.battery_ram().is_some_and(|ram| ram.len() == len) {
+                nes.load_battery_ram(unsafe { slice::from_raw_parts(data, len) });
                 return 0;
             }
         }
@@ -228,12 +264,12 @@ pub unsafe extern "C" fn sram_load(data: *const u8, len: usize) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn rom_crc32() -> u32 {
-    PLAYER.with_borrow(|p| p.game.as_ref().map_or(0, |g| g.crc))
+    PLAYER.with_borrow(|p| p.game.as_ref().map_or(0, Nes::rom_crc32))
 }
 
 #[no_mangle]
 pub extern "C" fn mapper_id() -> u32 {
-    PLAYER.with_borrow(|p| p.game.as_ref().map_or(0, |g| g.nes.mapper_id.into()))
+    PLAYER.with_borrow(|p| p.game.as_ref().map_or(0, |nes| nes.mapper_id.into()))
 }
 
 #[no_mangle]
@@ -241,6 +277,6 @@ pub extern "C" fn frame_rate_milli() -> u32 {
     PLAYER.with_borrow(|p| {
         p.game
             .as_ref()
-            .map_or(0, |g| (g.nes.region.frame_rate() * 1000.0).round() as u32)
+            .map_or(0, |nes| (nes.region.frame_rate() * 1000.0).round() as u32)
     })
 }

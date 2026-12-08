@@ -19,7 +19,7 @@ const POWER_UP_PALETTE: [u8; 32] = [
 const SPRITE_ZERO_HIT: u8 = 0x40;
 const SPRITE_OVERFLOW: u8 = 0x20;
 
-#[derive(Clone, Copy, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
 struct SpriteSlot {
     x: u8,
     counting: bool,
@@ -29,6 +29,7 @@ struct SpriteSlot {
     is_sprite0: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ppu {
     region: Region,
     pub master_clock: i64,
@@ -46,6 +47,7 @@ pub struct Ppu {
     fine_x: u8,
     w: bool,
     read_buffer: u8,
+    #[serde(with = "nes_cart::byte_array")]
     pub oam: [u8; 256],
     oam_addr: u8,
     pub palette: [u8; 32],
