@@ -532,7 +532,7 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
         }
         let _ = std::fs::write(m, s);
     }
-    ExitCode::SUCCESS
+    if pass == scored { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
 // ====================================================================== ROM scans

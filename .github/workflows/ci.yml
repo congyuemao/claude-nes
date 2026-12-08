@@ -1,0 +1,44 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-roms:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit tests
+        run: cargo test --workspace --exclude nes-desktop
+      - name: Build headless runner
+        run: cargo build --release -p nes-headless
+      - name: Fetch public test ROMs
+        run: |
+          sh scripts/fetch-test-roms.sh
+          git clone --depth 1 https://github.com/100thCoin/AccuracyCoin.git test-roms/accuracycoin
+      - name: nestest (cycle-exact CPU log comparison)
+        run: ./target/release/nes-headless nestest test-roms/ntr/other/nestest.nes test-roms/ntr/other/nestest.log
+      - name: Test ROM suite
+        run: ./target/release/nes-headless suite tests/suite.txt --json suite.json --md suite.md
+      - name: AccuracyCoin
+        if: always()
+        run: ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv --json accuracycoin.json --md accuracycoin.md
+      - name: Publish results to the job summary
+        if: always()
+        run: |
+          cat suite.md >> "$GITHUB_STEP_SUMMARY" || true
+          cat accuracycoin.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: |
+            suite.json
+            suite.md
+            accuracycoin.json
+            accuracycoin.md
