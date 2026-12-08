@@ -8,7 +8,7 @@ mod video;
 
 use audio::Playback;
 use input::Input;
-use nes_core::Nes;
+use nes_core::{InputDevice, Nes};
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::Scancode;
 use session::Session;
@@ -124,6 +124,7 @@ fn event_loop(
     let mut fps_start = start;
     let mut last_save = start;
     let mut slot = 1;
+    let mut paddle = 128;
     let mut notice_until = start;
     let mut fps_frames = 0;
     let mut total = 0;
@@ -176,6 +177,7 @@ fn event_loop(
                     | Scancode::_3
                     | Scancode::_4
                     | Scancode::F5
+                    | Scancode::F6
                     | Scancode::F8 => {
                         let Some(game) = &mut session.game else {
                             continue;
@@ -183,6 +185,15 @@ fn event_loop(
                         let message = match key {
                             Scancode::F5 => {
                                 game.save_state(slot).map(|()| format!("Saved slot {slot}"))
+                            }
+                            Scancode::F6 => {
+                                let (device, name) = match game.nes.device(1) {
+                                    InputDevice::Joypad => (InputDevice::Zapper, "Zapper"),
+                                    InputDevice::Zapper => (InputDevice::Vaus, "Arkanoid paddle"),
+                                    InputDevice::Vaus => (InputDevice::Joypad, "Controller"),
+                                };
+                                game.nes.set_device(1, device);
+                                Ok(format!("Port 2: {name}"))
                             }
                             Scancode::F8 => game.load_state(slot).map(|()| {
                                 session.restart_clock();
@@ -240,6 +251,22 @@ fn event_loop(
             session.restart_clock();
         }
         let remaining = limit.unwrap_or(u64::MAX) - total;
+        if let Some(game) = &mut session.game {
+            let device = game.nes.device(1);
+            if device != InputDevice::Joypad {
+                let mouse = events.mouse_state();
+                let aim = screen.pointer(&mouse);
+                let fire = mouse.left() && screen.canvas.window().has_mouse_focus();
+                if device == InputDevice::Zapper {
+                    game.nes.set_zapper(1, aim, fire);
+                } else {
+                    if let Some((x, _)) = aim {
+                        paddle = x;
+                    }
+                    game.nes.set_vaus(1, paddle, fire);
+                }
+            }
+        }
         let count = session.run_due(input.buttons(&keyboard), remaining);
         total += u64::from(count);
         fps_frames += count;

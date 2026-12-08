@@ -48,6 +48,14 @@
             <button id="load-state" title="F8" disabled>Load state (读档)</button></div>
           <p id="state-note" class="note" role="status"></p>
         </section>
+        <section class="input-panel"><h2>Input <small lang="zh">输入</small></h2>
+          <label for="port2">Port 2 <small lang="zh">(端口 2)</small></label>
+          <select id="port2">
+            <option value="0">Controller (手柄)</option>
+            <option value="1">Zapper (光枪)</option>
+            <option value="2">Arkanoid paddle (旋钮)</option>
+          </select>
+        </section>
         <section><h2>Display <small lang="zh">显示</small></h2>
           <label class="row" for="aspect"><span>8:7 pixels <small lang="zh">(像素比)</small></span><input type="checkbox" class="switch" id="aspect"></label>
           <button id="full" class="row flat"><span>Fullscreen <small lang="zh">(全屏)</small></span><b aria-hidden="true">⛶</b></button>

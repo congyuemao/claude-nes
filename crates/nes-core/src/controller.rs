@@ -1,4 +1,118 @@
-//! Standard NES controller (4021 shift register).
+//! NES controller-port devices.
+
+use crate::ppu::{Ppu, HEIGHT, WIDTH};
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum InputDevice {
+    #[default]
+    Joypad,
+    Zapper,
+    Vaus,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub(crate) enum Peripheral {
+    #[default]
+    Joypad,
+    Zapper {
+        aim: Option<(u8, u8)>,
+        trigger: bool,
+    },
+    Vaus {
+        position: u8,
+        fire: bool,
+        shift: u8,
+    },
+}
+
+impl Peripheral {
+    pub(crate) fn device(&self) -> InputDevice {
+        match self {
+            Self::Joypad => InputDevice::Joypad,
+            Self::Zapper { .. } => InputDevice::Zapper,
+            Self::Vaus { .. } => InputDevice::Vaus,
+        }
+    }
+
+    pub(crate) fn write_strobe(&mut self, value: u8, was_high: bool) {
+        if let Self::Vaus {
+            position, shift, ..
+        } = self
+        {
+            if value & 1 != 0 || was_high {
+                *shift = !*position;
+            }
+        }
+    }
+
+    // Only serial data waits for a new /OE edge. Fire and light sense are live.
+    pub(crate) fn read(&mut self, pad: &mut Controller, ppu: &Ppu, edge: bool, last: u8) -> u8 {
+        match self {
+            Self::Joypad => {
+                if edge {
+                    pad.read()
+                } else {
+                    last
+                }
+            }
+            Self::Zapper { aim, trigger } => {
+                let light =
+                    aim.is_some_and(|xy| sees_light(xy, ppu.scanline, ppu.output_dot(), ppu.frame_buffer()));
+                (u8::from(*trigger) << 4) | (u8::from(!light) << 3)
+            }
+            Self::Vaus {
+                position,
+                fire,
+                shift,
+            } => {
+                let serial = if pad.strobe {
+                    (!*position >> 7) << 4
+                } else if edge {
+                    let bit = (*shift >> 7) << 4;
+                    *shift = (*shift << 1) | 1;
+                    bit
+                } else {
+                    last & 0x10
+                };
+                serial | (u8::from(*fire) << 3)
+            }
+        }
+    }
+}
+
+static BRIGHT: LazyLock<[bool; 512]> = LazyLock::new(|| {
+    let palette = crate::palette::ntsc_palette();
+    std::array::from_fn(|i| {
+        let rgb = palette[i];
+        let (r, g, b) = (rgb >> 16, (rgb >> 8) & 255, rgb & 255);
+        299 * r + 587 * g + 114 * b >= 85 * 1000
+    })
+});
+
+fn sees_light((x, y): (u8, u8), line: u32, output_dot: i32, frame: &[u16]) -> bool {
+    const RADIUS: i32 = 3;
+    const DOTS_PER_LINE: i32 = 341;
+    let (x, y) = (i32::from(x), i32::from(y));
+    let line = line as i32;
+    if y >= HEIGHT as i32 || line < y - RADIUS || line > y + RADIUS + 20 {
+        return false;
+    }
+    for py in (y - RADIUS).max(0)..=(y + RADIUS).min(HEIGHT as i32 - 1) {
+        for px in (x - RADIUS).max(0)..=(x + RADIUS).min(WIDTH as i32 - 1) {
+            // Negative ages still contain last frame's pixels.
+            let age = (line - py) * DOTS_PER_LINE + output_dot - (px + 1);
+            if (0..=20 * DOTS_PER_LINE).contains(&age)
+                && (px - x).pow(2) + (py - y).pow(2) <= RADIUS * RADIUS
+                && BRIGHT[(frame[py as usize * WIDTH + px as usize] & 0x1ff) as usize]
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 pub const BUTTON_A: u8 = 0x01;
 pub const BUTTON_B: u8 = 0x02;
@@ -14,7 +128,7 @@ pub struct Controller {
     /// Currently held buttons (bit order A, B, Select, Start, Up, Down, Left, Right).
     pub buttons: u8,
     shift: u8,
-    strobe: bool,
+    pub(crate) strobe: bool,
 }
 
 impl Controller {
@@ -34,5 +148,38 @@ impl Controller {
         let bit = self.shift & 1;
         self.shift = (self.shift >> 1) | 0x80;
         bit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zapper_only_sees_recently_drawn_bright_pixels() {
+        let mut frame = vec![0x0f; WIDTH * HEIGHT];
+        let aim = (44, 36);
+        let pixel = 36 * WIDTH + 47; // three pixels to the right of the aim
+        assert!(!sees_light(aim, 36, 48, &frame));
+        frame[pixel] = 0x30;
+        assert!(!sees_light(aim, 35, 340, &frame));
+        assert!(!sees_light(aim, 36, 47, &frame));
+        assert!(sees_light(aim, 36, 48, &frame));
+        assert!(sees_light(aim, 56, 48, &frame));
+        assert!(!sees_light(aim, 56, 49, &frame));
+        assert!(!sees_light((43, 36), 36, 48, &frame));
+    }
+
+    #[test]
+    fn zapper_clips_at_frame_edges_and_uses_emphasis() {
+        let mut frame = vec![0x0f; WIDTH * HEIGHT];
+        let pixel = WIDTH * HEIGHT - 1;
+        frame[pixel] = 0x21;
+        assert!(sees_light((255, 239), 240, 0, &frame));
+        frame[pixel] |= 7 << 6;
+        assert!(!sees_light((255, 239), 240, 0, &frame));
+        frame[pixel] = 0x30;
+        assert!(!sees_light((255, 240), 240, 0, &frame));
+        assert!(!sees_light((255, 239), 0, 0, &frame));
     }
 }

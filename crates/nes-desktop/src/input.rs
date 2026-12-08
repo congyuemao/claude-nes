@@ -12,6 +12,7 @@ use sdl3::{GamepadSubsystem, Sdl};
 pub const HELP: &str = "\
 P1  Arrows move, X = A, Z = B, Enter = Start, either Shift = Select
 P2  I/J/K/L move, N = A, M = B, Space = Start, right Ctrl = Select
+F6 cycles P2 through controller, Zapper and Arkanoid paddle. Aim or turn with the mouse, left click to fire.
 Pads  D-pad moves, east = A, south = B (Nintendo layout), Start / Back = Start / Select
 Esc quits, P pauses, Ctrl+R resets, hold Tab for 4x (muted)
 1–4 select a state slot (default 1), F5 saves, F8 loads

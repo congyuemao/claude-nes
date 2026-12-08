@@ -60,8 +60,12 @@ Not scored, and why:
 - **Desktop**: `cargo run --release -p nes-desktop -- path/to/game.nes` (or drag a ROM onto the window).
   Arrows = D-pad, X = A, Z = B, Enter = Start, Shift = Select, P = pause, Ctrl+R = reset, Tab = fast-forward.
   Number keys 1–4 select a save slot (default 1). F5 saves and F8 loads `<rom>.state<N>` next to the ROM.
+  F6 cycles port 2 through controller, Zapper and Arkanoid paddle. Move the mouse to aim or turn, and left-click to fire.
 - **Browser**: `node scripts/build-web.mjs`, then serve `dist/web/` or open `dist/web-single/index.html`.
   F5 saves and F8 loads one quick slot per ROM in this browser’s IndexedDB.
+  Choose a port 2 device under **Input**. Aim or turn on the game canvas with a mouse or touch. Press to fire.
+
+Quick saves use CNES v2 and include the selected devices. Earlier CNES v1 quick saves require the previous player.
 
 ## Layout
 
@@ -81,6 +85,8 @@ sh scripts/fetch-test-roms.sh
 cargo build --release -p nes-headless
 ./target/release/nes-headless nestest test-roms/ntr/other/nestest.nes test-roms/ntr/other/nestest.log
 ./target/release/nes-headless suite tests/suite.txt
+# With Action 53 compo19.nes in test-roms/homebrew/a53-19/ as well:
+cargo test --release -p nes-core --test input_roms -- --ignored
 ./target/release/nes-headless statetest test-roms/homebrew/nova.nes 120
 ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv
 ```

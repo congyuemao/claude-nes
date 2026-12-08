@@ -104,6 +104,26 @@ impl<'a> Screen<'a> {
             .map_err(|e| e.to_string())
     }
 
+    pub fn pointer(&self, mouse: &sdl3::mouse::MouseState) -> Option<(u8, u8)> {
+        if !self.canvas.window().has_mouse_focus() {
+            return None;
+        }
+        let (mut x, mut y) = (0.0, 0.0);
+        // SDL accounts for display density, integer scaling and the letterbox.
+        // SAFETY: the canvas owns the renderer and both outputs are local floats.
+        let ok = unsafe {
+            sdl3::sys::render::SDL_RenderCoordinatesFromWindow(
+                self.canvas.raw(),
+                mouse.x(),
+                mouse.y(),
+                &mut x,
+                &mut y,
+            )
+        };
+        (ok && (0.0..WIDTH as f32).contains(&x) && (0.0..HEIGHT as f32).contains(&y))
+            .then_some((x as u8, y as u8))
+    }
+
     pub fn error(&self, title: &str, message: &str) {
         eprintln!("{title}: {message}");
         if let Err(e) =

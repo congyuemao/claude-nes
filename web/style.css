@@ -55,6 +55,11 @@ h1 span { display: inline-block; margin-left: 14px; font-size: .85rem; letter-sp
 .glass::after { transform: scaleX(-1) }
 .loaded .glass::before, .loaded .glass::after { display: none }
 #screen { position: absolute; image-rendering: pixelated; width: 256px; height: 240px; max-width: 100%; max-height: 100% }
+#screen[data-device="1"], #screen[data-device="2"] { touch-action: none }
+#screen[data-device="1"] { cursor: crosshair }
+#screen[data-device="2"] { cursor: ew-resize }
+.input-panel label { display: block; font-size: .87rem; margin-bottom: 5px }
+.input-panel select { width: 100%; font: inherit; font-size: .87rem; padding: 6px; color: var(--text); background: var(--panel); border: 1px solid var(--edge); border-radius: 5px }
 .monitor:not(.loaded) #screen { visibility: hidden }
 .idle { position: relative; display: flex; flex-direction: column; align-items: center; padding: 18px; text-align: center }
 #cartridge-art { width: 192px; max-width: 40vw; height: auto; image-rendering: pixelated; margin-bottom: 13px }
@@ -136,6 +141,7 @@ footer a span { color: var(--accent) }
   .panel section:first-child { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
   .panel section:first-child h2 { grid-column: 1 / -1; margin-bottom: 0 }
   .panel h2 { margin-bottom: 8px }
+  .input-panel { grid-column: 1 / -1 }
   #state-note, .transport:has(#save-state) { grid-column: 1 / -1 }
   .transport { margin: 0 }
   .transport b { display: none }

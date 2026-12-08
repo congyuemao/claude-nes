@@ -1,7 +1,7 @@
 //! Single-threaded C ABI. All exported buffers are borrowed until the next mutating
 //! call. JavaScript must also refresh typed views whenever WebAssembly memory grows.
 
-use nes_core::{palette, Nes};
+use nes_core::{palette, InputDevice, Nes};
 use std::{cell::RefCell, ptr, slice};
 
 struct Player {
@@ -133,15 +133,52 @@ pub extern "C" fn frame_ptr() -> *const u8 {
     })
 }
 
-#[no_mangle]
-pub extern "C" fn set_buttons(port: usize, bits: u8) {
+fn update_port(port: usize, update: impl FnOnce(&mut Nes)) {
     PLAYER.with_borrow_mut(|p| {
         if let Some(nes) = &mut p.game {
             if port < 2 {
-                nes.set_buttons(port, bits);
+                update(nes);
             }
         }
     });
+}
+
+#[no_mangle]
+pub extern "C" fn set_buttons(port: usize, bits: u8) {
+    update_port(port, |nes| nes.set_buttons(port, bits));
+}
+
+#[no_mangle]
+pub extern "C" fn set_device(port: usize, kind: u8) {
+    let device = match kind {
+        0 => InputDevice::Joypad,
+        1 => InputDevice::Zapper,
+        2 => InputDevice::Vaus,
+        _ => return,
+    };
+    update_port(port, |nes| nes.set_device(port, device));
+}
+
+#[no_mangle]
+pub extern "C" fn get_device(port: usize) -> u8 {
+    PLAYER.with_borrow(|p| {
+        p.game
+            .as_ref()
+            .filter(|_| port < 2)
+            .map_or(0, |nes| nes.device(port) as u8)
+    })
+}
+
+/// Coordinates outside the 256x240 screen point the gun off-screen.
+#[no_mangle]
+pub extern "C" fn set_zapper(port: usize, x: i32, y: i32, trigger: bool) {
+    let aim = ((0..256).contains(&x) && (0..240).contains(&y)).then_some((x as u8, y as u8));
+    update_port(port, |nes| nes.set_zapper(port, aim, trigger));
+}
+
+#[no_mangle]
+pub extern "C" fn set_vaus(port: usize, position: u8, fire: bool) {
+    update_port(port, |nes| nes.set_vaus(port, position, fire));
 }
 
 #[no_mangle]

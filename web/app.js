@@ -313,6 +313,8 @@
         if (saved === undefined) throw Error("No state saved for this ROM (此游戏尚无存档)");
         if (!(saved instanceof Uint8Array)) throw Error("Invalid state (存档无效)");
         if (withBytes(saved, wasm.state_load) !== 0) throw lastError();
+        port2.value = String(wasm.get_device(1));
+        screen.dataset.device = port2.value;
         frameMs = 1e6 / wasm.frame_rate_milli();
         clockReset();
         render();
@@ -387,11 +389,58 @@
   }));
   const held = new Set(), touches = new Map();
   const focusScreen = () => screen.focus({ preventScroll: true });
+  const port2 = $("port2");
+  let pointer = null, pendingPress = null, paddle = 128;
+  function selectDevice() {
+    pointer = pendingPress = null;
+    paddle = 128;
+    screen.dataset.device = port2.value;
+    if (game) wasm.set_device(1, Number(port2.value));
+  }
+  port2.onchange = () => {
+    selectDevice();
+    if (game) focusScreen();
+  };
+  function pointerInput(sample = pointer) {
+    if (port2.value === "0") return;
+    // The canvas rectangle already includes integer scaling, aspect and fullscreen.
+    const rect = screen.getBoundingClientRect();
+    const x = sample ? Math.floor((sample.x - rect.left) * 256 / rect.width) : -1;
+    const y = sample ? Math.floor((sample.y - rect.top) * 240 / rect.height) : -1;
+    const fire = !!sample?.fire;
+    if (port2.value === "1") {
+      wasm.set_zapper(1, x, y, fire);
+    } else {
+      if (sample) paddle = Math.min(255, Math.max(0, x));
+      wasm.set_vaus(1, paddle, fire);
+    }
+  }
+  function trackPointer(e) {
+    if (!e.isPrimary || port2.value === "0") return;
+    pointer = { x: e.clientX, y: e.clientY, fire: !!(e.buttons & 1) };
+  }
+  screen.addEventListener("pointerenter", trackPointer);
+  screen.addEventListener("pointermove", trackPointer);
+  screen.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || e.button !== 0 || port2.value === "0") return;
+    e.preventDefault();
+    focusScreen();
+    screen.setPointerCapture(e.pointerId);
+    trackPointer(e);
+    pendingPress = pointer; // A quick tap can begin and end between emulated frames.
+  });
+  screen.addEventListener("pointerup", e => {
+    if (e.pointerType === "mouse") trackPointer(e);
+    else if (e.isPrimary) pointer = null;
+  });
+  screen.addEventListener("pointerleave", e => { if (e.isPrimary) pointer = null; });
+  screen.addEventListener("pointercancel", e => { if (e.isPrimary) pointer = pendingPress = null; });
   function clearInput() {
     held.clear();
     touches.clear();
+    pointer = pendingPress = null;
     for (const b of $("touch").querySelectorAll(".held")) b.classList.remove("held");
-    if (game) { wasm.set_buttons(0, 0); wasm.set_buttons(1, 0); }
+    if (game) { wasm.set_buttons(0, 0); wasm.set_buttons(1, 0); pointerInput(); }
   }
   let padsAllowed = true;
   function gamepadBits(pad) {
@@ -496,6 +545,8 @@
       if (credit >= frameMs) {
         pollInput();
         while (credit >= frameMs) {
+          pointerInput(pointer?.fire ? pointer : pendingPress ?? pointer);
+          pendingPress = null;
           wasm.run_frame();
           sendAudio();
           credit -= frameMs;
@@ -532,6 +583,7 @@
       }
       $("state-note").textContent = "";
       game = { crc: wasm.rom_crc32() >>> 0 };
+      selectDevice();
       paused = false;
       frameMs = 1e6 / wasm.frame_rate_milli();
       $("rom-name").textContent = $("rom-name").title = name;

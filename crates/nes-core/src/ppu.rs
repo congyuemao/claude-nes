@@ -97,6 +97,10 @@ pub struct Ppu {
     start_sprite_counters: u8,
 
     frame: Vec<u16>,
+    /// Pixel output pipeline: generated pixels (frame index, raw palette value) reach the
+    /// video output two dots later, where greyscale and colour emphasis from $2001 apply
+    /// (nesdev "PPU rendering": output lags pixel generation; nmi_sync demo alignment).
+    out_pipe: [Option<(u32, u8)>; 2],
 }
 
 impl Ppu {
@@ -155,6 +159,7 @@ impl Ppu {
             slots: [SpriteSlot::default(); 8],
             start_sprite_counters: 0,
             frame: vec![0; WIDTH * HEIGHT],
+            out_pipe: [None; 2],
         };
         p.set_region(region);
         p.scanline = p.prerender_line;
@@ -207,6 +212,11 @@ impl Ppu {
 
     pub fn frame_buffer(&self) -> &[u16] {
         &self.frame
+    }
+
+    /// Horizontal beam position at the framebuffer output. Pixel x is visible at x + 1.
+    pub(crate) fn output_dot(&self) -> i32 {
+        self.dot as i32 - self.out_pipe.len() as i32
     }
 
     /// NMI output line (active when the vblank flag and NMI enable are both set).
@@ -631,6 +641,10 @@ impl Ppu {
                 self.sec_oam_addr = 0;
             }
         } else if dot <= 320 {
+            if dot <= 258 && !pre {
+                // Drain the output pipeline (pixels 254 and 255).
+                self.shift_output(None);
+            }
             if rendering {
                 self.oam_addr = 0;
                 let i = ((dot - 257) / 8) as usize;
@@ -728,20 +742,32 @@ impl Ppu {
     fn draw_pixel(&mut self) {
         let x = (self.dot - 1) as usize;
         let sprite = self.clock_sprites();
-        let color_index = if self.rendering_enabled || (self.v & 0x3F00) != 0x3F00 {
+        let raw = if self.rendering_enabled || (self.v & 0x3F00) != 0x3F00 {
             let c = self.pixel_color(sprite);
             let addr = if c & 3 != 0 { c as u16 } else { 0 };
-            self.read_palette(0x3F00 | addr)
+            self.palette[Self::palette_index(0x3F00 | addr)] & 0x3F
         } else {
             // Rendering off with v pointing into palette RAM: that color is displayed.
-            self.read_palette(self.v)
+            self.palette[Self::palette_index(self.v)] & 0x3F
         };
-        let mut emphasis = (self.mask >> 5) as u16;
-        if self.region != Region::Ntsc {
-            // PAL/Dendy swap red and green emphasis.
-            emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
+        self.shift_output(Some(((self.scanline as usize * WIDTH + x) as u32, raw)));
+    }
+
+    /// Advance the two-dot output pipeline; the pixel leaving it gets the current
+    /// greyscale / emphasis bits.
+    fn shift_output(&mut self, incoming: Option<(u32, u8)>) {
+        let leaving = self.out_pipe[0];
+        self.out_pipe[0] = self.out_pipe[1];
+        self.out_pipe[1] = incoming;
+        if let Some((i, raw)) = leaving {
+            let c = if self.mask & 1 != 0 { raw & 0x30 } else { raw };
+            let mut emphasis = (self.mask >> 5) as u16;
+            if self.region != Region::Ntsc {
+                // PAL/Dendy swap red and green emphasis.
+                emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
+            }
+            self.frame[i as usize] = c as u16 | (emphasis << 6);
         }
-        self.frame[self.scanline as usize * WIDTH + x] = color_index as u16 | (emphasis << 6);
     }
 
     fn clock_sprites(&mut self) -> Option<(u8, u8, bool)> {

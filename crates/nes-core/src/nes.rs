@@ -10,7 +10,7 @@ use bincode::Options;
 use nes_cart::{Mapper, RomInfo, Timing};
 
 use crate::apu::{Apu, AudioResampler};
-use crate::controller::Controller;
+use crate::controller::{Controller, InputDevice, Peripheral};
 use crate::ppu::Ppu;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,6 +133,7 @@ define_console! {
     pub ppu: Ppu,
     pub apu: Apu,
     pub controllers: [Controller; 2],
+    peripherals: [Peripheral; 2],
     pending_strobe: Option<u8>,
     last_ctrl_read: [u64; 2],
     last_ctrl_value: [u8; 2],
@@ -141,7 +142,7 @@ define_console! {
     pub submapper: u8,
 }
 
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 fn checksum(bytes: &[u8]) -> u32 {
     let mut crc = nes_cart::rom::Crc32::new();
@@ -254,6 +255,7 @@ impl Nes {
             ppu: Ppu::new(region),
             apu: Apu::new(region.apu_region()),
             controllers: [Controller::default(), Controller::default()],
+            peripherals: Default::default(),
             pending_strobe: None,
             last_ctrl_read: [u64::MAX - 1; 2],
             last_ctrl_value: [0; 2],
@@ -337,7 +339,8 @@ impl Nes {
         // The 2A03 transfers its $4016 output latch to the pins when a put cycle begins.
         if self.cycle_count & 1 != 0 {
             if let Some(value) = self.pending_strobe.take() {
-                for controller in &mut self.controllers {
+                for (controller, peripheral) in self.controllers.iter_mut().zip(&mut self.peripherals) {
+                    peripheral.write_strobe(value, controller.strobe);
                     controller.write_strobe(value);
                 }
             }
@@ -404,9 +407,10 @@ impl Nes {
     fn read_controller(&mut self, port: usize) -> u8 {
         // /OE stays asserted throughout contiguous reads of the port, including
         // a DMA get whose low five address bits select the same controller.
-        if self.last_ctrl_read[port] != self.cycle_count.wrapping_sub(1) {
-            self.last_ctrl_value[port] = self.controllers[port].read();
-        }
+        let edge = self.last_ctrl_read[port] != self.cycle_count.wrapping_sub(1);
+        self.last_ctrl_value[port] = self.peripherals[port].read(
+            &mut self.controllers[port], &self.ppu, edge, self.last_ctrl_value[port],
+        );
         self.last_ctrl_read[port] = self.cycle_count;
         (self.open_bus & 0xE0) | self.last_ctrl_value[port]
     }
@@ -616,6 +620,40 @@ impl Nes {
         self.controllers[port & 1].buttons = buttons;
     }
 
+    /// The device on port 0 ($4016) or port 1 ($4017).
+    pub fn device(&self, port: usize) -> InputDevice {
+        self.peripherals[port & 1].device()
+    }
+
+    pub fn set_device(&mut self, port: usize, device: InputDevice) {
+        let port = port & 1;
+        if self.device(port) == device {
+            return;
+        }
+        self.peripherals[port] = match device {
+            InputDevice::Joypad => Peripheral::Joypad,
+            InputDevice::Zapper => Peripheral::Zapper { aim: None, trigger: false },
+            InputDevice::Vaus => Peripheral::Vaus { position: 128, fire: false, shift: 0xff },
+        };
+        self.last_ctrl_read[port] = self.cycle_count.wrapping_sub(2);
+    }
+
+    /// Aim in native 256x240 pixels, or off-screen with `None`.
+    pub fn set_zapper(&mut self, port: usize, aim: Option<(u8, u8)>, trigger: bool) {
+        if let Peripheral::Zapper { aim: xy, trigger: pulled } = &mut self.peripherals[port & 1] {
+            *xy = aim;
+            *pulled = trigger;
+        }
+    }
+
+    /// Position increases to the right. The NES paddle sends its complement, MSB first.
+    pub fn set_vaus(&mut self, port: usize, position: u8, fire: bool) {
+        if let Peripheral::Vaus { position: knob, fire: pressed, .. } = &mut self.peripherals[port & 1] {
+            *knob = position;
+            *pressed = fire;
+        }
+    }
+
     // ================================================================== audio
 
     pub fn enable_audio(&mut self, sample_rate: u32) {
@@ -637,5 +675,62 @@ impl Nes {
     }
     pub fn load_battery_ram(&mut self, data: &[u8]) {
         self.cart.load_battery_ram(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_console() -> Nes {
+        let mut rom = vec![0; 16 + 0x4000];
+        rom[..5].copy_from_slice(b"NES\x1a\x01");
+        Nes::from_rom(&rom).unwrap()
+    }
+
+    #[test]
+    fn zapper_never_samples_last_frames_pixel_in_the_output_pipeline() {
+        let mut nes = test_console();
+        nes.set_device(0, InputDevice::Zapper);
+        nes.set_zapper(0, Some((0, 0)), false);
+        nes.run_frame(); // start from vblank, after the power-on partial frame
+        nes.ppu.palette[0] = 0x30;
+        nes.run_frame();
+        assert_eq!(nes.frame_buffer()[0], 0x30);
+        nes.ppu.palette[0] = 0x0f;
+        while (nes.ppu.scanline, nes.ppu.dot) != (0, 8) {
+            nes.ppu.run_until(nes.ppu.master_clock + 4, &mut *nes.cart);
+            assert_eq!(nes.bus_read(0x4016) & 8, 8);
+        }
+        assert_eq!(nes.frame_buffer()[0], 0x0f);
+    }
+
+    #[test]
+    fn port_reads_restore_latched_vaus_and_live_zapper() {
+        let mut nes = test_console();
+        nes.set_device(0, InputDevice::Zapper);
+        nes.set_zapper(0, None, true);
+        nes.set_device(1, InputDevice::Vaus);
+        nes.set_vaus(1, 0b0101_1001, false);
+        nes.write(0x4016, 1);
+        nes.read(0);
+        nes.write(0x4016, 0);
+
+        // Space port reads with another bus cycle so /OE clocks each bit.
+        fn sample(nes: &mut Nes) -> u8 {
+            nes.write(0, 0xe0);
+            nes.read(0x4017)
+        }
+        assert_eq!(sample(&mut nes), 0xf0);
+        nes.set_vaus(1, 0, true); // button is live, position waits for the next strobe
+        assert_eq!(sample(&mut nes), 0xe8);
+        let state = nes.save_state();
+        nes.set_device(0, InputDevice::Joypad);
+        nes.set_device(1, InputDevice::Joypad);
+        nes.load_state(&state).unwrap();
+        assert_eq!(nes.read(0x4016), 0xf8);
+        for bit in [1, 0, 0, 1, 1, 0, 1] { // remaining six bits, then idle high
+            assert_eq!(sample(&mut nes), 0xe8 | (bit << 4));
+        }
     }
 }

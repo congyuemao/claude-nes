@@ -59,6 +59,24 @@ assert.deepEqual(snapshot(), saved);
 for (let i = 0; i < 60; i++) { w.run_frame(); w.audio_take(); }
 assert.deepEqual(pixels(), frame);
 assert.deepEqual(snapshot(), endState);
+assert.equal(w.get_device(0), 0);
+assert.equal(w.get_device(1), 0);
+w.set_device(1, 1);
+w.set_zapper(1, 255, 239, true);
+const aimed = snapshot();
+w.set_zapper(1, -1, -1, false);
+assert.notDeepEqual(snapshot(), aimed);
+w.set_device(1, 2);
+w.set_vaus(1, 197, true);
+const paddle = snapshot();
+w.set_vaus(1, 64, false);
+assert.notDeepEqual(snapshot(), paddle);
+for (const [state, device] of [[aimed, 1], [paddle, 2]]) {
+  assert.equal(load(state, w.state_load), 0);
+  assert.equal(w.get_device(0), 0);
+  assert.equal(w.get_device(1), device);
+  assert.deepEqual(snapshot(), state);
+}
 console.log("Save-state replay matched frames 60 and 120");
 console.log(`01-basics.nes · 120 frames · ${colors} colors · ${sampleCount} samples · ${fps.toFixed(1)} FPS (48 kHz audio enabled)`);
 assert.ok(fps > 60, "Emulation was slower than real time");
