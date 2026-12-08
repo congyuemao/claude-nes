@@ -6,11 +6,11 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const target = "wasm32-unknown-unknown";
 const cargo = { cwd: root, encoding: "utf8" };
-execFileSync("cargo", ["build", "--release", "--target", target, "-p", "nes-web"], {
+execFileSync("cargo", ["build", "--profile", "web", "--target", target, "-p", "nes-web"], {
   ...cargo, stdio: "inherit"
 });
 const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], cargo));
-const modulePath = path.join(metadata.target_directory, target, "release", "nes_web.wasm");
+const modulePath = path.join(metadata.target_directory, target, "web", "nes_web.wasm");
 const source = path.join(root, "web");
 const multi = path.join(root, "dist", "web");
 const single = path.join(root, "dist", "web-single");

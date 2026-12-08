@@ -2,6 +2,7 @@
 
 mod png;
 mod runner;
+mod shot;
 mod statetest;
 
 use std::process::ExitCode;
@@ -10,7 +11,7 @@ use nes_core::Nes;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  nes-headless statetest <rom> <frames>\n  nes-headless nestest <nestest.nes> <nestest.log>\n  nes-headless run <rom> [--frames N] [--png out.png]\n  nes-headless shot <rom> <frames> <out.png> [--input SCRIPT]\n  nes-headless suite <suite.txt> [--json out.json] [--md out.md]\n  nes-headless scan <dir> [--frames N] [--json out.json]"
+        "usage:\n  nes-headless statetest <rom> <frames>\n  nes-headless nestest <nestest.nes> <nestest.log>\n  nes-headless run <rom> [--frames N] [--png out.png]\n  nes-headless shot <rom> <frames> <out.png> [--ntsc] [--input SCRIPT]\n  nes-headless suite <suite.txt> [--json out.json] [--md out.md]\n  nes-headless scan <dir> [--frames N] [--json out.json]"
     );
     ExitCode::from(2)
 }
@@ -54,7 +55,12 @@ fn main() -> ExitCode {
         "shot" if args.len() >= 4 => {
             let frames: u32 = args[2].parse().unwrap_or(60);
             let input = flag_value(&args, "--input");
-            match runner::screenshot(std::path::Path::new(&args[1]), frames, &args[3], input.as_deref()) {
+            let shot = if args[4..].iter().any(|arg| arg == "--ntsc") {
+                shot::ntsc_screenshot
+            } else {
+                runner::screenshot
+            };
+            match shot(std::path::Path::new(&args[1]), frames, &args[3], input.as_deref()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("{e}");

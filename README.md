@@ -65,7 +65,12 @@ Not scored, and why:
   F5 saves and F8 loads one quick slot per ROM in this browser’s IndexedDB.
   Choose a port 2 device under **Input**. Aim or turn on the game canvas with a mouse or touch. Press to fire.
 
-Quick saves use CNES v2 and include the selected devices. Earlier CNES v1 quick saves require the previous player.
+F9 on desktop or **Display → NTSC filter (CRT 滤镜)** in the browser enables composite video.
+The decoder outputs 512 × 240 samples with 8:7 NES pixel proportions by default. The browser’s
+**8:7 pixels** switch overrides the aspect. Add `--ntsc` to `nes-headless shot` to capture the filter in a PNG.
+
+Quick saves use CNES v3 and include the selected devices and composite scanline phases.
+The player also reads v2 saves. Earlier CNES v1 quick saves require the previous player.
 
 ## Layout
 

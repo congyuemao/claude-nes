@@ -1,12 +1,13 @@
 //! Single-threaded C ABI. All exported buffers are borrowed until the next mutating
 //! call. JavaScript must also refresh typed views whenever WebAssembly memory grows.
 
-use nes_core::{palette, InputDevice, Nes};
+use nes_core::{ntsc, palette, InputDevice, Nes, WIDTH};
 use std::{cell::RefCell, ptr, slice};
 
 struct Player {
     game: Option<Nes>,
     palette: Vec<u32>,
+    ntsc: Option<ntsc::NtscFilter>,
     pixels: Vec<u8>,
     samples: Vec<f32>,
     state: Vec<u8>,
@@ -14,10 +15,27 @@ struct Player {
     error: String,
 }
 
+impl Player {
+    fn draw(&mut self) {
+        if let Some(nes) = &self.game {
+            if let Some(filter) = &self.ntsc {
+                filter.render(
+                    nes.frame_buffer(),
+                    nes.ppu.ntsc_line_phases(),
+                    &mut self.pixels,
+                );
+            } else {
+                palette::frame_to_rgba(nes.frame_buffer(), &self.palette, &mut self.pixels);
+            }
+        }
+    }
+}
+
 thread_local! {
     static PLAYER: RefCell<Player> = RefCell::new(Player {
         game: None,
         palette: palette::ntsc_palette(),
+        ntsc: None,
         pixels: Vec::new(),
         samples: Vec::new(),
         state: Vec::new(),
@@ -87,8 +105,8 @@ pub unsafe extern "C" fn load_rom(data: *const u8, len: usize) -> i32 {
                 if p.sample_rate > 0 {
                     nes.enable_audio(p.sample_rate);
                 }
-                palette::frame_to_rgba(nes.frame_buffer(), &p.palette, &mut p.pixels);
                 p.game = Some(nes);
+                p.draw();
                 p.state.clear();
                 p.samples.clear();
                 p.error.clear();
@@ -117,9 +135,31 @@ pub extern "C" fn run_frame() {
     PLAYER.with_borrow_mut(|p| {
         if let Some(nes) = &mut p.game {
             nes.run_frame();
-            palette::frame_to_rgba(nes.frame_buffer(), &p.palette, &mut p.pixels);
+            p.draw();
         }
     });
+}
+
+/// Apply the display setting immediately, including while paused.
+#[no_mangle]
+pub extern "C" fn set_ntsc(enabled: bool) {
+    PLAYER.with_borrow_mut(|p| {
+        if enabled != p.ntsc.is_some() {
+            p.ntsc = enabled.then(ntsc::NtscFilter::new);
+            p.draw();
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn frame_width() -> usize {
+    PLAYER.with_borrow(|p| {
+        if p.ntsc.is_some() {
+            ntsc::OUTPUT_WIDTH
+        } else {
+            WIDTH
+        }
+    })
 }
 
 #[no_mangle]
@@ -216,7 +256,7 @@ pub extern "C" fn reset() {
             nes.reset();
             nes.take_audio(&mut p.samples);
             p.samples.clear();
-            palette::frame_to_rgba(nes.frame_buffer(), &p.palette, &mut p.pixels);
+            p.draw();
         }
     });
 }
@@ -258,7 +298,7 @@ pub unsafe extern "C" fn state_load(data: *const u8, len: usize) -> i32 {
             return 1;
         }
         p.samples.clear();
-        palette::frame_to_rgba(nes.frame_buffer(), &p.palette, &mut p.pixels);
+        p.draw();
         p.error.clear();
         0
     })

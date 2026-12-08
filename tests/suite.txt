@@ -204,6 +204,7 @@
 ../test-roms/ntr/other/nestest.nes 400 crc=EFDC070B input=60=T;66=;200=S;206=;230=T;236=
 ../test-roms/ntr/PaddleTest3/PaddleTest.nes 90 crc=C7E1815F input=0=K0:100
 ../test-roms/ntr/PaddleTest3/PaddleTest.nes 240 crc=F1CB57DF input=0=K0:100;120=K0:197F
+../test-roms/ntr/tvpassfail/tv.nes 240 crc=D424AC25 ntsc input=60=T;66=
 # Mappers (Holy Mapperel board tests)
 ../test-roms/holy-bin/testroms/M0_P32K_C8K_V.nes 3000 holy
 ../test-roms/holy-bin/testroms/M0_P32K_CR32K_V.nes 3000 holy

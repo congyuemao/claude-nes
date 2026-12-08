@@ -97,10 +97,17 @@ pub struct Ppu {
     start_sprite_counters: u8,
 
     frame: Vec<u16>,
+    // Stored alongside the v3 state payload so the v2 PPU layout stays readable.
+    #[serde(skip, default = "empty_line_phases")]
+    pub(crate) line_phases: [u8; HEIGHT],
     /// Pixel output pipeline: generated pixels (frame index, raw palette value) reach the
     /// video output two dots later, where greyscale and colour emphasis from $2001 apply
     /// (nesdev "PPU rendering": output lags pixel generation; nmi_sync demo alignment).
     out_pipe: [Option<(u32, u8)>; 2],
+}
+
+fn empty_line_phases() -> [u8; HEIGHT] {
+    [0; HEIGHT]
 }
 
 impl Ppu {
@@ -159,6 +166,7 @@ impl Ppu {
             slots: [SpriteSlot::default(); 8],
             start_sprite_counters: 0,
             frame: vec![0; WIDTH * HEIGHT],
+            line_phases: empty_line_phases(),
             out_pipe: [None; 2],
         };
         p.set_region(region);
@@ -212,6 +220,27 @@ impl Ppu {
 
     pub fn frame_buffer(&self) -> &[u16] {
         &self.frame
+    }
+
+    /// NTSC carrier phase at the first visible pixel of each framebuffer row.
+    pub fn ntsc_line_phases(&self) -> &[u8; HEIGHT] {
+        &self.line_phases
+    }
+
+    pub(crate) fn recover_v2_line_phases(&mut self) {
+        // V2 saved the beam and elapsed clocks. A complete picture can be
+        // reconstructed exactly. During active scanout, the old format did
+        // not record whether the preceding pre-render line lost its last dot.
+        let skipped_now = self.finish_dummy_fetch && self.scanline == self.prerender_line && self.dot == 340;
+        let beam = i64::from(self.scanline) * 341 + i64::from(self.dot) - i64::from(skipped_now);
+        let divider = if self.region == Region::Ntsc { 4 } else { 5 };
+        let frame_start = self.master_clock / divider - beam;
+        let previous_length = (i64::from(self.prerender_line) + 1) * 341
+            - i64::from(self.region == Region::Ntsc && !self.odd_frame && self.rendering_enabled);
+        for (y, phase) in self.line_phases.iter_mut().enumerate() {
+            let start = if y > self.scanline as usize { frame_start - previous_length } else { frame_start };
+            *phase = ((start + y as i64 * 341).rem_euclid(3) * 8 % 12) as u8;
+        }
     }
 
     /// Horizontal beam position at the framebuffer output. Pixel x is visible at x + 1.
@@ -543,6 +572,13 @@ impl Ppu {
             if self.scanline > self.prerender_line {
                 self.scanline = 0;
                 self.odd_frame = !self.odd_frame;
+            }
+            if self.scanline < HEIGHT as u32 {
+                // Pixel zero reaches the output at dot 3, exactly two carrier
+                // cycles after dot 0. The clock counts only executed dots,
+                // including the shorter odd pre-render line when enabled.
+                self.line_phases[self.scanline as usize] =
+                    ((self.master_clock / self.divider) % 3 * 8 % 12) as u8;
             }
         }
 

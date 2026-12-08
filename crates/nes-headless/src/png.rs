@@ -1,5 +1,18 @@
 //! Minimal dependency-free PNG writer (RGB8, zlib "stored" blocks).
 
+use nes_core::{ntsc, Nes, HEIGHT};
+
+pub fn encode_ntsc(nes: &Nes) -> Vec<u8> {
+    let mut rgba = Vec::new();
+    ntsc::NtscFilter::new().render(nes.frame_buffer(), nes.ppu.ntsc_line_phases(), &mut rgba);
+    let rgb: Vec<_> = rgba
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    // Two horizontal samples per 8:7 NES pixel give each sample a 4:7 aspect.
+    encode(ntsc::OUTPUT_WIDTH as u32, HEIGHT as u32, &rgb, Some((7, 4)))
+}
+
 fn crc32(data: &[u8]) -> u32 {
     let mut c = nes_cart::rom::Crc32::new();
     c.update(data);
@@ -26,6 +39,10 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 
 /// Encode RGB pixels (3 bytes each) as a PNG file.
 pub fn encode_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    encode(width, height, rgb, None)
+}
+
+fn encode(width: u32, height: u32, rgb: &[u8], density: Option<(u32, u32)>) -> Vec<u8> {
     let mut raw = Vec::with_capacity((width as usize * 3 + 1) * height as usize);
     for y in 0..height as usize {
         raw.push(0); // filter: none
@@ -48,6 +65,12 @@ pub fn encode_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     ihdr.extend_from_slice(&height.to_be_bytes());
     ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
+    if let Some((x, y)) = density {
+        let mut phys = [0; 9]; // unit 0 specifies a ratio only
+        phys[..4].copy_from_slice(&x.to_be_bytes());
+        phys[4..8].copy_from_slice(&y.to_be_bytes());
+        chunk(&mut out, b"pHYs", &phys);
+    }
     chunk(&mut out, b"IDAT", &z);
     chunk(&mut out, b"IEND", &[]);
     out

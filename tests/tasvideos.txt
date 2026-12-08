@@ -145,7 +145,7 @@
 ../test-roms/ntr/sprite_overflow_tests/3.Timing.nes 3600
 ../test-roms/ntr/sprite_overflow_tests/4.Obscure.nes 3600
 ../test-roms/ntr/sprite_overflow_tests/5.Emulator.nes 3600
-../test-roms/ntr/tvpassfail/tv.nes 3600 visual
+../test-roms/ntr/tvpassfail/tv.nes 240 crc=D424AC25 ntsc input=60=T;66=
 ../test-roms/ntr/vbl_nmi_timing/1.frame_basics.nes 3600
 ../test-roms/ntr/vbl_nmi_timing/2.vbl_timing.nes 3600
 ../test-roms/ntr/vbl_nmi_timing/3.even_odd_frames.nes 3600

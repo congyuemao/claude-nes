@@ -30,7 +30,8 @@ function snapshot() {
   return new Uint8Array(w.memory.buffer, w.state_ptr(), len).slice();
 }
 let saved, savedFrame;
-const pixels = () => new Uint32Array(w.memory.buffer, w.frame_ptr(), 256 * 240);
+assert.equal(w.frame_width(), 256);
+const pixels = () => new Uint32Array(w.memory.buffer, w.frame_ptr(), w.frame_width() * 240);
 const start = performance.now();
 for (let i = 0; i < 120; i++) {
   w.run_frame();
@@ -59,6 +60,17 @@ assert.deepEqual(snapshot(), saved);
 for (let i = 0; i < 60; i++) { w.run_frame(); w.audio_take(); }
 assert.deepEqual(pixels(), frame);
 assert.deepEqual(snapshot(), endState);
+w.set_ntsc(true);
+assert.equal(w.frame_width(), 512);
+const filtered = pixels().slice();
+assert.ok(new Set(filtered).size > colors);
+assert.deepEqual(snapshot(), endState);
+assert.equal(load(saved, w.state_load), 0);
+for (let i = 0; i < 60; i++) { w.run_frame(); w.audio_take(); }
+assert.deepEqual(pixels(), filtered);
+w.set_ntsc(false);
+assert.equal(w.frame_width(), 256);
+assert.deepEqual(pixels(), frame);
 assert.equal(w.get_device(0), 0);
 assert.equal(w.get_device(1), 0);
 w.set_device(1, 1);

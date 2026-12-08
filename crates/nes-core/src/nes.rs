@@ -142,7 +142,7 @@ define_console! {
     pub submapper: u8,
 }
 
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
 
 fn checksum(bytes: &[u8]) -> u32 {
     let mut crc = nes_cart::rom::Crc32::new();
@@ -152,7 +152,8 @@ fn checksum(bytes: &[u8]) -> u32 {
 
 impl Nes {
     /// CNES, little-endian version and ROM CRC, followed by a bincode payload
-    /// (machine, mapper bytes, optional audio history, CRC32 of the preceding payload).
+    /// (machine, mapper bytes, optional audio history), the framebuffer's NTSC
+    /// line phases, and CRC32 of the preceding payload.
     pub fn save_state(&self) -> Vec<u8> {
         let mut data = Vec::new();
         data.extend_from_slice(b"CNES");
@@ -162,6 +163,7 @@ impl Nes {
         let audio = self.resampler.as_ref().map(AudioResampler::history);
         bincode::serialize_into(&mut data, &(self.machine_ref(), mapper, audio))
             .expect("serialize NES");
+        data.extend_from_slice(self.ppu.ntsc_line_phases());
         data.extend_from_slice(&checksum(&data[12..]).to_le_bytes());
         data
     }
@@ -171,7 +173,7 @@ impl Nes {
             return Err("Invalid CNES save-state header".into());
         }
         let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
-        if version != STATE_VERSION {
+        if version != 2 && version != STATE_VERSION {
             return Err(format!(
                 "Unsupported save-state version {version} (expected {STATE_VERSION})"
             ));
@@ -190,7 +192,17 @@ impl Nes {
             return Err("Save-state checksum mismatch or truncated payload".into());
         }
 
-        let (machine, mapper, audio): (MachineState, &[u8], Option<crate::apu::AudioHistory>) =
+        let (payload, phases) = if version == 2 {
+            (payload, None)
+        } else {
+            let end = payload.len().checked_sub(crate::HEIGHT).ok_or("Truncated NTSC line phases")?;
+            let (machine, phases) = payload.split_at(end);
+            if phases.iter().any(|&phase| phase >= 12) {
+                return Err("Invalid NTSC line phase".into());
+            }
+            (machine, Some(phases))
+        };
+        let (mut machine, mapper, audio): (MachineState, &[u8], Option<crate::apu::AudioHistory>) =
             bincode::DefaultOptions::new()
                 .with_fixint_encoding()
                 .with_limit(payload.len() as u64)
@@ -202,6 +214,11 @@ impl Nes {
             || machine.ppu.frame_buffer().len() != crate::WIDTH * crate::HEIGHT
         {
             return Err("Incompatible console memory or mapper configuration".into());
+        }
+        if let Some(phases) = phases {
+            machine.ppu.line_phases.copy_from_slice(phases);
+        } else {
+            machine.ppu.recover_v2_line_phases();
         }
         // The mapper also decodes into a temporary. Nothing after this call can fail.
         self.cart.load_state(mapper)?;
@@ -686,6 +703,23 @@ mod tests {
         let mut rom = vec![0; 16 + 0x4000];
         rom[..5].copy_from_slice(b"NES\x1a\x01");
         Nes::from_rom(&rom).unwrap()
+    }
+
+    #[test]
+    fn ntsc_phase_follows_the_executed_pre_render_dots() {
+        let mut nes = test_console();
+        nes.run_frame();
+        let mut first = nes.ppu.ntsc_line_phases()[0];
+        // Power-on enters an odd field. Leave rendering off for two frames,
+        // then enable it across two more pre-render lines.
+        for (mask, dots) in [(0, 89342), (0, 89342), (0x18, 89341), (0x18, 89342)] {
+            nes.write(0x2001, mask);
+            nes.run_frame();
+            first = (first + (dots % 3 * 8) as u8) % 12;
+            for (y, &phase) in nes.ppu.ntsc_line_phases().iter().enumerate() {
+                assert_eq!(phase, (first + (y % 3 * 4) as u8) % 12);
+            }
+        }
     }
 
     #[test]

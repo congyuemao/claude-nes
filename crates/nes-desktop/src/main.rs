@@ -219,6 +219,10 @@ fn event_loop(
                         notice_until = Instant::now() + Duration::from_secs(2);
                     }
                     Scancode::F1 => println!("{}", input::HELP),
+                    Scancode::F9 => {
+                        screen.toggle_ntsc()?;
+                        redraw = true;
+                    }
                     Scancode::O if input::ctrl(keymod) => {
                         println!("Drop a .nes file onto the window to open it.")
                     }
@@ -272,7 +276,7 @@ fn event_loop(
         fps_frames += count;
         if redraw || count > 0 {
             screen.draw(
-                session.game.as_ref().map(|g| g.nes.frame_buffer()),
+                session.game.as_ref().map(|g| &g.nes),
                 session.paused,
             )?;
             redraw = false;

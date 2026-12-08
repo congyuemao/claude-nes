@@ -514,11 +514,9 @@ pub fn run_holy_mapperel(path: &Path, max_frames: u32) -> TestResult {
 }
 
 /// Run a fixed number of frames and compare the CRC32 of the final frame.
-pub fn run_frame_crc(path: &Path, frames: u32, expected: u32) -> TestResult {
-    run_frame_crc_input(path, frames, expected, None)
-}
-
-pub fn run_frame_crc_input(path: &Path, frames: u32, expected: u32, input: Option<&str>) -> TestResult {
+/// Run a fixed number of frames, then compare the CRC32 of the final frame (the
+/// palette indices, or with `ntsc` the RGBA output of the NTSC composite filter).
+pub fn run_frame_crc_input(path: &Path, frames: u32, expected: u32, input: Option<&str>, ntsc: bool) -> TestResult {
     let script = input.map(parse_input).unwrap_or_default();
     let mut res =
         TestResult { path: path.to_path_buf(), status: Status::Timeout, text: String::new(), frames, method: "frame-crc" };
@@ -541,10 +539,18 @@ pub fn run_frame_crc_input(path: &Path, frames: u32, expected: u32, input: Optio
         apply_input(&mut nes, &script, f);
         nes.run_frame();
     }
-    let crc = frame_crc(&nes);
+    let crc = if ntsc { ntsc_frame_crc(&nes) } else { frame_crc(&nes) };
     res.text = format!("frame crc {crc:08X}, expected {expected:08X}");
     res.status = if crc == expected { Status::Pass } else { Status::Fail(1) };
     res
+}
+
+pub fn ntsc_frame_crc(nes: &Nes) -> u32 {
+    let mut rgba = Vec::new();
+    nes_core::ntsc::NtscFilter::new().render(nes.frame_buffer(), nes.ppu.ntsc_line_phases(), &mut rgba);
+    let mut c = nes_cart::rom::Crc32::new();
+    c.update(&rgba);
+    c.finish()
 }
 
 pub fn frame_crc(nes: &Nes) -> u32 {
@@ -677,6 +683,8 @@ pub struct SuiteEntry {
     pub volume_ref: Option<PathBuf>,
     /// Scripted controller input "frame=BUTTONS;..." (tag "input=...").
     pub input: Option<String>,
+    /// Frame CRC of the NTSC composite filter output instead of palette indices (tag "ntsc").
+    pub ntsc: bool,
 }
 
 pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
@@ -704,10 +712,12 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
         let mut accept: Vec<String> = Vec::new();
         let mut volume_ref: Option<PathBuf> = None;
         let mut input: Option<String> = None;
+        let mut ntsc = false;
         for tag in parts {
             match tag {
                 "mixer" => mixer = true,
                 t if t.starts_with("input=") => input = Some(t[6..].to_string()),
+                "ntsc" => ntsc = true,
                 t if t.starts_with("volume=") => volume_ref = Some(base.join(&t[7..])),
                 t if t.starts_with("accept=") => accept = t[7..].split(',').map(|x| x.to_string()).collect(),
                 "pal" => pal = true,
@@ -718,7 +728,7 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
                 _ => {}
             }
         }
-        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy, mixer, accept, volume_ref, input });
+        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy, mixer, accept, volume_ref, input, ntsc });
     }
     out
 }
@@ -765,7 +775,7 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
             run_holy_mapperel(&e.path, e.frames)
         } else {
             match e.frame_crc {
-                Some(crc) => run_frame_crc_input(&e.path, e.frames, crc, e.input.as_deref()),
+                Some(crc) => run_frame_crc_input(&e.path, e.frames, crc, e.input.as_deref(), e.ntsc),
                 None => run_test_rom_input(&e.path, e.frames, None, e.pal, e.input.as_deref()),
             }
         };

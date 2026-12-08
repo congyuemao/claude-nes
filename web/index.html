@@ -21,7 +21,7 @@
     </div>
     <div class="console">
       <section class="monitor" aria-label="NES display (游戏画面)" id="monitor">
-        <div class="monitor-top"><span><i class="display-icon" aria-hidden="true"></i> DISPLAY <span lang="zh">显示</span></span><span>256 × 240</span></div>
+        <div class="monitor-top"><span><i class="display-icon" aria-hidden="true"></i> DISPLAY <span lang="zh">显示</span></span><span id="resolution">256 × 240</span></div>
         <div class="glass" id="glass">
           <canvas id="screen" width="256" height="240" tabindex="0" aria-label="Game screen (游戏画面)"></canvas>
           <div class="idle" id="idle">
@@ -57,6 +57,7 @@
           </select>
         </section>
         <section><h2>Display <small lang="zh">显示</small></h2>
+          <label class="row" for="ntsc"><span>NTSC filter <small lang="zh">(CRT 滤镜)</small></span><input type="checkbox" class="switch" id="ntsc"></label>
           <label class="row" for="aspect"><span>8:7 pixels <small lang="zh">(像素比)</small></span><input type="checkbox" class="switch" id="aspect"></label>
           <button id="full" class="row flat"><span>Fullscreen <small lang="zh">(全屏)</small></span><b aria-hidden="true">⛶</b></button>
         </section>

@@ -64,7 +64,29 @@
     screen.style.height = Math.round(240 * scale) + "px";
   }
   new ResizeObserver(fitScreen).observe(glass);
-  $("aspect").onchange = fitScreen;
+  let aspectPreference;
+  $("aspect").onchange = () => {
+    aspectPreference = $("aspect").checked;
+    fitScreen();
+  };
+
+  const ntsc = $("ntsc");
+  try { ntsc.checked = localStorage.getItem("nes.ntsc") === "1"; } catch {}
+  function applyFilter() {
+    if (!wasm) return;
+    wasm.set_ntsc(ntsc.checked);
+    screen.width = wasm.frame_width();
+    screen.style.imageRendering = ntsc.checked ? "auto" : "";
+    $("aspect").checked = aspectPreference ?? ntsc.checked;
+    $("resolution").textContent = screen.width + " × " + screen.height;
+    image = null;
+    fitScreen();
+    if (game) render();
+  }
+  ntsc.onchange = () => {
+    try { localStorage.setItem("nes.ntsc", ntsc.checked ? "1" : "0"); } catch {}
+    applyFilter();
+  };
 
   function withBytes(bytes, fn) {
     const ptr = wasm.alloc(bytes.length);
@@ -79,7 +101,8 @@
   function render() {
     const ptr = wasm.frame_ptr();
     if (!image || image.data.buffer !== wasm.memory.buffer || image.data.byteOffset !== ptr) {
-      image = new ImageData(new Uint8ClampedArray(wasm.memory.buffer, ptr, 256 * 240 * 4), 256, 240);
+      const { width, height } = screen;
+      image = new ImageData(new Uint8ClampedArray(wasm.memory.buffer, ptr, width * height * 4), width, height);
     }
     gfx.putImageData(image, 0, 0);
   }
@@ -637,6 +660,7 @@
     }
     const { instance } = await WebAssembly.instantiate(bytes, {});
     wasm = instance.exports;
+    applyFilter();
     if (speaker) wasm.audio_init(audio.sampleRate);
     status();
     requestAnimationFrame(tick);

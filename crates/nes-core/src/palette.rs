@@ -11,7 +11,9 @@ pub fn ntsc_palette() -> Vec<u32> {
     out
 }
 
-fn color(pixel: u32) -> u32 {
+// Normalized voltage from one clock of the 2C02 color generator, with the
+// 1/12 integration weight shared by both the palette and scanline decoders.
+pub(crate) fn composite_sample(pixel: u32, p: i32) -> f32 {
     let color = (pixel & 0x0F) as i32;
     let level = if color < 0x0E { ((pixel >> 4) & 3) as usize } else { 1 };
     // Voltage levels relative to sync, measured on hardware.
@@ -24,27 +26,40 @@ fn color(pixel: u32) -> u32 {
         LEVELS[level + 4 * (color < 0x0D) as usize],
     ];
     let wave = |p: i32, c: i32| (c + p + 8) % 12 < 6;
+    let mut spot = lo_hi[wave(p, color) as usize];
+    if ((pixel & 0x40) != 0 && wave(p, 12))
+        || ((pixel & 0x80) != 0 && wave(p, 4))
+        || ((pixel & 0x100) != 0 && wave(p, 8))
+    {
+        spot *= ATTENUATION;
+    }
+    (spot - BLACK) / (WHITE - BLACK) / 12.0
+}
+
+pub(crate) fn yiq_to_rgb(y: f32, i: f32, q: f32) -> [f32; 3] {
+    [
+        y + 0.946_882 * i + 0.623_557 * q,
+        y - 0.274_788 * i - 0.635_691 * q,
+        y - 1.108_545 * i + 1.709_007 * q,
+    ]
+}
+
+pub(crate) fn to_byte(f: f32) -> u8 {
+    let gamma = if f <= 0.0 { 0.0 } else { f.powf(2.2 / 1.8) };
+    (gamma * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn color(pixel: u32) -> u32 {
     let (mut y, mut i, mut q) = (0.0f32, 0.0f32, 0.0f32);
     for p in 0..12 {
-        let mut spot = lo_hi[wave(p, color) as usize];
-        if ((pixel & 0x40) != 0 && wave(p, 12))
-            || ((pixel & 0x80) != 0 && wave(p, 4))
-            || ((pixel & 0x100) != 0 && wave(p, 8))
-        {
-            spot *= ATTENUATION;
-        }
-        let v = (spot - BLACK) / (WHITE - BLACK) / 12.0;
+        let v = composite_sample(pixel, p);
         let angle = std::f32::consts::PI / 6.0 * p as f32;
         y += v;
         i += v * angle.cos();
         q += v * angle.sin();
     }
-    let gamma = |f: f32| if f <= 0.0 { 0.0 } else { f.powf(2.2 / 1.8) };
-    let to_byte = |f: f32| (gamma(f) * 255.0).round().clamp(0.0, 255.0) as u32;
-    let r = to_byte(y + 0.946_882 * i + 0.623_557 * q);
-    let g = to_byte(y - 0.274_788 * i - 0.635_691 * q);
-    let b = to_byte(y - 1.108_545 * i + 1.709_007 * q);
-    (r << 16) | (g << 8) | b
+    let [r, g, b] = yiq_to_rgb(y, i, q).map(to_byte);
+    u32::from_be_bytes([0, r, g, b])
 }
 
 /// Convert a frame of 9-bit color indices to RGBA8 bytes.

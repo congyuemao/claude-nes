@@ -17,7 +17,7 @@ fn invalid_states_leave_the_running_console_intact() {
     nes.run_cycles(12_345);
     let state = nes.save_state();
     let mut wrong_version = state.clone();
-    wrong_version[4] ^= 1;
+    wrong_version[4..8].fill(0xff);
     let mut damaged = state.clone();
     damaged[100] ^= 1;
     let mut trailing = state.clone();

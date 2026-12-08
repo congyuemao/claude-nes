@@ -1,6 +1,6 @@
 //! SDL's logical presentation centers the NES image and fills the letterbox.
 
-use nes_core::{palette, HEIGHT, WIDTH};
+use nes_core::{ntsc, palette, Nes, HEIGHT, WIDTH};
 use sdl3::messagebox::{show_simple_message_box, MessageBoxFlag};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{create_renderer, FRect, ScaleMode, Texture, TextureCreator, WindowCanvas};
@@ -37,6 +37,8 @@ pub fn canvas(sdl: &Sdl) -> Result<WindowCanvas, String> {
 pub struct Screen<'a> {
     pub canvas: WindowCanvas,
     texture: Texture<'a>,
+    textures: &'a TextureCreator<WindowContext>,
+    ntsc: Option<ntsc::NtscFilter>,
     palette: Vec<u32>,
     rgba: Vec<u8>,
 }
@@ -53,18 +55,66 @@ impl<'a> Screen<'a> {
         Ok(Self {
             canvas,
             texture,
+            textures,
+            ntsc: None,
             palette: palette::ntsc_palette(),
             rgba: Vec::with_capacity(WIDTH * HEIGHT * 4),
         })
     }
 
-    pub fn draw(&mut self, frame: Option<&[u16]>, paused: bool) -> Result<(), String> {
+    pub fn toggle_ntsc(&mut self) -> Result<(), String> {
+        let enabled = self.ntsc.is_none();
+        let width = if enabled { ntsc::OUTPUT_WIDTH } else { WIDTH };
+        let mut texture = self
+            .textures
+            .create_texture_streaming(PixelFormat::RGBA32, width as u32, HEIGHT as u32)
+            .map_err(|e| e.to_string())?;
+        texture.set_scale_mode(if enabled {
+            ScaleMode::Linear
+        } else {
+            ScaleMode::Nearest
+        });
+        self.canvas
+            .set_logical_size(
+                Self::display_width(enabled) as u32,
+                HEIGHT as u32,
+                if enabled {
+                    sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX
+                } else {
+                    sdl3::sys::render::SDL_LOGICAL_PRESENTATION_INTEGER_SCALE
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        self.texture = texture;
+        self.ntsc = enabled.then(ntsc::NtscFilter::new);
+        Ok(())
+    }
+
+    fn display_width(ntsc: bool) -> usize {
+        if ntsc {
+            (WIDTH * 8 + 3) / 7
+        } else {
+            WIDTH
+        }
+    }
+
+    pub fn draw(&mut self, nes: Option<&Nes>, paused: bool) -> Result<(), String> {
         self.canvas.set_draw_color(Color::BLACK);
         self.canvas.clear();
-        if let Some(frame) = frame {
-            palette::frame_to_rgba(frame, &self.palette, &mut self.rgba);
+        if let Some(nes) = nes {
+            let width = if let Some(filter) = &self.ntsc {
+                filter.render(
+                    nes.frame_buffer(),
+                    nes.ppu.ntsc_line_phases(),
+                    &mut self.rgba,
+                );
+                ntsc::OUTPUT_WIDTH
+            } else {
+                palette::frame_to_rgba(nes.frame_buffer(), &self.palette, &mut self.rgba);
+                WIDTH
+            };
             self.texture
-                .update(None, &self.rgba, WIDTH * 4)
+                .update(None, &self.rgba, width * 4)
                 .map_err(|e| e.to_string())?;
             self.canvas
                 .copy(&self.texture, None, None)
@@ -90,7 +140,7 @@ impl<'a> Screen<'a> {
     }
 
     fn center_text(&mut self, text: &str, y: f32, color: Color) -> Result<(), String> {
-        let x = ((WIDTH - text.len() * 8) / 2) as f32;
+        let x = ((Self::display_width(self.ntsc.is_some()) - text.len() * 8) / 2) as f32;
         self.canvas.set_draw_color(color);
         self.canvas
             .draw_debug_text(text, (x, y))
@@ -120,6 +170,7 @@ impl<'a> Screen<'a> {
                 &mut y,
             )
         };
+        let x = x * WIDTH as f32 / Self::display_width(self.ntsc.is_some()) as f32;
         (ok && (0.0..WIDTH as f32).contains(&x) && (0.0..HEIGHT as f32).contains(&y))
             .then_some((x as u8, y as u8))
     }
