@@ -121,10 +121,10 @@
 ../test-roms/ntr/apu_mixer/dmc.nes 900 mixer
 ../test-roms/ntr/apu_mixer/noise.nes 1800 mixer info
 # DMA
-../test-roms/ntr/dmc_dma_during_read4/dma_2007_read.nes 1200 info
+../test-roms/ntr/dmc_dma_during_read4/dma_2007_read.nes 600 accept=159A7A8F,5E3DF9C4
 ../test-roms/ntr/dmc_dma_during_read4/dma_2007_write.nes 1200
 ../test-roms/ntr/dmc_dma_during_read4/dma_4016_read.nes 1200
-../test-roms/ntr/dmc_dma_during_read4/double_2007_read.nes 1200 info
+../test-roms/ntr/dmc_dma_during_read4/double_2007_read.nes 600 accept=85CFD627,F018C287,440EF923,E52F41A5
 ../test-roms/ntr/dmc_dma_during_read4/read_write_2007.nes 1200
 ../test-roms/ntr/sprdma_and_dmc_dma/sprdma_and_dmc_dma.nes 1200
 ../test-roms/ntr/sprdma_and_dmc_dma/sprdma_and_dmc_dma_512.nes 1200

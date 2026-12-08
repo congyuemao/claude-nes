@@ -348,16 +348,14 @@ impl Ppu {
                     self.refresh_latch(v, 0xFF);
                     v
                 };
-                if self.rendering_enabled && self.is_render_line() {
-                    // After M2 falls, synchronize to the PPU clock. ALE and /RD
-                    // follow two dots apart, sharing the external bus with rendering.
-                    let to_edge = (self.read_end_clock() - self.master_clock + self.divider - 1) / self.divider;
-                    self.read_pipeline |= 1 << (to_edge + 2);
-                } else {
-                    let external = if addr >= 0x3F00 { addr - 0x1000 } else { addr };
-                    self.read_buffer = self.fetch(cart, external);
-                    self.increment_v_after_access(cart);
-                }
+                // After M2 falls, synchronize to the PPU clock. ALE and /RD follow two
+                // dots apart (sharing the external bus with rendering when it is on).
+                // The buffer therefore fills a few dots after the read, also in vblank:
+                // a second read one CPU cycle later (e.g. LDA $20F7,X crossing a page)
+                // still returns the old buffer (blargg double_2007_read).
+                let _ = cart;
+                let to_edge = (self.read_end_clock() - self.master_clock + self.divider - 1) / self.divider;
+                self.read_pipeline |= 1 << (to_edge + 2);
                 v
             }
             _ => self.io_latch,
@@ -431,6 +429,17 @@ impl Ppu {
                 self.w = !self.w;
             }
             7 => {
+                // Outside rendering, a $2007 read still in flight completes (buffer fill
+                // and v increment) before a following write takes effect (blargg
+                // read_write_2007: "read of $2007 just before write behaves normally").
+                if self.read_pipeline != 0 && !(self.rendering_enabled && self.is_render_line()) {
+                    self.bus_addr = self.v & 0x3FFF;
+                    cart.ppu_bus_address(self.bus_addr);
+                    let a = self.bus_addr;
+                    self.read_buffer = self.fetch(cart, if a >= 0x3F00 { a - 0x1000 } else { a });
+                    self.increment_v_after_access(cart);
+                    self.read_pipeline = 0;
+                }
                 let addr = self.v & 0x3FFF;
                 if addr >= 0x3F00 {
                     self.palette[Self::palette_index(addr)] = value & 0x3F;

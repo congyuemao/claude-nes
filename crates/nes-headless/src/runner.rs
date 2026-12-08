@@ -524,6 +524,9 @@ pub struct SuiteEntry {
     pub holy: bool,
     /// blargg apu_mixer ROM: measure that the tone and its DMC inverse cancel (tag "mixer").
     pub mixer: bool,
+    /// Tests that print values instead of a verdict: pass if the screen shows one of
+    /// the results documented as correct in the test's source (tag "accept=A,B,...").
+    pub accept: Vec<String>,
 }
 
 pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
@@ -548,9 +551,11 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
         let mut pal = false;
         let mut holy = false;
         let mut mixer = false;
+        let mut accept: Vec<String> = Vec::new();
         for tag in parts {
             match tag {
                 "mixer" => mixer = true,
+                t if t.starts_with("accept=") => accept = t[7..].split(',').map(|x| x.to_string()).collect(),
                 "pal" => pal = true,
                 "holy" => holy = true,
                 "info" => category = "info",
@@ -559,7 +564,7 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
                 _ => {}
             }
         }
-        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy, mixer });
+        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc, pal, holy, mixer, accept });
     }
     out
 }
@@ -592,7 +597,13 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
                 continue;
             }
         }
-        let r = if e.mixer {
+        let r = if !e.accept.is_empty() {
+            let mut r = run_test_rom_ex(&e.path, e.frames, None, e.pal);
+            let shown = r.text.to_ascii_uppercase();
+            r.status = if e.accept.iter().any(|a| shown.contains(&a.to_ascii_uppercase())) { Status::Pass } else { Status::Fail(1) };
+            r.method = "accept";
+            r
+        } else if e.mixer {
             run_apu_mixer(&e.path, e.frames)
         } else if e.holy {
             run_holy_mapperel(&e.path, e.frames)
