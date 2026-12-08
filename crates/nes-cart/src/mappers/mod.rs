@@ -23,16 +23,39 @@ mod nina;
 pub mod nrom;
 mod unrom512;
 mod uxrom;
+mod taito;
+mod rambo;
+mod a12;
+mod sunsoft;
+mod vrc13;
+mod irem;
+mod jaleco;
+mod bandai;
+mod vrc7;
+mod mmc5;
+mod mmc5_audio;
+mod namco163;
+mod fme7;
+mod vrc6;
+mod vrc;
 
 #[cfg(test)]
 mod tests;
 
 fn single_screen(upper: bool) -> Mirroring {
-    if upper { Mirroring::SingleScreenB } else { Mirroring::SingleScreenA }
+    if upper {
+        Mirroring::SingleScreenB
+    } else {
+        Mirroring::SingleScreenA
+    }
 }
 
 fn hv_mirroring(value: u8) -> Mirroring {
-    if value & 1 == 0 { Mirroring::Vertical } else { Mirroring::Horizontal }
+    if value & 1 == 0 {
+        Mirroring::Vertical
+    } else {
+        Mirroring::Horizontal
+    }
 }
 
 fn mmc_mirroring(value: u8) -> Mirroring {
@@ -45,7 +68,9 @@ fn mmc_mirroring(value: u8) -> Mirroring {
 
 /// Mapper numbers this build supports (used for coverage reports).
 pub const SUPPORTED: &[u16] = &[
-    0, 1, 2, 3, 4, 7, 9, 10, 11, 13, 28, 30, 34, 66, 71, 79, 87, 94, 118, 119, 140, 180, 185, 206,
+    0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 13, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 32, 33, 34,
+    48, 64, 65, 66, 67, 68, 69, 71, 73, 75, 76, 79, 80, 82, 85, 87, 88, 94, 95, 118, 119, 140,
+    153, 154, 157, 159, 180, 185, 206, 207, 210,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,9 +116,27 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
         79 => Box::new(nina::new(info)),
         87 => Box::new(j87::new(info)),
         118 | 119 | 206 => Box::new(mmc3::Mmc3::new(info)),
+        21 | 22 | 23 | 25 => Box::new(vrc::Vrc24::new(info)),
+        24 | 26 => Box::new(vrc6::Vrc6::new(info)),
+        69 => Box::new(fme7::Fme7::new(info)),
+        19 | 210 => Box::new(namco163::Namco::new(info)),
+        5 => Box::new(mmc5::Mmc5::new(info)),
+        85 => Box::new(vrc7::Vrc7::new(info)),
+        16 | 153 | 157 | 159 => Box::new(bandai::Bandai::new(info)),
+        18 => Box::new(jaleco::Ss88006::new(info)),
+        32 | 65 => Box::new(irem::Irem::new(info)),
+        73 | 75 => Box::new(vrc13::Vrc13::new(info)),
+        67 | 68 => Box::new(sunsoft::Sunsoft::new(info)),
+        64 => Box::new(rambo::Rambo::new(info)),
+        33 | 48 => Box::new(taito::Tc0190::new(info)),
+        80 | 82 | 207 => Box::new(taito::X1::new(info)),
+        76 | 88 | 95 | 154 => Box::new(mmc3::Mmc3::new(info)),
         185 => Box::new(cnrom::Protected::new(info)),
         _ => {
-            return Err(CartError::UnsupportedMapper { mapper: info.mapper, submapper: info.submapper })
+            return Err(CartError::UnsupportedMapper {
+                mapper: info.mapper,
+                submapper: info.submapper,
+            })
         }
     };
     Ok(m)

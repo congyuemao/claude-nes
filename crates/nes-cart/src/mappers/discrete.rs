@@ -18,7 +18,11 @@ impl Discrete {
         // iNES assumes 8 KiB even for boards with no work RAM. Preserve explicit
         // NES 2.0 RAM, battery-backed RAM and trainers.
         base.prg_ram_enabled = info.nes2 || info.battery || info.trainer.is_some();
-        Self { base, name, write_register }
+        Self {
+            base,
+            name,
+            write_register,
+        }
     }
 }
 

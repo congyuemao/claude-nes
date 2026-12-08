@@ -25,22 +25,40 @@ impl LatchBoard {
         }
         base.set_chr_4k(0, 0);
         base.set_chr_4k(1, 0);
-        Self { base, mmc4, banks: [[0; 2]; 2], latch: [1; 2] }
+        Self {
+            base,
+            mmc4,
+            banks: [[0; 2]; 2],
+            latch: [1; 2],
+        }
     }
 }
 
 impl Mapper for LatchBoard {
-    fn base(&self) -> &CartBase { &self.base }
-    fn base_mut(&mut self) -> &mut CartBase { &mut self.base }
-    fn name(&self) -> &'static str { if self.mmc4 { "MMC4" } else { "MMC2" } }
+    fn base(&self) -> &CartBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut CartBase {
+        &mut self.base
+    }
+    fn name(&self) -> &'static str {
+        if self.mmc4 {
+            "MMC4"
+        } else {
+            "MMC2"
+        }
+    }
 
     fn cpu_write(&mut self, addr: u16, value: u8) {
         match addr {
             0x6000..=0x7fff => self.base.write_prg_ram(addr, value),
             0xa000..=0xafff => {
                 let bank = (value & 15) as isize;
-                if self.mmc4 { self.base.set_prg_16k(0, bank); }
-                else { self.base.set_prg_8k(0, bank); }
+                if self.mmc4 {
+                    self.base.set_prg_16k(0, bank);
+                } else {
+                    self.base.set_prg_8k(0, bank);
+                }
             }
             0xb000..=0xefff => {
                 let reg = (addr as usize >> 12) - 0xb;
@@ -67,7 +85,8 @@ impl Mapper for LatchBoard {
             _ => return data,
         };
         self.latch[table] = latch;
-        self.base.set_chr_4k(table, self.banks[table][latch] as isize);
+        self.base
+            .set_chr_4k(table, self.banks[table][latch] as isize);
         data
     }
 }

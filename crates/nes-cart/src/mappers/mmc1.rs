@@ -18,12 +18,21 @@ pub(super) struct Mmc1 {
 impl Mmc1 {
     pub(super) fn new(info: &RomInfo) -> Self {
         let base = CartBase::new(info);
-        let snrom = base.chr.len() == 0x2000 && base.prg_ram.len() == 0x2000
-            && base.prg_rom.len() <= 0x40000 && info.submapper != 5;
+        let snrom = base.chr.len() == 0x2000
+            && base.prg_ram.len() == 0x2000
+            && base.prg_rom.len() <= 0x40000
+            && info.submapper != 5;
         let chr_controls_cpu = snrom || base.prg_ram.len() > 0x2000 || base.prg_rom.len() > 0x40000;
         let mut board = Self {
-            base, shift: 0x10, control: 0x0c, chr: [0; 2], prg: 0,
-            ppu_a12: false, inhibit: 0, chr_controls_cpu, snrom,
+            base,
+            shift: 0x10,
+            control: 0x0c,
+            chr: [0; 2],
+            prg: 0,
+            ppu_a12: false,
+            inhibit: 0,
+            chr_controls_cpu,
+            snrom,
         };
         board.sync();
         board
@@ -31,7 +40,11 @@ impl Mmc1 {
 
     fn sync_cpu(&mut self) {
         let pins = self.chr[usize::from(self.control & 0x10 != 0 && self.ppu_a12)];
-        let outer = if self.base.prg_rom.len() > 0x40000 { pins & 0x10 } else { 0 };
+        let outer = if self.base.prg_rom.len() > 0x40000 {
+            pins & 0x10
+        } else {
+            0
+        };
         let bank = (outer | (self.prg & 15)) as isize;
         if self.base.submapper == 5 {
             self.base.set_prg_32k(0);
@@ -44,7 +57,11 @@ impl Mmc1 {
                 }
                 _ => {
                     self.base.set_prg_16k(0, bank);
-                    let fixed = if self.base.prg_rom.len() > 0x40000 { (outer | 15) as isize } else { -1 };
+                    let fixed = if self.base.prg_rom.len() > 0x40000 {
+                        (outer | 15) as isize
+                    } else {
+                        -1
+                    };
                     self.base.set_prg_16k(1, fixed);
                 }
             }
@@ -71,15 +88,23 @@ impl Mmc1 {
 }
 
 impl Mapper for Mmc1 {
-    fn base(&self) -> &CartBase { &self.base }
-    fn base_mut(&mut self) -> &mut CartBase { &mut self.base }
-    fn name(&self) -> &'static str { "MMC1" }
+    fn base(&self) -> &CartBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut CartBase {
+        &mut self.base
+    }
+    fn name(&self) -> &'static str {
+        "MMC1"
+    }
 
     fn cpu_write(&mut self, addr: u16, value: u8) {
         let inhibited = self.inhibit != 0;
         self.inhibit = 2;
         if addr < 0x8000 {
-            if addr >= 0x6000 { self.base.write_prg_ram(addr, value); }
+            if addr >= 0x6000 {
+                self.base.write_prg_ram(addr, value);
+            }
             return;
         }
         if value & 0x80 != 0 {

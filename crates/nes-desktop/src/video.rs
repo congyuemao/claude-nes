@@ -1,0 +1,115 @@
+//! SDL's logical presentation centers the NES image and fills the letterbox.
+
+use nes_core::{palette, HEIGHT, WIDTH};
+use sdl3::messagebox::{show_simple_message_box, MessageBoxFlag};
+use sdl3::pixels::{Color, PixelFormat};
+use sdl3::render::{create_renderer, FRect, ScaleMode, Texture, TextureCreator, WindowCanvas};
+use sdl3::video::{FullscreenType, WindowContext};
+use sdl3::Sdl;
+
+pub fn canvas(sdl: &Sdl) -> Result<WindowCanvas, String> {
+    let video = sdl.video().map_err(|e| e.to_string())?;
+    let mut window = video
+        .window("claude-nes", WIDTH as u32 * 3, HEIGHT as u32 * 3)
+        .resizable()
+        .position_centered()
+        .build()
+        .map_err(|e| e.to_string())?;
+    window
+        .set_minimum_size(WIDTH as u32, HEIGHT as u32)
+        .map_err(|e| e.to_string())?;
+    let mut canvas = create_renderer(window, None).map_err(|e| e.to_string())?;
+    canvas
+        .set_logical_size(
+            WIDTH as u32,
+            HEIGHT as u32,
+            sdl3::sys::render::SDL_LOGICAL_PRESENTATION_INTEGER_SCALE,
+        )
+        .map_err(|e| e.to_string())?;
+    // SAFETY: the canvas owns this live renderer. Its safe wrapper has no vsync setter.
+    if !unsafe { sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), 1) } {
+        return Err(format!("Could not enable vsync: {}", sdl3::get_error()));
+    }
+    eprintln!("SDL video: {} (vsync on)", video.current_video_driver());
+    Ok(canvas)
+}
+
+pub struct Screen<'a> {
+    pub canvas: WindowCanvas,
+    texture: Texture<'a>,
+    palette: Vec<u32>,
+    rgba: Vec<u8>,
+}
+
+impl<'a> Screen<'a> {
+    pub fn new(
+        canvas: WindowCanvas,
+        textures: &'a TextureCreator<WindowContext>,
+    ) -> Result<Self, String> {
+        let mut texture = textures
+            .create_texture_streaming(PixelFormat::RGBA32, WIDTH as u32, HEIGHT as u32)
+            .map_err(|e| e.to_string())?;
+        texture.set_scale_mode(ScaleMode::Nearest);
+        Ok(Self {
+            canvas,
+            texture,
+            palette: palette::ntsc_palette(),
+            rgba: Vec::with_capacity(WIDTH * HEIGHT * 4),
+        })
+    }
+
+    pub fn draw(&mut self, frame: Option<&[u16]>, paused: bool) -> Result<(), String> {
+        self.canvas.set_draw_color(Color::BLACK);
+        self.canvas.clear();
+        if let Some(frame) = frame {
+            palette::frame_to_rgba(frame, &self.palette, &mut self.rgba);
+            self.texture
+                .update(None, &self.rgba, WIDTH * 4)
+                .map_err(|e| e.to_string())?;
+            self.canvas
+                .copy(&self.texture, None, None)
+                .map_err(|e| e.to_string())?;
+            if paused {
+                self.canvas.set_draw_color(Color::BLACK);
+                self.canvas
+                    .fill_rect(FRect::new(4.0, 4.0, 56.0, 16.0))
+                    .map_err(|e| e.to_string())?;
+                self.canvas.set_draw_color(Color::WHITE);
+                self.canvas
+                    .draw_debug_text("Paused", (8.0, 8.0))
+                    .map_err(|e| e.to_string())?;
+            }
+        } else {
+            self.center_text("Drop a .nes file here", 108.0, Color::WHITE)?;
+            self.center_text("F1 for controls", 128.0, Color::RGB(152, 168, 184))?;
+        }
+        if !self.canvas.present() {
+            return Err(sdl3::get_error().to_string());
+        }
+        Ok(())
+    }
+
+    fn center_text(&mut self, text: &str, y: f32, color: Color) -> Result<(), String> {
+        let x = ((WIDTH - text.len() * 8) / 2) as f32;
+        self.canvas.set_draw_color(color);
+        self.canvas
+            .draw_debug_text(text, (x, y))
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn toggle_fullscreen(&mut self) -> Result<(), String> {
+        let window = self.canvas.window_mut();
+        window
+            .set_fullscreen(window.fullscreen_state() == FullscreenType::Off)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn error(&self, title: &str, message: &str) {
+        eprintln!("{title}: {message}");
+        if let Err(e) =
+            show_simple_message_box(MessageBoxFlag::ERROR, title, message, self.canvas.window())
+        {
+            eprintln!("SDL message box: {e}");
+        }
+    }
+}

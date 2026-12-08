@@ -103,10 +103,17 @@ fn mmc2_and_mmc4_switch_chr_after_the_triggering_read_only() {
     for mapper in [9, 10] {
         let mut m = board(mapper, 0, 8, 4);
         m.cpu_write(0xa123, 3);
-        let banks = if mapper == 9 { [3, 13, 14, 15] } else { [6, 7, 14, 15] };
+        let banks = if mapper == 9 {
+            [3, 13, 14, 15]
+        } else {
+            [6, 7, 14, 15]
+        };
         assert_eq!(prg(&mut *m), banks);
         m.cpu_write(0x6000, 0x55);
-        assert_eq!(m.cpu_read(0x6000, 0xcd), if mapper == 9 { 0xcd } else { 0x55 });
+        assert_eq!(
+            m.cpu_read(0x6000, 0xcd),
+            if mapper == 9 { 0xcd } else { 0x55 }
+        );
 
         for (addr, bank) in [(0xb000, 1), (0xc000, 2), (0xd000, 3), (0xe000, 4)] {
             m.cpu_write(addr, bank);
@@ -177,8 +184,12 @@ fn mmc3_prg_chr_inversion_and_write_protection() {
     bytes[6] |= 8;
     let mut four = create(&parse(&bytes).unwrap()).unwrap();
     four.cpu_write(0xa000, 1);
-    for i in 0..4 { four.ppu_write(0x2000 + i * 0x400, i as u8); }
-    for i in 0..4 { assert_eq!(four.ppu_read(0x2000 + i * 0x400), i as u8); }
+    for i in 0..4 {
+        four.ppu_write(0x2000 + i * 0x400, i as u8);
+    }
+    for i in 0..4 {
+        assert_eq!(four.ppu_read(0x2000 + i * 0x400), i as u8);
+    }
 }
 
 #[test]
@@ -264,6 +275,29 @@ fn mmc6_permissions_gate_both_halves_and_all_mirrors() {
 }
 
 #[test]
+fn mmc3_adjacent_manual_reloads_and_power_cycle() {
+    let mut m = board(4, 0, 8, 2);
+    m.cpu_write(0xe001, 0);
+    m.cpu_write(0xc001, 0);
+    rise(&mut *m, 3);
+    assert!(m.irq());
+    m.cpu_write(0xe000, 0);
+    m.cpu_write(0xe001, 0);
+    m.cpu_write(0xc001, 0); // sets counter bit 7, but cannot re-arm reload yet
+    rise(&mut *m, 3);
+    assert!(!m.irq());
+    m.cpu_write(0xc001, 0);
+    rise(&mut *m, 3);
+    assert!(m.irq());
+    bank(&mut *m, 6, 5);
+    m.reset(false);
+    assert!(!m.irq());
+    assert_eq!(prg(&mut *m), [0, 1, 14, 15]);
+    rise(&mut *m, 3);
+    assert!(!m.irq());
+}
+
+#[test]
 fn txsrom_routes_raw_chr_bit_seven_to_ciram() {
     let mut m = board(118, 0, 4, 4);
     bank(&mut *m, 0, 0x82);
@@ -278,7 +312,10 @@ fn txsrom_routes_raw_chr_bit_seven_to_ciram() {
     assert_eq!(m.ppu_read(0x3000), 22);
     m.cpu_write(0x8000, 0x80);
     m.cpu_write(0xa000, 0);
-    assert_eq!([0x2000, 0x2400, 0x2800, 0x2c00].map(|a| m.ppu_read(a)), [22, 11, 11, 22]);
+    assert_eq!(
+        [0x2000, 0x2400, 0x2800, 0x2c00].map(|a| m.ppu_read(a)),
+        [22, 11, 11, 22]
+    );
     assert_eq!(chr(&mut *m), [6, 7, 8, 9, 2, 3, 4, 5]);
     m.cpu_write(0xe001, 0);
     rise(&mut *m, 3);

@@ -188,6 +188,41 @@ pub fn run_test_rom(path: &Path, max_frames: u32, png_out: Option<&str>) -> Test
     res
 }
 
+/// Run a fixed number of frames and compare the CRC32 of the final frame.
+pub fn run_frame_crc(path: &Path, frames: u32, expected: u32) -> TestResult {
+    let mut res =
+        TestResult { path: path.to_path_buf(), status: Status::Timeout, text: String::new(), frames, method: "frame-crc" };
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(e) => {
+            res.status = Status::Error(e.to_string());
+            return res;
+        }
+    };
+    let mut nes = match Nes::from_rom(&data) {
+        Ok(n) => n,
+        Err(e) => {
+            res.status = Status::Error(e);
+            return res;
+        }
+    };
+    for _ in 0..frames {
+        nes.run_frame();
+    }
+    let crc = frame_crc(&nes);
+    res.text = format!("frame crc {crc:08X}, expected {expected:08X}");
+    res.status = if crc == expected { Status::Pass } else { Status::Fail(1) };
+    res
+}
+
+pub fn frame_crc(nes: &Nes) -> u32 {
+    let mut c = nes_cart::rom::Crc32::new();
+    for &px in nes.frame_buffer() {
+        c.update(&px.to_le_bytes());
+    }
+    c.finish()
+}
+
 pub fn save_png(nes: &Nes, path: &str) -> std::io::Result<()> {
     let pal = palette::ntsc_palette();
     let mut rgb = Vec::with_capacity(WIDTH * HEIGHT * 3);
@@ -248,6 +283,12 @@ pub struct SuiteEntry {
     pub group: String,
     pub path: PathBuf,
     pub frames: u32,
+    /// "scored", "info" (ROM has no machine-checkable pass criteria) or
+    /// "exclusive" (mutually exclusive hardware-revision variants; at most one can pass).
+    pub category: &'static str,
+    /// Expected CRC32 of the final frame, for tests whose on-screen result was verified
+    /// visually and that cannot be graded from text.
+    pub frame_crc: Option<u32>,
 }
 
 pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
@@ -267,7 +308,17 @@ pub fn parse_suite(path: &Path) -> Vec<SuiteEntry> {
         let mut parts = line.split_whitespace();
         let rel = parts.next().unwrap();
         let frames = parts.next().and_then(|s| s.parse().ok()).unwrap_or(3600);
-        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames });
+        let mut category = "scored";
+        let mut frame_crc = None;
+        for tag in parts {
+            match tag {
+                "info" => category = "info",
+                "exclusive" => category = "exclusive",
+                t if t.starts_with("crc=") => frame_crc = u32::from_str_radix(&t[4..], 16).ok(),
+                _ => {}
+            }
+        }
+        out.push(SuiteEntry { group: group.clone(), path: base.join(rel), frames, category, frame_crc });
     }
     out
 }
@@ -293,28 +344,36 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
     let base = suite.parent().unwrap_or(Path::new("."));
     let mut results = Vec::new();
     let mut pass = 0;
+    let mut scored = 0;
     for e in &entries {
         if let Some(f) = filter {
             if !e.path.to_string_lossy().contains(f) && !e.group.contains(f) {
                 continue;
             }
         }
-        let r = run_test_rom(&e.path, e.frames, None);
-        if r.passed() {
-            pass += 1;
+        let r = match e.frame_crc {
+            Some(crc) => run_frame_crc(&e.path, e.frames, crc),
+            None => run_test_rom(&e.path, e.frames, None),
+        };
+        if e.category == "scored" {
+            scored += 1;
+            if r.passed() {
+                pass += 1;
+            }
         }
-        println!("{}", r.summary_line());
-        results.push((e.group.clone(), r));
+        println!("{} {}", r.summary_line(), if e.category != "scored" { e.category } else { "" });
+        results.push((e.group.clone(), r, e.category));
     }
-    println!("\n{pass}/{} passed", results.len());
+    println!("\n{pass}/{scored} scored tests passed ({} ROMs run)", results.len());
 
     if let Some(j) = json {
         let mut s = String::from("{\n  \"results\": [\n");
-        for (i, (g, r)) in results.iter().enumerate() {
+        for (i, (g, r, cat)) in results.iter().enumerate() {
             let rel = r.path.strip_prefix(base).unwrap_or(&r.path).to_string_lossy().replace('\\', "/");
             s.push_str(&format!(
-                "    {{\"group\": \"{}\", \"rom\": \"{}\", \"status\": \"{}\", \"passed\": {}, \"frames\": {}, \"method\": \"{}\", \"text\": \"{}\"}}{}\n",
+                "    {{\"group\": \"{}\", \"category\": \"{}\", \"rom\": \"{}\", \"status\": \"{}\", \"passed\": {}, \"frames\": {}, \"method\": \"{}\", \"text\": \"{}\"}}{}\n",
                 json_escape(g),
+                cat,
                 json_escape(&rel),
                 r.status_str(),
                 r.passed(),
@@ -324,19 +383,28 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
                 if i + 1 < results.len() { "," } else { "" }
             ));
         }
-        s.push_str(&format!("  ],\n  \"passed\": {pass},\n  \"total\": {}\n}}\n", results.len()));
+        s.push_str(&format!(
+            "  ],\n  \"passed\": {pass},\n  \"scored\": {scored},\n  \"total_roms\": {}\n}}\n",
+            results.len()
+        ));
         let _ = std::fs::write(j, s);
     }
     if let Some(m) = md {
-        let mut s = format!("# Test ROM results\n\n**{pass} / {} passed**\n\n", results.len());
+        let mut s = format!("# Test ROM results\n\n**{pass} / {scored} scored tests passed**\n\n");
         let mut cur = String::new();
-        for (g, r) in &results {
+        for (g, r, cat) in &results {
             if *g != cur {
                 s.push_str(&format!("\n## {g}\n\n| ROM | Result |\n|---|---|\n"));
                 cur = g.clone();
             }
             let rel = r.path.strip_prefix(base).unwrap_or(&r.path).to_string_lossy().replace('\\', "/");
-            s.push_str(&format!("| `{rel}` | {} |\n", if r.passed() { "PASS".to_string() } else { r.status_str() }));
+            let verdict = if r.passed() { "PASS".to_string() } else { r.status_str() };
+            let note = match *cat {
+                "info" => " (informational, not scored)",
+                "exclusive" => " (revision variant, not scored)",
+                _ => "",
+            };
+            s.push_str(&format!("| `{rel}` | {verdict}{note} |\n"));
         }
         let _ = std::fs::write(m, s);
     }

@@ -13,10 +13,18 @@ pub(super) struct Action53 {
 impl Action53 {
     pub(super) fn new(info: &RomInfo) -> Self {
         let mut base = CartBase::new(info);
-        if !info.nes2 && base.chr_is_ram { base.chr.resize(0x8000, 0); }
+        if !info.nes2 && base.chr_is_ram {
+            base.chr.resize(0x8000, 0);
+        }
         base.prg_ram_enabled = false;
         let outer = (base.prg_banks_32k() - 1) as u8;
-        let mut cart = Self { base, select: 0, mode: 0, outer, inner: 0 };
+        let mut cart = Self {
+            base,
+            select: 0,
+            mode: 0,
+            outer,
+            inner: 0,
+        };
         cart.sync();
         cart
     }
@@ -36,16 +44,24 @@ impl Action53 {
                 self.base.set_prg_16k(0, switched);
                 self.base.set_prg_16k(1, outer | 1);
             }
-            _ => self.base.set_prg_32k(((outer & !mask) >> 1) | (inner & (mask >> 1))),
+            _ => self
+                .base
+                .set_prg_32k(((outer & !mask) >> 1) | (inner & (mask >> 1))),
         }
         self.base.set_mirroring(mmc_mirroring(self.mode));
     }
 }
 
 impl Mapper for Action53 {
-    fn base(&self) -> &CartBase { &self.base }
-    fn base_mut(&mut self) -> &mut CartBase { &mut self.base }
-    fn name(&self) -> &'static str { "Action 53" }
+    fn base(&self) -> &CartBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut CartBase {
+        &mut self.base
+    }
+    fn name(&self) -> &'static str {
+        "Action 53"
+    }
 
     fn cpu_write(&mut self, addr: u16, value: u8) {
         match addr {

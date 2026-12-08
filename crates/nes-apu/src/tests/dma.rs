@@ -1,28 +1,27 @@
 use super::*;
 
-// Act as a CPU with no competing writes/OAM DMA. The halt is the cycle on
-// which poll succeeds. The following dummy, alignment and read still clock
-// the APU. A timeout turns a missing DMA edge into a bounded test failure.
+// With no competing writes or OAM DMA, the CPU halts on the clock after
+// the request. A dummy and optional alignment cycle precede the read on a get.
 fn fetch(apu: &mut Apu, value: u8) -> (u64, u16) {
     for _ in 0..4000 {
         apu.clock();
         if apu.dmc_dma_pending() {
-            let halt = apu.next_cycle - 1;
+            let request = apu.next_cycle - 1;
             let address = apu.dmc_dma_address();
             assert!(!apu.dmc_dma_pending());
-            advance(apu, if halt % 2 == 0 { 2 } else { 3 });
+            advance(apu, if request % 2 == 0 { 4 } else { 3 });
             assert!(!apu.dmc_dma_pending());
             assert_eq!(apu.dmc_dma_address(), address);
             apu.dmc_dma_complete(value);
-            return (halt, address);
+            return (request, address);
         }
     }
     panic!("timed out waiting for DMC DMA");
 }
 
 #[test]
-fn load_halts_on_second_following_get_and_status_changes_at_completion() {
-    for (write_at, delay) in [(0, 4), (1, 3)] {
+fn load_request_delay_depends_on_write_parity_and_status_changes_at_completion() {
+    for (write_at, delay) in [(0, 3), (1, 2)] {
         let mut apu = Apu::new(Region::Ntsc);
         apu.write(0x4010, 0x80);
         apu.write(0x4012, 0xf1);
@@ -37,7 +36,7 @@ fn load_halts_on_second_following_get_and_status_changes_at_completion() {
         assert!(apu.dmc_dma_pending());
         assert_eq!(apu.dmc_dma_address(), 0xfc40);
         for _ in 0..4 {
-            // Include two extra cycles simulating a refused halt.
+            // Hold the transfer open to check status and IRQ before completion.
             apu.clock();
             assert!(!apu.dmc_dma_pending());
             assert_eq!(apu.read_status(), 0x10);
@@ -72,12 +71,14 @@ fn rates_set_reload_cadence_in_cpu_cycles() {
             write_cycle(&mut apu, 0x4015, 16);
             fetch(&mut apu, 0);
             let (mut prev, _) = fetch(&mut apu, 0);
-            assert_eq!(prev % 2, 1);
+            // Timer edges start on cycle zero. The eighth loads the shifter
+            // and requests the next byte on that same clock.
+            assert_eq!(prev, 7 * period, "{region:?} rate {rate}");
             for index in 2..17 {
-                let (halt, addr) = fetch(&mut apu, 0);
-                assert_eq!(halt - prev, 8 * period, "{region:?} rate {rate}");
+                let (request, addr) = fetch(&mut apu, 0);
+                assert_eq!(request - prev, 8 * period, "{region:?} rate {rate}");
                 assert_eq!(addr, 0xc000 + index);
-                prev = halt;
+                prev = request;
             }
             assert_eq!(apu.peek_status() & 0x90, 0x80);
         }
@@ -123,9 +124,10 @@ fn stop_and_restart_retain_sample_buffer_and_shift_lsb_first() {
     let (_, addr) = fetch(&mut apu, 0xff);
     assert_eq!(addr, 0xc080);
     assert_eq!(apu.peek_status(), 0);
-    // The first buffered byte entered the shifter one clock before reload
-    // halt. The fetch helper returned four clocks after that shifter load.
-    advance(&mut apu, 54 - 4);
+    // The shifter load requested the fetch, which completed four clocks later.
+    advance(&mut apu, 54 - 4 - 1);
+    assert_eq!(apu.dmc.level, 63);
+    apu.clock(); // First output bit.
     for (i, level) in [65, 67, 65, 63, 61, 59, 57, 55].into_iter().enumerate() {
         if i != 0 {
             advance(&mut apu, 54);
@@ -196,6 +198,8 @@ fn status_bits_and_independent_irq_acknowledgements() {
         apu.write(addr, 8);
     }
     apu.write(0x4010, 0x80);
+    assert_eq!(apu.peek_status(), 0x10);
+    apu.clock();
     assert_eq!(apu.read_status(), 0x1f);
     fetch(&mut apu, 0);
     advance(&mut apu, 30000);

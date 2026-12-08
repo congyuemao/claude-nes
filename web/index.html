@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101211">
+  <title>Cartridge player · claude-nes</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="mast"><div class="wrap mast-inner">
+    <a class="brand" href="#player" aria-label="claude-nes player"><i class="mark" aria-hidden="true"></i>claude<span>-nes</span></a>
+    <nav aria-label="Player navigation"><a href="#player">Player <span lang="zh">播放器</span></a><a href="#controls">Controls <span lang="zh">按键</span></a></nav>
+  </div></header>
+
+  <main class="wrap" id="player">
+    <div class="headline"><h1>Cartridge player<span lang="zh">卡带播放器</span></h1>
+      <span class="state" id="state" role="status">Starting (启动中)</span>
+    </div>
+    <div class="console">
+      <section class="monitor" aria-label="NES display (游戏画面)" id="monitor">
+        <div class="monitor-top"><span><i class="display-icon" aria-hidden="true"></i> DISPLAY <span lang="zh">显示</span></span><span>256 × 240</span></div>
+        <div class="glass" id="glass">
+          <canvas id="screen" width="256" height="240" tabindex="0" aria-label="Game screen (游戏画面)"></canvas>
+          <div class="idle" id="idle">
+            <canvas width="64" height="54" id="cartridge-art" aria-hidden="true"></canvas>
+            <h2>Insert a cartridge</h2><p lang="zh">载入游戏卡带</p>
+            <button id="drop-hint" disabled>Drop a .nes or .zip here <span lang="zh">(拖入文件)</span></button>
+          </div>
+        </div>
+        <div class="statusline"><span id="rom-name" title="Cartridge (卡带)">No cartridge (无卡带)</span>
+          <span id="mapper">Mapper —</span><span id="fps">— FPS</span></div>
+      </section>
+      <section class="touch" id="touch" aria-label="Touch controller (触屏手柄)" hidden>
+        <div class="dpad"><button data-bit="16" aria-label="Up (上)">▲</button><button data-bit="64" aria-label="Left (左)">◀</button><button data-bit="128" aria-label="Right (右)">▶</button><button data-bit="32" aria-label="Down (下)">▼</button></div>
+        <div class="touch-system"><button data-bit="4">Select <small>选择</small></button><button data-bit="8">Start <small>开始</small></button></div>
+        <div class="ab"><button data-bit="2">B</button><button data-bit="1">A</button></div>
+      </section>
+      <aside class="panel" aria-label="Player settings (设置)">
+        <section><h2>Console <small lang="zh">控制台</small></h2>
+          <input id="file" type="file" accept=".nes,.zip" hidden>
+          <button id="open" class="primary" disabled><i class="open-icon" aria-hidden="true">↥</i>Open ROM <span lang="zh">(打开游戏)</span></button>
+          <div class="transport"><button id="pause" disabled><b aria-hidden="true">Ⅱ</b><span>Pause (暂停)</span></button>
+            <button id="reset" disabled><b aria-hidden="true">↺</b>Reset (重置)</button></div>
+        </section>
+        <section><h2>Display <small lang="zh">显示</small></h2>
+          <label class="row" for="aspect"><span>8:7 pixels <small lang="zh">(像素比)</small></span><input type="checkbox" class="switch" id="aspect"></label>
+          <button id="full" class="row flat"><span>Fullscreen <small lang="zh">(全屏)</small></span><b aria-hidden="true">⛶</b></button>
+        </section>
+        <section><h2>Audio <small lang="zh">声音</small></h2>
+          <div class="row"><label for="volume">Volume <small lang="zh">(音量)</small></label><output id="level" for="volume">70%</output></div>
+          <input id="volume" type="range" min="0" max="100" value="70" aria-label="Volume (音量)">
+          <label class="row mute" for="mute"><span>Mute <small lang="zh">(静音)</small></span><input type="checkbox" class="switch" id="mute"></label>
+          <p id="audio-note" class="note" role="status" hidden></p>
+        </section>
+      </aside>
+    </div>
+
+    <div id="error" class="notice" role="alert" hidden><div><strong id="error-title"></strong><p id="error-text"></p></div><button id="dismiss" aria-label="Dismiss (关闭)">×</button></div>
+    <p id="save-note" class="note" role="status" hidden></p>
+
+    <section id="controls" class="guide"><h2>Input guide <small lang="zh">按键指南</small></h2>
+      <dl><div><dt>Move <small>(移动)</small></dt><dd><kbd>↑↓←→</kbd> / <kbd>WASD</kbd></dd></div>
+        <div><dt>A / B</dt><dd><kbd>X</kbd> <kbd>Z</kbd> / <kbd>K</kbd> <kbd>J</kbd></dd></div>
+        <div><dt>Start / Select <small>(开始 / 选择)</small></dt><dd><kbd>Enter</kbd> / <kbd>Shift</kbd></dd></div>
+        <div><dt>Pause / Reset <small>(暂停 / 重置)</small></dt><dd><kbd>P</kbd> / <kbd>Ctrl</kbd> + <kbd>R</kbd></dd></div></dl>
+      <p>Standard gamepads <span lang="zh">(标准手柄)</span><span class="guide-rule"></span>1–2 players <span lang="zh">(玩家)</span></p>
+    </section>
+  </main>
+  <footer class="wrap"><a href="https://github.com/congyuemao/claude-nes" target="_blank" rel="noopener noreferrer">claude-nes — cycle-accurate NES emulator written by Claude (AI)<span aria-hidden="true"> ↗</span></a></footer>
+  <div class="drop-cover" id="drop-cover" hidden>Drop cartridge <small lang="zh">(拖入卡带)</small></div>
+  <script src="app.js" defer></script>
+</body>
+</html>

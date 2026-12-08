@@ -1,0 +1,529 @@
+"use strict";
+
+(() => {
+  const $ = id => document.getElementById(id);
+  const screen = $("screen");
+  const glass = $("glass");
+  const gfx = screen.getContext("2d", { alpha: false });
+  const decode = new TextDecoder();
+  const maxRom = 64 * 1024 * 1024;
+  let wasm, game, image, busy = false, paused = false;
+  let frameMs = 1000 / 60, previous = null, credit = 0, fpsStart = 0, frames = 0;
+
+  function error(title, cause) {
+    $("error-title").textContent = title;
+    $("error-text").textContent = cause.message || String(cause);
+    $("error").hidden = false;
+  }
+  $("dismiss").onclick = () => { $("error").hidden = true; };
+
+  // A native-resolution cartridge with a printed sunset label on the idle monitor.
+  function drawCartridge() {
+    const c = $("cartridge-art").getContext("2d");
+    const rect = (color, x, y, w, h) => { c.fillStyle = color; c.fillRect(x, y, w, h); };
+    rect("#0b100b", 9, 49, 46, 2);
+    rect("#111911", 5, 48, 54, 1);
+    rect("#4a5840", 13, 5, 39, 40);
+    rect("#68785a", 12, 4, 39, 40);
+    rect("#b3c2a1", 10, 3, 39, 40);
+    rect("#d5dfc8", 11, 2, 37, 1);
+    rect("#d5dfc8", 10, 4, 1, 38);
+    rect("#818f72", 47, 3, 2, 40);
+    rect("#96a487", 12, 42, 35, 2);
+    for (let y = 5; y < 22; y += 3) {
+      rect("#69765d", 12, y, 9, 1);
+      rect("#ced8c3", 12, y + 1, 9, 1);
+    }
+    rect("#68765b", 24, 3, 19, 24);
+    rect("#263623", 25, 3, 17, 23);
+    rect("#455d36", 26, 4, 15, 17);
+    rect("#c3ef83", 34, 6, 5, 5);
+    rect("#c3ef83", 33, 7, 7, 3);
+    for (let x = 0; x < 15; x++) {
+      const ridge = Math.min(6 + Math.abs(x - 4), 8 + Math.abs(x - 11));
+      rect("#778f54", 26 + x, 4 + ridge, 1, 17 - ridge);
+      const near = Math.min(12 + Math.abs(x - 1), 9 + Math.abs(x - 10));
+      rect("#30442d", 26 + x, 4 + near, 1, 17 - near);
+    }
+    rect("#c8e8a0", 27, 22, 8, 1);
+    rect("#86a367", 27, 24, 5, 1);
+    rect("#7b896c", 13, 32, 31, 1);
+    rect("#cbd6bb", 13, 33, 31, 1);
+    for (let x = 0; x < 3; x++) rect("#738266", 26 + x, 36 + x, 5 - 2 * x, 1);
+    rect("#4b5942", 16, 43, 28, 2);
+    rect("#212c1d", 18, 44, 24, 2);
+    for (let x = 19; x < 42; x += 2) rect("#a29c64", x, 44, 1, 1);
+  }
+  drawCartridge();
+
+  function fitScreen() {
+    const width = 256 * ($("aspect").checked ? 8 / 7 : 1);
+    const fit = Math.min(glass.clientWidth / width, glass.clientHeight / 240);
+    const scale = fit >= 1 ? Math.floor(fit) : fit;
+    screen.style.width = Math.round(width * scale) + "px";
+    screen.style.height = Math.round(240 * scale) + "px";
+  }
+  new ResizeObserver(fitScreen).observe(glass);
+  $("aspect").onchange = fitScreen;
+
+  function withBytes(bytes, fn) {
+    const ptr = wasm.alloc(bytes.length);
+    if (!ptr && bytes.length) throw Error("Insufficient memory (内存不足)");
+    try {
+      new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+      return fn(ptr, bytes.length);
+    } finally {
+      wasm.dealloc(ptr, bytes.length);
+    }
+  }
+  function render() {
+    const ptr = wasm.frame_ptr();
+    if (!image || image.data.buffer !== wasm.memory.buffer || image.data.byteOffset !== ptr) {
+      image = new ImageData(new Uint8ClampedArray(wasm.memory.buffer, ptr, 256 * 240 * 4), 256, 240);
+    }
+    gfx.putImageData(image, 0, 0);
+  }
+
+  // Most ZIPs store sizes in the local header. Streaming writers put sizes in
+  // the central directory and follow each payload with an optional signed descriptor.
+  function directorySizes(v) {
+    const u16 = p => v.getUint16(p, true);
+    const u32 = p => v.getUint32(p, true);
+    const sizes = new Map();
+    for (let end = v.byteLength - 22; end >= Math.max(0, v.byteLength - 65557); end--) {
+      if (u32(end) !== 0x06054b50 || end + 22 + u16(end + 20) !== v.byteLength) continue;
+      let at = u32(end + 16);
+      for (let i = 0; i < u16(end + 10); i++) {
+        if (at + 46 > end || u32(at) !== 0x02014b50) throw Error("Invalid ZIP directory (目录损坏)");
+        sizes.set(u32(at + 42), [u32(at + 20), u32(at + 24), u32(at + 16)]);
+        at += 46 + u16(at + 28) + u16(at + 30) + u16(at + 32);
+      }
+      return sizes;
+    }
+    throw Error("Missing ZIP directory (缺少目录)");
+  }
+  const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
+    for (let i = 0; i < 8; i++) n = (n >>> 1) ^ (n & 1 ? 0xedb88320 : 0);
+    return n;
+  });
+  async function unzip(bytes) {
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const u16 = p => v.getUint16(p, true);
+    const u32 = p => v.getUint32(p, true);
+    let at = 0, sizes, rom;
+    while (at + 4 <= bytes.length && u32(at) === 0x04034b50) {
+      if (at + 30 > bytes.length) throw Error("Incomplete ZIP header (文件头不完整)");
+      const flags = u16(at + 6), method = u16(at + 8), nameLen = u16(at + 26);
+      const start = at + 30 + nameLen + u16(at + 28);
+      let packed = u32(at + 18), length = u32(at + 22), crc = u32(at + 14);
+      if (flags & 8) {
+        sizes ??= directorySizes(v);
+        if (!sizes.has(at)) throw Error("Invalid ZIP entry (条目损坏)");
+        [packed, length, crc] = sizes.get(at);
+      }
+      const end = start + packed;
+      if (end > bytes.length) throw Error("Incomplete ZIP payload (文件不完整)");
+      const name = decode.decode(bytes.subarray(at + 30, at + 30 + nameLen));
+      if (/\.nes$/i.test(name) && !/(^|\/)__MACOSX\/|(^|\/)\._/.test(name)) {
+        if (rom) throw Error("Choose a ZIP with exactly one .nes file (仅限单个游戏)");
+        if (flags & 1) throw Error("Encrypted ZIP (加密压缩包)");
+        if (method !== 0 && method !== 8) throw Error("ZIP must use Store or Deflate (压缩格式不支持)");
+        if (length > maxRom) throw Error("ROM exceeds 64 MiB (卡带过大)");
+        rom = { name: name.split(/[\\/]/).pop(), data: bytes.subarray(start, end), length, crc, method };
+      }
+      at = end;
+      if (flags & 8) at += (end + 4 <= bytes.length && u32(end) === 0x08074b50) ? 16 : 12;
+      if (at > bytes.length) throw Error("Truncated ZIP descriptor (文件不完整)");
+    }
+    if (!rom) throw Error("No .nes file in this ZIP (未找到游戏)");
+    let data = rom.data;
+    if (rom.method === 8) {
+      const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+      data = new Uint8Array(rom.length);
+      let pos = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (pos + value.length > data.length) {
+          await reader.cancel();
+          throw Error("Incorrect ZIP length (长度不符)");
+        }
+        data.set(value, pos);
+        pos += value.length;
+      }
+      if (pos !== data.length) throw Error("Incomplete ZIP member (文件不完整)");
+    }
+    let crc = -1;
+    for (const byte of data) crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8);
+    if (data.length !== rom.length || (~crc >>> 0) !== rom.crc) throw Error("ZIP checksum mismatch (校验失败)");
+    return { name: rom.name, data };
+  }
+  async function readCartridge(file) {
+    const zipped = /\.zip$/i.test(file.name);
+    if (!zipped && !/\.nes$/i.test(file.name)) throw Error("Choose a .nes or .zip file (请选择游戏文件)");
+    if (file.size > (zipped ? 2 * maxRom : maxRom)) throw Error("File too large (文件过大)");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return zipped ? unzip(bytes) : { name: file.name, data: bytes };
+  }
+
+  // The worklet owns its ring. Prime about 55 ms before playback, keep at most
+  // 75 ms, and discard the oldest samples if a catch-up burst overfills it.
+  function workletModule() {
+    class Speaker extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.ring = new Float32Array(Math.ceil(sampleRate * .075));
+        this.prime = Math.ceil(sampleRate * .055);
+        this.clear();
+        this.port.onmessage = ({ data }) => {
+          if (data === "flush") { this.clear(); return; }
+          const src = data.subarray(Math.max(0, data.length - this.ring.length));
+          const tail = Math.min(src.length, this.ring.length - this.write);
+          this.ring.set(src.subarray(0, tail), this.write);
+          this.ring.set(src.subarray(tail), 0);
+          this.write = (this.write + src.length) % this.ring.length;
+          this.count = Math.min(this.ring.length, this.count + src.length);
+        };
+      }
+      clear() { this.write = 0; this.count = 0; this.primed = false; }
+      process(_, outputs) {
+        const out = outputs[0][0];
+        if (!out) return true;
+        out.fill(0);
+        if (this.count >= this.prime) this.primed = true;
+        if (!this.primed) return true;
+        const n = Math.min(this.count, out.length);
+        const start = (this.write - this.count + this.ring.length) % this.ring.length;
+        const tail = Math.min(n, this.ring.length - start);
+        out.set(this.ring.subarray(start, start + tail));
+        out.set(this.ring.subarray(0, n - tail), tail);
+        this.count -= n;
+        if (n < out.length) this.primed = false;
+        return true;
+      }
+    }
+    registerProcessor("nes-speaker", Speaker);
+  }
+  let audio, speaker, gain, settingUp, audioBlocked = false;
+  function volume() {
+    const n = Number($("volume").value);
+    $("level").textContent = n + "%";
+    $("volume").style.setProperty("--level", n + "%");
+    if (gain) gain.gain.setTargetAtTime($("mute").checked ? 0 : n / 100, audio.currentTime, .008);
+  }
+  $("volume").oninput = volume;
+  $("mute").onchange = volume;
+  async function setupAudio() {
+    if (!audio.audioWorklet) throw Error("AudioWorklet unavailable");
+    const source = "(" + workletModule.toString() + ")()";
+    const blob = new Blob([source], { type: "text/javascript" });
+    const url = URL.createObjectURL(blob);
+    try {
+      await audio.audioWorklet.addModule(url);
+    } catch {
+      // Some browsers reject blob:null worklet URLs on file:// or opaque origins.
+      await audio.audioWorklet.addModule("data:text/javascript," + encodeURIComponent(source));
+    } finally { URL.revokeObjectURL(url); }
+    speaker = new AudioWorkletNode(audio, "nes-speaker", { numberOfInputs: 0, outputChannelCount: [1] });
+    gain = audio.createGain();
+    volume();
+    speaker.connect(gain).connect(audio.destination);
+    wasm?.audio_init(audio.sampleRate);
+  }
+  async function unlockAudio() {
+    if (audioBlocked || (speaker && audio.state === "running")) return;
+    try {
+      audio ??= new AudioContext({ latencyHint: "interactive" });
+      // Issue resume inside the activation event, before awaiting module loading.
+      const resume = audio.state === "running" ? undefined : audio.resume();
+      settingUp ??= setupAudio();
+      await Promise.all([resume, settingUp]);
+    } catch {
+      audioBlocked = true;
+      $("audio-note").textContent = "Audio unavailable here (当前环境无法播放声音)";
+      $("audio-note").hidden = false;
+    }
+  }
+  function sendAudio() {
+    if (!speaker) return;
+    const n = wasm.audio_take();
+    if (!n || audio.state !== "running") return;
+    const samples = new Float32Array(wasm.memory.buffer, wasm.audio_ptr(), n).slice();
+    speaker.port.postMessage(samples, [samples.buffer]);
+  }
+  document.addEventListener("pointerdown", unlockAudio, { capture: true });
+  document.addEventListener("pointerup", unlockAudio, { capture: true });
+  document.addEventListener("keydown", unlockAudio, { capture: true });
+
+  // Open only for a battery-backed cartridge. A restricted origin can still play.
+  let database;
+  function getDatabase() {
+    if (!database) {
+      database = new Promise((resolve, reject) => {
+        const request = indexedDB.open("claude-nes", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("sram");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+        request.onblocked = () => reject(Error("Storage busy"));
+      }).catch(e => { database = null; throw e; });
+    }
+    return database;
+  }
+  function ram() {
+    const n = wasm.sram_len();
+    return new Uint8Array(wasm.memory.buffer, wasm.sram_ptr(), n);
+  }
+  function saveNotice(message) {
+    $("save-note").textContent = message;
+    $("save-note").hidden = !message;
+  }
+  async function restore(session) {
+    if (!wasm.sram_len()) return;
+    try {
+      const db = await getDatabase();
+      const saved = await new Promise((resolve, reject) => {
+        const req = db.transaction("sram").objectStore("sram").get(session.crc);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      if (saved !== undefined && (!(saved instanceof Uint8Array) || withBytes(saved, wasm.sram_load) !== 0)) {
+        throw Error("Incompatible save");
+      }
+      session.db = db;
+      session.stored = ram().slice();
+    } catch {
+      saveNotice("Battery save unavailable for this game (此游戏的存档不可用)");
+    }
+  }
+  function persist() {
+    const session = game;
+    if (!session?.db) return Promise.resolve();
+    const current = ram();
+    // Compare against the latest queued write; IndexedDB orders transactions
+    // on this store. Start the transaction synchronously even during pagehide.
+    const baseline = session.queued ?? session.stored;
+    if (current.every((v, i) => v === baseline[i])) return session.pending ?? Promise.resolve();
+    const snapshot = current.slice();
+    session.queued = snapshot;
+    session.pending = new Promise((resolve, reject) => {
+      const tx = session.db.transaction("sram", "readwrite");
+      tx.objectStore("sram").put(snapshot, session.crc);
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    }).then(() => {
+      session.stored = snapshot;
+      if (game === session) saveNotice("");
+    }).catch(() => {
+      if (game === session) saveNotice("Retrying battery save (将重试存档)");
+    }).finally(() => {
+      if (session.queued === snapshot) { session.queued = null; session.pending = null; }
+    });
+    return session.pending;
+  }
+  setInterval(persist, 4000);
+
+  const keys = new Map(Object.entries({
+    KeyX: 1, KeyK: 1, KeyZ: 2, KeyJ: 2, ShiftLeft: 4, ShiftRight: 4, Enter: 8,
+    ArrowUp: 16, KeyW: 16, ArrowDown: 32, KeyS: 32, ArrowLeft: 64, KeyA: 64, ArrowRight: 128, KeyD: 128
+  }));
+  const held = new Set(), touches = new Map();
+  const focusScreen = () => screen.focus({ preventScroll: true });
+  function clearInput() {
+    held.clear();
+    touches.clear();
+    for (const b of $("touch").querySelectorAll(".held")) b.classList.remove("held");
+    if (game) { wasm.set_buttons(0, 0); wasm.set_buttons(1, 0); }
+  }
+  let padsAllowed = true;
+  function gamepadBits(pad) {
+    if (!pad) return 0;
+    let bits = 0;
+    [0, 1, 8, 9, 12, 13, 14, 15].forEach((n, i) => { if (pad.buttons[n]?.pressed) bits |= 1 << i; });
+    const [x, y] = pad.axes;
+    if (x < -.5) bits |= 64;
+    if (x > .5) bits |= 128;
+    if (y < -.5) bits |= 16;
+    if (y > .5) bits |= 32;
+    return bits;
+  }
+  function pollInput() {
+    let bits = 0, pads = [];
+    for (const code of held) bits |= keys.get(code);
+    for (const bit of touches.values()) bits |= bit;
+    if (padsAllowed && navigator.getGamepads) {
+      try { pads = Array.from(navigator.getGamepads()).filter(p => p?.connected && p.mapping === "standard"); }
+      catch { padsAllowed = false; } // Some iframe permissions policies disable this API.
+    }
+    wasm.set_buttons(0, bits | gamepadBits(pads[0]));
+    wasm.set_buttons(1, gamepadBits(pads[1]));
+  }
+  document.addEventListener("keydown", e => {
+    if (!game || busy || e.metaKey || e.altKey) return;
+    if (e.code === "KeyP" && !e.ctrlKey || e.code === "KeyR" && e.ctrlKey) {
+      e.preventDefault();
+      if (!e.repeat) { if (e.ctrlKey) resetGame(); else togglePause(); }
+    } else if (!e.ctrlKey && document.activeElement === screen && keys.has(e.code)) {
+      e.preventDefault();
+      held.add(e.code);
+    }
+  });
+  document.addEventListener("keyup", e => held.delete(e.code));
+  screen.addEventListener("blur", clearInput);
+  window.addEventListener("blur", clearInput);
+  for (const button of $("touch").querySelectorAll("button")) {
+    button.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      button.setPointerCapture(e.pointerId);
+      touches.set(e.pointerId, Number(button.dataset.bit));
+      button.classList.add("held");
+    });
+    button.addEventListener("lostpointercapture", e => {
+      touches.delete(e.pointerId);
+      if (![...touches.values()].includes(Number(button.dataset.bit))) button.classList.remove("held");
+    });
+  }
+
+  function clockReset() {
+    previous = null;
+    credit = frames = 0;
+    fpsStart = performance.now();
+    $("fps").textContent = "— FPS";
+    speaker?.port.postMessage("flush");
+  }
+  function status() {
+    const mode = busy ? "loading" : !game ? "idle" : paused ? "paused" : "playing";
+    const labels = { loading: "Loading (载入中)", idle: "Standby (待机)", paused: "Paused (暂停)", playing: "Playing (运行中)" };
+    $("state").textContent = labels[mode];
+    $("state").dataset.mode = mode;
+    $("open").disabled = $("drop-hint").disabled = !wasm || busy;
+    $("reset").disabled = $("pause").disabled = !game || busy;
+    $("pause").lastElementChild.textContent = paused ? "Resume (继续)" : "Pause (暂停)";
+    $("pause").firstElementChild.textContent = paused ? "▷" : "Ⅱ";
+  }
+  function togglePause() {
+    paused = !paused;
+    clearInput();
+    clockReset();
+    status();
+    focusScreen();
+  }
+  function resetGame() {
+    wasm.reset();
+    clearInput();
+    clockReset();
+    render();
+    focusScreen();
+  }
+  $("pause").onclick = togglePause;
+  $("reset").onclick = resetGame;
+  $("full").onclick = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await $("monitor").requestFullscreen();
+      if (game) focusScreen();
+    } catch (e) { error("Fullscreen unavailable (无法全屏)", e); }
+  };
+  function tick(now) {
+    if (game && !paused && !busy && !document.hidden) {
+      if (previous !== null) credit = Math.min(credit + Math.max(0, now - previous), 3 * frameMs);
+      previous = now;
+      if (credit >= frameMs) {
+        pollInput();
+        while (credit >= frameMs) {
+          wasm.run_frame();
+          sendAudio();
+          credit -= frameMs;
+          frames++;
+        }
+        render();
+      }
+      if (now - fpsStart >= 1000) {
+        $("fps").textContent = (frames * 1000 / (now - fpsStart)).toFixed(1) + " FPS";
+        fpsStart = now;
+        frames = 0;
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { persist(); clearInput(); }
+    clockReset();
+  });
+  window.addEventListener("pagehide", () => { persist(); clearInput(); clockReset(); });
+
+  async function openFile(file) {
+    if (!file || busy || !wasm) return;
+    busy = true;
+    $("error").hidden = true;
+    status();
+    clearInput();
+    clockReset();
+    try {
+      const { name, data } = await readCartridge(file);
+      await persist();
+      if (withBytes(data, wasm.load_rom) !== 0) {
+        throw Error(decode.decode(new Uint8Array(wasm.memory.buffer, wasm.last_error_ptr(), wasm.last_error_len())));
+      }
+      game = { crc: wasm.rom_crc32() >>> 0 };
+      paused = false;
+      frameMs = 1e6 / wasm.frame_rate_milli();
+      $("rom-name").textContent = $("rom-name").title = name;
+      $("mapper").textContent = "Mapper " + wasm.mapper_id();
+      $("monitor").classList.add("loaded");
+      $("idle").hidden = true;
+      $("touch").hidden = false;
+      saveNotice("");
+      await restore(game);
+      render();
+      focusScreen();
+    } catch (e) { error("Couldn’t open cartridge (无法载入游戏)", e); }
+    finally { busy = false; clockReset(); status(); }
+  }
+  $("open").onclick = $("drop-hint").onclick = () => $("file").click();
+  $("file").onchange = () => {
+    const file = $("file").files[0];
+    $("file").value = "";
+    openFile(file);
+  };
+  let dragDepth = 0;
+  function fileDrag(e) { return Array.from(e.dataTransfer.types).includes("Files"); }
+  window.addEventListener("dragenter", e => {
+    if (fileDrag(e)) { e.preventDefault(); dragDepth++; $("drop-cover").hidden = false; }
+  });
+  window.addEventListener("dragover", e => {
+    if (fileDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }
+  });
+  window.addEventListener("dragleave", e => {
+    if (fileDrag(e) && --dragDepth <= 0) { dragDepth = 0; $("drop-cover").hidden = true; }
+  });
+  window.addEventListener("drop", e => {
+    e.preventDefault();
+    dragDepth = 0;
+    $("drop-cover").hidden = true;
+    unlockAudio();
+    if (e.dataTransfer.files.length > 1) error("One cartridge at a time (请选择一个游戏)", "Choose a .nes or .zip file (请选择游戏文件)");
+    else openFile(e.dataTransfer.files[0]);
+  });
+
+  async function boot() {
+    const embedded = $("nes-wasm");
+    let bytes;
+    if (embedded) {
+      const binary = atob(embedded.textContent.trim());
+      bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+    } else {
+      const response = await fetch("nes_web.wasm");
+      if (!response.ok) throw Error("nes_web.wasm · HTTP " + response.status);
+      bytes = await response.arrayBuffer();
+    }
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    wasm = instance.exports;
+    if (speaker) wasm.audio_init(audio.sampleRate);
+    status();
+    requestAnimationFrame(tick);
+  }
+  boot().catch(e => {
+    $("state").textContent = "Unavailable (不可用)";
+    error("Player failed to start (启动失败)", e);
+  });
+})();

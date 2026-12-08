@@ -10,7 +10,8 @@ pub(super) fn new(info: &RomInfo) -> Discrete {
     };
     let mut cart = Discrete::new(info, name, write);
     cart.base.set_prg_16k(0, 0);
-    cart.base.set_prg_16k(1, if info.mapper == 180 { 0 } else { -1 });
+    cart.base
+        .set_prg_16k(1, if info.mapper == 180 { 0 } else { -1 });
     cart
 }
 

@@ -13,7 +13,9 @@ fn image(mapper: u16, sub: u8, prg: u8, chr: u8) -> Vec<u8> {
     bytes[6] = (mapper << 4) as u8;
     bytes[7] = (mapper as u8 & 0xf0) | 8;
     bytes[8] = sub << 4 | (mapper >> 8) as u8;
-    if chr == 0 { bytes[11] = 7; }
+    if chr == 0 {
+        bytes[11] = 7;
+    }
     for (i, bank) in bytes[16..chr_start].chunks_exact_mut(0x2000).enumerate() {
         bank.fill(i as u8);
         bank[0x1fff] = 0xff;
@@ -140,9 +142,20 @@ fn camerica_fire_hawk_mirroring_and_prg_have_separate_decodes() {
         m.cpu_write(0xc010, 3);
         m.cpu_write(0x9000, 0x10);
         assert_eq!(prg(&mut *m), [6, 7, 14, 15]);
-        let mirroring = if sub == 1 { Mirroring::SingleScreenB } else { Mirroring::Horizontal };
+        let mirroring = if sub == 1 {
+            Mirroring::SingleScreenB
+        } else {
+            Mirroring::Horizontal
+        };
         assert_eq!(m.base().mirroring, mirroring);
     }
+    let mut bytes = image(71, 0, 8, 0);
+    bytes[7] &= !8;
+    let (_, mut legacy) = crate::load(&bytes).unwrap();
+    legacy.cpu_write(0x8000, 0);
+    assert_eq!(legacy.base().mirroring, Mirroring::Horizontal);
+    legacy.cpu_write(0x9000, 0x10);
+    assert_eq!(legacy.base().mirroring, Mirroring::SingleScreenB);
 }
 
 #[test]
@@ -150,7 +163,9 @@ fn nina006_uses_mirrors_in_expansion_space_only() {
     let mut m = board(79, 0, 4, 8);
     for addr in [0x4100, 0x5fff] {
         m.cpu_write(addr, 0x0d);
-        for ignored in [0x4000, 0x5eff, 0x6100, 0xc100] { m.cpu_write(ignored, 0); }
+        for ignored in [0x4000, 0x5eff, 0x6100, 0xc100] {
+            m.cpu_write(ignored, 0);
+        }
         assert_eq!((m.cpu_read(0x8000, 0), m.ppu_read(0)), (4, 40));
         m.cpu_write(addr, 0);
     }
@@ -202,9 +217,14 @@ fn unknown_cnrom_security_probe_is_rearmed_on_reset() {
         m.reset(soft);
         assert_eq!(m.ppu_peek(0), 0xff);
         assert_eq!(m.ppu_read(0x2000), 0);
-        assert_eq!([m.ppu_read(0), m.ppu_read(0), m.ppu_read(0)], [0xff, 0xff, 0]);
+        assert_eq!(
+            [m.ppu_read(0), m.ppu_read(0), m.ppu_read(0)],
+            [0xff, 0xff, 0]
+        );
     }
 }
 
 mod mmc;
 mod multicart;
+mod expansion;
+mod asic;

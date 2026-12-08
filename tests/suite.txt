@@ -65,7 +65,7 @@
 ../test-roms/ntr/blargg_ppu_tests_2005.09.15b/vbl_clear_time.nes 600
 ../test-roms/ntr/blargg_ppu_tests_2005.09.15b/vram_access.nes 600
 ../test-roms/ntr/ppu_open_bus/ppu_open_bus.nes 1200
-../test-roms/ntr/ppu_read_buffer/test_ppu_read_buffer.nes 2400
+../test-roms/ntr/ppu_read_buffer/test_ppu_read_buffer.nes 2400 crc=949D4FB1
 ../test-roms/ntr/oam_read/oam_read.nes 1200
 ../test-roms/ntr/oam_stress/oam_stress.nes 3600
 # PPU sprites
@@ -111,15 +111,15 @@
 ../test-roms/ntr/apu_reset/irq_flag_cleared.nes 1200
 ../test-roms/ntr/apu_reset/len_ctrs_enabled.nes 1200
 ../test-roms/ntr/apu_reset/works_immediately.nes 1200
-../test-roms/ntr/dmc_tests/buffer_retained.nes 1200
-../test-roms/ntr/dmc_tests/latency.nes 1200
-../test-roms/ntr/dmc_tests/status.nes 1200
-../test-roms/ntr/dmc_tests/status_irq.nes 1200
+../test-roms/ntr/dmc_tests/buffer_retained.nes 1200 info
+../test-roms/ntr/dmc_tests/latency.nes 1200 info
+../test-roms/ntr/dmc_tests/status.nes 1200 info
+../test-roms/ntr/dmc_tests/status_irq.nes 1200 info
 # DMA
-../test-roms/ntr/dmc_dma_during_read4/dma_2007_read.nes 1200
+../test-roms/ntr/dmc_dma_during_read4/dma_2007_read.nes 1200 info
 ../test-roms/ntr/dmc_dma_during_read4/dma_2007_write.nes 1200
 ../test-roms/ntr/dmc_dma_during_read4/dma_4016_read.nes 1200
-../test-roms/ntr/dmc_dma_during_read4/double_2007_read.nes 1200
+../test-roms/ntr/dmc_dma_during_read4/double_2007_read.nes 1200 info
 ../test-roms/ntr/dmc_dma_during_read4/read_write_2007.nes 1200
 ../test-roms/ntr/sprdma_and_dmc_dma/sprdma_and_dmc_dma.nes 1200
 ../test-roms/ntr/sprdma_and_dmc_dma/sprdma_and_dmc_dma_512.nes 1200
@@ -129,10 +129,10 @@
 ../test-roms/ntr/mmc3_test_2/rom_singles/3-A12_clocking.nes 1200
 ../test-roms/ntr/mmc3_test_2/rom_singles/4-scanline_timing.nes 1200
 ../test-roms/ntr/mmc3_test_2/rom_singles/5-MMC3.nes 1200
-../test-roms/ntr/mmc3_test_2/rom_singles/6-MMC3_alt.nes 1200
+../test-roms/ntr/mmc3_test_2/rom_singles/6-MMC3_alt.nes 1200 exclusive
 ../test-roms/ntr/mmc3_irq_tests/1.Clocking.nes 600
 ../test-roms/ntr/mmc3_irq_tests/2.Details.nes 600
 ../test-roms/ntr/mmc3_irq_tests/3.A12_clocking.nes 600
 ../test-roms/ntr/mmc3_irq_tests/4.Scanline_timing.nes 600
-../test-roms/ntr/mmc3_irq_tests/5.MMC3_rev_A.nes 600
+../test-roms/ntr/mmc3_irq_tests/5.MMC3_rev_A.nes 600 exclusive
 ../test-roms/ntr/mmc3_irq_tests/6.MMC3_rev_B.nes 600

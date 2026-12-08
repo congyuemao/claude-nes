@@ -1,0 +1,43 @@
+import { execFileSync } from "node:child_process";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const target = "wasm32-unknown-unknown";
+const cargo = { cwd: root, encoding: "utf8" };
+execFileSync("cargo", ["build", "--release", "--target", target, "-p", "nes-web"], {
+  ...cargo, stdio: "inherit"
+});
+const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], cargo));
+const modulePath = path.join(metadata.target_directory, target, "release", "nes_web.wasm");
+const source = path.join(root, "web");
+const multi = path.join(root, "dist", "web");
+const single = path.join(root, "dist", "web-single");
+const [html, css, js, wasm] = await Promise.all([
+  readFile(path.join(source, "index.html"), "utf8"),
+  readFile(path.join(source, "style.css"), "utf8"),
+  readFile(path.join(source, "app.js"), "utf8"),
+  readFile(modulePath)
+]);
+
+function inline(html, tag, content) {
+  if (html.split(tag).length !== 2) throw Error("Expected exactly one template tag: " + tag);
+  return html.replace(tag, () => content);
+}
+let bundled = inline(html, '<link rel="stylesheet" href="style.css">', "<style>\n" + css + "\n</style>");
+bundled = inline(bundled, '<script src="app.js" defer></script>', [
+  '<script type="application/octet-stream" id="nes-wasm">' + wasm.toString("base64") + "</script>",
+  "<script>\n" + js.replace(/<\/script/gi, "<\\/script") + "\n</script>"
+].join("\n"));
+
+await Promise.all([mkdir(multi, { recursive: true }), mkdir(single, { recursive: true })]);
+const files = ["index.html", "app.js", "style.css"];
+await Promise.all([
+  ...files.map(name => copyFile(path.join(source, name), path.join(multi, name))),
+  writeFile(path.join(multi, "nes_web.wasm"), wasm),
+  writeFile(path.join(single, "index.html"), bundled)
+]);
+for (const file of [...files, "nes_web.wasm"].map(n => path.join(multi, n)).concat(path.join(single, "index.html"))) {
+  console.log(path.relative(root, file), (await stat(file)).size, "bytes");
+}

@@ -20,8 +20,11 @@ fn action53_all_modes_and_sizes_keep_the_fixed_half_from_the_outer_register() {
                 3 => (switched, 37),
                 _ => (pair32, pair32 + 1),
             };
-            assert_eq!(prg(&mut *m), [lo * 2, lo * 2 + 1, hi * 2, hi * 2 + 1],
-                       "outer size {size}, bank mode {mode}");
+            assert_eq!(
+                prg(&mut *m),
+                [lo * 2, lo * 2 + 1, hi * 2, hi * 2 + 1],
+                "outer size {size}, bank mode {mode}"
+            );
         }
     }
 }
@@ -53,10 +56,17 @@ fn action53_chr_ram_and_one_screen_user_writes() {
 
 #[test]
 fn unrom512_conflicts_flash_decode_and_chr_ram_size() {
-    for (sub, battery, conflict) in [(0, false, true), (0, true, false), (1, false, false), (2, false, true)] {
+    for (sub, battery, conflict) in [
+        (0, false, true),
+        (0, true, false),
+        (1, false, false),
+        (2, false, true),
+    ] {
         let mut bytes = image(30, sub, 8, 0);
         bytes[11] = 9; // 32 KiB
-        if battery { bytes[6] |= 2; }
+        if battery {
+            bytes[6] |= 2;
+        }
         let (_, mut m) = crate::load(&bytes).unwrap();
         m.cpu_write(0xbfff, 3);
         assert_eq!(m.cpu_read(0x8000, 0), if conflict { 6 } else { 0 });
@@ -85,9 +95,12 @@ fn unrom512_conflicts_flash_decode_and_chr_ram_size() {
 
 #[test]
 fn unrom512_load_preserves_all_four_header_wirings_and_submapper_three() {
-    for (flags, expected) in [(0, Mirroring::Horizontal), (1, Mirroring::Vertical),
-        (8, Mirroring::SingleScreenB), (9, Mirroring::FourScreen)]
-    {
+    for (flags, expected) in [
+        (0, Mirroring::Horizontal),
+        (1, Mirroring::Vertical),
+        (8, Mirroring::SingleScreenB),
+        (9, Mirroring::FourScreen),
+    ] {
         let mut bytes = image(30, 1, 4, 0);
         bytes[6] |= flags;
         bytes[11] = 9;

@@ -76,6 +76,15 @@ pub struct Ppu {
     sec_oam: [u8; 32],
     sec_count: usize,
     sec_has_sprite0: bool,
+    // cycle-accurate sprite evaluation state
+    oam_copybuffer: u8,
+    sec_oam_addr: usize,
+    sprite_in_range: bool,
+    sprite0_added: bool,
+    overflow_bug_counter: u8,
+    oam_copy_done: bool,
+    sprite_addr_h: u8,
+    sprite_addr_l: u8,
     slots: [SpriteSlot; 8],
     slot_count: usize,
     line_has_sprite: [bool; 257],
@@ -126,6 +135,14 @@ impl Ppu {
             sec_oam: [0xFF; 32],
             sec_count: 0,
             sec_has_sprite0: false,
+            oam_copybuffer: 0xFF,
+            sec_oam_addr: 0,
+            sprite_in_range: false,
+            sprite0_added: false,
+            overflow_bug_counter: 0,
+            oam_copy_done: false,
+            sprite_addr_h: 0,
+            sprite_addr_l: 0,
             slots: [SpriteSlot::default(); 8],
             slot_count: 0,
             line_has_sprite: [false; 257],
@@ -312,23 +329,17 @@ impl Ppu {
         }
     }
 
-    fn read_oam_data(&self) -> u8 {
-        if self.render_bits() && self.scanline < 240 {
-            // During rendering $2004 exposes the sprite evaluation bus.
-            if self.dot >= 1 && self.dot <= 64 {
-                return 0xFF;
-            }
+    fn read_oam_data(&mut self) -> u8 {
+        if self.rendering_enabled && self.scanline < 240 {
+            // During rendering $2004 returns the value on the sprite evaluation bus.
             if self.dot >= 257 && self.dot <= 320 {
-                let i = ((self.dot - 257) / 8) as usize;
-                let step = ((self.dot - 257) % 8) as usize;
-                return self.sec_oam[i * 4 + step.min(3)];
+                let step = ((self.dot - 257) % 8).min(3) as usize;
+                self.sec_oam_addr = ((self.dot - 257) / 8) as usize * 4 + step;
+                self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 0x1F];
             }
+            return self.oam_copybuffer;
         }
-        let mut v = self.oam[self.oam_addr as usize];
-        if self.oam_addr & 3 == 2 {
-            v &= 0xE3; // unimplemented attribute bits read back as 0
-        }
-        v
+        self.oam[self.oam_addr as usize]
     }
 
     pub fn write_register(&mut self, addr: u16, value: u8, cart: &mut dyn Mapper) {
@@ -347,7 +358,9 @@ impl Ppu {
                     // Writes during rendering don't modify OAM but bump the high 6 bits.
                     self.oam_addr = self.oam_addr.wrapping_add(4);
                 } else {
-                    self.oam[self.oam_addr as usize] = value;
+                    // Attribute bits 2-4 don't exist in OAM.
+                    let v = if self.oam_addr & 3 == 2 { value & 0xE3 } else { value };
+                    self.oam[self.oam_addr as usize] = v;
                     self.oam_addr = self.oam_addr.wrapping_add(1);
                 }
             }
@@ -661,56 +674,96 @@ impl Ppu {
 
     // ================================================================== sprites
 
-    /// Secondary OAM clear (dots 1-64) and evaluation (dots 65-256) for the next scanline.
-    /// The evaluation itself is done at dot 256 in one step, including the hardware's sprite
-    /// overflow bug; the overflow flag is raised at the dot the hardware would find it.
+    /// Secondary OAM clear (dots 1-64) and sprite evaluation (dots 65-256) for the next
+    /// scanline, one dot at a time, including the hardware's overflow-check bug.
+    /// Follows nesdev "PPU sprite evaluation" (and Mesen's proven implementation).
     fn sprite_eval_dot(&mut self) {
-        if self.dot == 256 {
-            self.evaluate_sprites();
+        let dot = self.dot;
+        if dot < 65 {
+            self.oam_copybuffer = 0xFF;
+            self.sec_oam[((dot - 1) >> 1) as usize] = 0xFF;
+            return;
         }
-    }
-
-    fn evaluate_sprites(&mut self) {
-        let height = if self.ctrl & 0x20 != 0 { 16 } else { 8 };
+        if dot == 65 {
+            self.sprite0_added = false;
+            self.sprite_in_range = false;
+            self.sec_oam_addr = 0;
+            self.overflow_bug_counter = 0;
+            self.oam_copy_done = false;
+            self.sprite_addr_h = (self.oam_addr >> 2) & 0x3F;
+            self.sprite_addr_l = self.oam_addr & 3;
+        } else if dot == 256 {
+            self.sec_has_sprite0 = self.sprite0_added;
+            self.sec_count = self.sec_oam_addr >> 2;
+        }
+        if dot & 1 == 1 {
+            self.oam_copybuffer = self.oam[self.oam_addr as usize];
+            return;
+        }
+        let height: i32 = if self.ctrl & 0x20 != 0 { 16 } else { 8 };
         let line = self.scanline as i32;
-        self.sec_oam = [0xFF; 32];
-        self.sec_count = 0;
-        self.sec_has_sprite0 = false;
-        let mut n = 0usize;
-        while n < 64 {
-            let y = self.oam[n * 4] as i32;
-            let row = line - y;
-            if (0..height).contains(&row) {
-                if self.sec_count < 8 {
-                    let dst = self.sec_count * 4;
-                    self.sec_oam[dst..dst + 4].copy_from_slice(&self.oam[n * 4..n * 4 + 4]);
-                    if n == 0 {
-                        self.sec_has_sprite0 = true;
+        if self.oam_copy_done {
+            self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
+            if self.sec_oam_addr >= 0x20 {
+                self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 0x1F];
+            }
+        } else {
+            let y = self.oam_copybuffer as i32;
+            if !self.sprite_in_range && line >= y && line < y + height {
+                self.sprite_in_range = true;
+            }
+            if self.sec_oam_addr < 0x20 {
+                self.sec_oam[self.sec_oam_addr] = self.oam_copybuffer;
+                if self.sprite_in_range {
+                    self.sprite_addr_l += 1;
+                    self.sec_oam_addr += 1;
+                    if self.sprite_addr_h == 0 {
+                        self.sprite0_added = true;
                     }
-                    self.sec_count += 1;
+                    if self.sec_oam_addr & 3 == 0 {
+                        self.sprite_in_range = false;
+                        self.sprite_addr_l = 0;
+                        self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
+                        if self.sprite_addr_h == 0 {
+                            self.oam_copy_done = true;
+                        }
+                    }
                 } else {
-                    break;
+                    self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
+                    if self.sprite_addr_h == 0 {
+                        self.oam_copy_done = true;
+                    }
                 }
-            }
-            n += 1;
-            if self.sec_count == 8 {
-                break;
-            }
-        }
-        if self.sec_count == 8 {
-            // Overflow detection with the diagonal-read hardware bug.
-            let mut m = 0usize;
-            while n < 64 {
-                let y = self.oam[n * 4 + m] as i32;
-                let row = line - y;
-                if (0..height).contains(&row) {
+            } else {
+                // Secondary OAM full: writes become reads; look for a 9th sprite.
+                self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 0x1F];
+                if self.sprite_in_range {
                     self.sprite_overflow = true;
-                    break;
+                    self.sprite_addr_l += 1;
+                    if self.sprite_addr_l == 4 {
+                        self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
+                        self.sprite_addr_l = 0;
+                    }
+                    if self.overflow_bug_counter == 0 {
+                        self.overflow_bug_counter = 3;
+                    } else {
+                        self.overflow_bug_counter -= 1;
+                        if self.overflow_bug_counter == 0 {
+                            self.oam_copy_done = true;
+                            self.sprite_addr_l = 0;
+                        }
+                    }
+                } else {
+                    // Hardware bug: both the sprite index and the byte index advance.
+                    self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
+                    self.sprite_addr_l = (self.sprite_addr_l + 1) & 3;
+                    if self.sprite_addr_h == 0 {
+                        self.oam_copy_done = true;
+                    }
                 }
-                n += 1;
-                m = (m + 1) & 3;
             }
         }
+        self.oam_addr = (self.sprite_addr_l & 3) | (self.sprite_addr_h << 2);
     }
 
     fn prepare_sprite_slots(&mut self) {

@@ -13,6 +13,7 @@ fn mixer_combines_nonlinear_dac_groups() {
         apu.write(base + 2, 8);
         apu.write(base + 3, 0);
     }
+    apu.clock();
     let pulse = 95.88 / (8128.0 / 30.0 + 100.0);
     assert!((apu.output() - (pulse + dmc)).abs() < 1e-6);
 }

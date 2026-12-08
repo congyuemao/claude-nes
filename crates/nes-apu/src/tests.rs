@@ -61,15 +61,16 @@ fn frame_write_jitter_and_first_half_clock_through_registers() {
     for (write_cycle_index, delay) in [(8, 4), (9, 3)] {
         let mut apu = Apu::new(Region::Ntsc);
         write_cycle(&mut apu, 0x4015, 1);
-        write_cycle(&mut apu, 0x4003, 0x18); // Length 2.
+        write_cycle(&mut apu, 0x4003, 0); // Length 10.
         advance(&mut apu, write_cycle_index - 1);
         apu.write(0x4017, 0xc0);
-        advance(&mut apu, delay - 1);
-        // First forced half clock hasn't occurred. A reload of 2 is allowed.
+        advance(&mut apu, delay - 2);
+        // The reload of 2 commits one clock before the forced half-frame.
         apu.write(0x4003, 0x18);
         apu.clock();
-        // On the forced clock this reload of 10 must be discarded.
+        // The forced half-frame decrements 2 to 1 and discards the pending 10.
         apu.write(0x4003, 0);
+        apu.clock();
         advance(&mut apu, 14912);
         assert_eq!(apu.peek_status(), 1);
         apu.clock();
@@ -182,18 +183,18 @@ fn halt_writes_before_and_during_the_half_clock() {
         (0x400c, 0x20, 8),
     ] {
         for initially_halted in [false, true] {
-            for same_cycle in [false, true] {
+            for clocks_until_half in [1, 2] {
                 let mut apu = Apu::new(Region::Ntsc);
                 write_cycle(&mut apu, 0x4015, mask);
                 write_cycle(&mut apu, addr + 3, 0x18);
                 half_frame(&mut apu); // One count left.
                 write_cycle(&mut apu, addr, if initially_halted { halt_bit } else { 0 });
                 write_cycle(&mut apu, 0x4017, 0x40);
-                // This write occurs on cycle 9 (put).
-                advance(&mut apu, 3 + 14912 + usize::from(same_cycle));
+                // The $4017 write takes effect after 3 clocks on this parity.
+                advance(&mut apu, 3 + 14913 - clocks_until_half);
                 apu.write(addr, if initially_halted { 0 } else { halt_bit });
-                apu.clock();
-                let edge_halted = if same_cycle {
+                advance(&mut apu, clocks_until_half);
+                let edge_halted = if clocks_until_half == 1 {
                     initially_halted
                 } else {
                     !initially_halted
@@ -215,8 +216,9 @@ fn simultaneous_length_reload_samples_count_before_decrement() {
                     apu.write(addr, 0x18);
                 }
                 half_frame(&mut apu);
-                write_cycle(&mut apu, 0x4017, 0x40); // Cycle 7, put.
-                advance(&mut apu, (3 + 14913 + offset) as usize);
+                write_cycle(&mut apu, 0x4017, 0x40);
+                // Three clocks to reset. At offset zero the next clock is the half-frame.
+                advance(&mut apu, (3 + 14912 + offset) as usize);
                 apu.write(addr, 0x18);
                 advance(&mut apu, 2);
                 let remaining = match (offset, active) {
@@ -235,6 +237,46 @@ fn simultaneous_length_reload_samples_count_before_decrement() {
 }
 
 #[test]
+fn halt_set_on_half_frame_preserves_the_decremented_length() {
+    let mut apu = Apu::new(Region::Ntsc);
+    apu.write(0x4015, 1);
+    write_cycle(&mut apu, 0x4003, 0x18); // Length 2.
+    advance(&mut apu, 14912);
+    apu.write(0x4000, 0x20);
+    apu.clock(); // The first natural half-frame decrements 2 to 1 before halt commits.
+    half_frame(&mut apu);
+    assert_eq!(apu.peek_status(), 1);
+
+    apu.write(0x4000, 0);
+    half_frame(&mut apu);
+    assert_eq!(apu.peek_status(), 0);
+}
+
+#[test]
+fn half_frame_discards_reload_for_decremented_length_and_loads_zero_length() {
+    for initially_active in [false, true] {
+        let mut apu = Apu::new(Region::Ntsc);
+        apu.write(0x4015, 1);
+        apu.clock();
+        if initially_active {
+            apu.write(0x4003, 0x18); // Length 2.
+        }
+        advance(&mut apu, 14912);
+        apu.write(0x4003, 0x28); // Request a reload of 4.
+        assert_eq!(apu.peek_status(), u8::from(initially_active));
+        apu.clock();
+        assert_eq!(apu.peek_status(), 1);
+        // The decremented length expires on the next half-frame, the reload on the fourth.
+        for _ in 0..3 {
+            half_frame(&mut apu);
+            assert_eq!(apu.peek_status(), u8::from(!initially_active));
+        }
+        half_frame(&mut apu);
+        assert_eq!(apu.peek_status(), 0);
+    }
+}
+
+#[test]
 fn pulse_duty_sequencer_and_disabled_sweep_mute() {
     for (duty, bits) in ["01000000", "01100000", "01111000", "10011111"]
         .iter()
@@ -245,6 +287,7 @@ fn pulse_duty_sequencer_and_disabled_sweep_mute() {
         pulse.write(0, 0x1f | ((duty as u8) << 6), false);
         pulse.write(2, 8, false);
         pulse.write(3, 0, false);
+        pulse.length.commit();
         for (phase, bit) in bits.bytes().enumerate() {
             if phase == 1 {
                 pulse.tick();
@@ -263,6 +306,7 @@ fn pulse_duty_sequencer_and_disabled_sweep_mute() {
     pulse.write(0, 0xdf, false); // Inverted duty, phase zero is high.
     pulse.write(2, 7, false);
     pulse.write(3, 0, false);
+    pulse.length.commit();
     assert_eq!(pulse.output(), 0);
     pulse.write(2, 8, false);
     assert_eq!(pulse.output(), 15);
@@ -280,6 +324,7 @@ fn pulse_sweep_negate_and_divider_reload() {
         pulse.write(0, 0x1f, false);
         pulse.write(2, 100, false);
         pulse.write(3, 0, false);
+        pulse.length.commit();
         pulse.write(1, 0xa9, false); // P=2, negative, shift 1.
         pulse.half_frame();
         pulse.half_frame();
@@ -320,6 +365,7 @@ fn triangle_linear_reload_ultrasonic_timer_and_held_dac() {
     tri.length.enable(true);
     tri.write(0, 0x81, false);
     tri.write(3, 0x18, false);
+    tri.length.commit();
     tri.tick();
     assert_eq!(tri.output(), 0);
     tri.quarter_frame();
