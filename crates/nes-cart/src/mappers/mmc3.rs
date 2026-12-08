@@ -123,7 +123,8 @@ impl Mmc3 {
             },
             mmc6_protect: 0,
             irq: ScanlineIrq {
-                nec: info.mapper == 4 && info.submapper == 4,
+                // MMC3A (NEC) and MMC6 share the "old" IRQ behaviour (mmc3_test 6-MMC6).
+                nec: info.mapper == 4 && matches!(info.submapper, 1 | 4),
                 ..Default::default()
             },
         };

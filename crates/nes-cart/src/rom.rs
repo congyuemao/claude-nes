@@ -300,7 +300,7 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     crc.update(&prg_rom);
     crc.update(&chr_rom);
 
-    Ok(RomInfo {
+    let mut info = RomInfo {
         mapper,
         submapper,
         mirroring,
@@ -318,7 +318,9 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         misc_rom,
         crc32: crc.finish(),
         warnings,
-    })
+    };
+    crate::db::apply(&mut info);
+    Ok(info)
 }
 
 /// Minimal CRC-32 (IEEE 802.3) implementation.

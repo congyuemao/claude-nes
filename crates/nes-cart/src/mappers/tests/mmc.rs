@@ -229,7 +229,8 @@ fn mmc3_old_and_new_zero_reload_and_decrement_behaviors() {
         m.cpu_write(0xe001, 0);
         for _ in 0..2 {
             rise(&mut *m, 4); // automatic 0 -> 0
-            assert_eq!(m.irq(), sub != 4);
+            // MMC3B/C (sub 0) fire on an automatic 0 -> 0 reload; MMC3A (4) and MMC6 (1) do not.
+            assert_eq!(m.irq(), sub == 0);
             m.cpu_write(0xe000, 0);
             m.cpu_write(0xe001, 0);
         }

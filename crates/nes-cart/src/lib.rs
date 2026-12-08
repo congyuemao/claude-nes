@@ -3,6 +3,7 @@
 
 pub mod base;
 pub mod byte_array;
+pub mod db;
 pub mod mapper;
 pub mod mappers;
 pub mod rom;
