@@ -244,15 +244,18 @@ impl Nes {
     fn branch(&mut self, cond: bool) {
         let off = self.fetch_operand(Rel) as u8 as i8;
         if cond {
-            // A taken branch that does not cross a page ignores an IRQ that became pending
-            // during its last cycle (nesdev "CPU interrupts", branch_delays_irq test).
-            if self.run_irq && !self.prev_run_irq {
-                self.run_irq = false;
-            }
+            // Interrupt polling of taken branches (nesdev "CPU interrupts", AccuracyCoin
+            // "Interrupt flag latency" 9/A/B/E): IRQs are polled before cycle 2 and, only when
+            // a page is crossed, again before cycle 4 - never before cycle 3. A successful
+            // poll is latched even if the IRQ line drops before the later poll.
+            let poll_before_cycle2 = self.prev_run_irq;
             self.read(self.pc);
             let target = self.pc.wrapping_add(off as i16 as u16);
             if (target ^ self.pc) & 0xFF00 != 0 {
                 self.read((self.pc & 0xFF00) | (target & 0x00FF));
+                self.prev_run_irq |= poll_before_cycle2;
+            } else {
+                self.prev_run_irq = poll_before_cycle2;
             }
             self.pc = target;
         }
@@ -340,9 +343,28 @@ impl Nes {
 
     /// SHA/SHX/SHY/TAS: value = reg & (H+1), where H is the high byte of the base address;
     /// on a page cross the high byte of the target address is replaced by that value.
+    ///
+    /// If a DMA halts the CPU on the dummy read just before the write (RDY low), the
+    /// high-byte term drops out and the instruction behaves like a plain STA/STX/STY.
     fn unstable_store(&mut self, mode: Mode, reg: u8) {
-        let addr = self.fetch_operand(mode);
-        let base = self.base_addr;
+        let (base, idx) = match mode {
+            AbsXW => (self.read_pc_word(), self.x),
+            AbsYW => (self.read_pc_word(), self.y),
+            IndYW => {
+                let z = self.read_pc();
+                let lo = self.read(z as u16) as u16;
+                let hi = self.read(z.wrapping_add(1) as u16) as u16;
+                ((hi << 8) | lo, self.y)
+            }
+            _ => unreachable!(),
+        };
+        let addr = base.wrapping_add(idx as u16);
+        let dma_on_dummy = self.need_halt;
+        self.read((base & 0xFF00) | (addr & 0x00FF));
+        if dma_on_dummy {
+            self.write(addr, reg);
+            return;
+        }
         let h = (base >> 8) as u8;
         let value = reg & h.wrapping_add(1);
         let crossed = (base ^ addr) & 0xFF00 != 0;

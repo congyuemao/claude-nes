@@ -188,6 +188,101 @@ pub fn run_test_rom(path: &Path, max_frames: u32, png_out: Option<&str>) -> Test
     res
 }
 
+/// AccuracyCoin (https://github.com/100thCoin/AccuracyCoin): press Start on the menu to run
+/// all tests, wait until the result table is drawn, then read each test's result byte.
+/// Result byte: 0 = not run, $FF = skipped, bit 0 set = pass (other bits select which
+/// acceptable behavior), otherwise fail with an error code.
+pub fn run_accuracycoin(rom: &Path, table: &Path, json: Option<&str>, md: Option<&str>, png: Option<&str>) -> ExitCode {
+    let data = std::fs::read(rom).expect("read rom");
+    let mut nes = Nes::from_rom(&data).expect("load rom");
+    let tests: Vec<(String, String, u16)> = std::fs::read_to_string(table)
+        .expect("read table")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            Some((f.first()?.to_string(), f.get(1)?.to_string(), u16::from_str_radix(f.get(2)?, 16).ok()?))
+        })
+        .collect();
+    const RUNNING_ALL: u16 = 0x35;
+    const TEST_TALLY: u16 = 0x37;
+    const PASS_TALLY: u16 = 0x38;
+    let mut started = false;
+    let mut done_frames = 0;
+    for f in 0..20_000u32 {
+        nes.set_buttons(0, if (60..70).contains(&f) { nes_core::BUTTON_START } else { 0 });
+        nes.run_frame();
+        if nes.peek(RUNNING_ALL) != 0 {
+            started = true;
+        }
+        if started && nes.peek(RUNNING_ALL) == 0 && nes.peek(TEST_TALLY) != 0 {
+            done_frames += 1;
+            if done_frames > 30 {
+                println!("all tests finished after {f} frames");
+                break;
+            }
+        }
+    }
+    let mut pass = 0;
+    let mut total = 0;
+    let mut rows = Vec::new();
+    for (suite, name, addr) in &tests {
+        if *addr < 0x400 {
+            continue; // "DRAW" informational entries store on page 3
+        }
+        let v = nes.peek(*addr);
+        let status = match v {
+            0 => "NOT RUN".to_string(),
+            0xFF => "SKIPPED".to_string(),
+            v if v & 1 == 1 => "PASS".to_string(),
+            v => format!("FAIL (error {:X})", v >> 2),
+        };
+        total += 1;
+        if v != 0xFF && v & 1 == 1 {
+            pass += 1;
+        }
+        println!("{:<10} {:<28} {:<40} {}", if v & 1 == 1 && v != 0xFF { "PASS" } else { "-" }, suite, name, status);
+        rows.push((suite.clone(), name.clone(), status));
+    }
+    println!(
+        "\nAccuracyCoin: {pass}/{total} passed (ROM's own tally: {}/{})",
+        nes.peek(PASS_TALLY),
+        nes.peek(TEST_TALLY)
+    );
+    if let Some(p) = png {
+        let _ = save_png(&nes, p);
+    }
+    if let Some(j) = json {
+        let items: Vec<String> = rows
+            .iter()
+            .map(|(s, n, st)| {
+                format!(
+                    "    {{\"suite\": \"{}\", \"test\": \"{}\", \"status\": \"{}\", \"passed\": {}}}",
+                    json_escape(s),
+                    json_escape(n),
+                    json_escape(st),
+                    st == "PASS"
+                )
+            })
+            .collect();
+        let s = format!(
+            "{{\n  \"passed\": {pass},\n  \"total\": {total},\n  \"rom_tally_passed\": {},\n  \"rom_tally_total\": {},\n  \"tests\": [\n{}\n  ]\n}}\n",
+            nes.peek(PASS_TALLY),
+            nes.peek(TEST_TALLY),
+            items.join(",\n")
+        );
+        let _ = std::fs::write(j, s);
+    }
+    if let Some(m) = md {
+        let mut s = format!("# AccuracyCoin results\n\n**{pass} / {total} passed**\n\n| Suite | Test | Result |\n|---|---|---|\n");
+        for (su, n, st) in &rows {
+            s.push_str(&format!("| {su} | {n} | {st} |\n"));
+        }
+        let _ = std::fs::write(m, s);
+    }
+    ExitCode::SUCCESS
+}
+
 /// Run a fixed number of frames and compare the CRC32 of the final frame.
 pub fn run_frame_crc(path: &Path, frames: u32, expected: u32) -> TestResult {
     let mut res =

@@ -191,6 +191,11 @@ impl Ppu {
         self.prev_rendering_enabled = false;
     }
 
+    /// (ctrl, mask, v, t) for debugging tools.
+    pub fn debug_regs(&self) -> (u8, u8, u16, u16) {
+        (self.ctrl, self.mask, self.v, self.t)
+    }
+
     pub fn frame_buffer(&self) -> &[u16] {
         &self.frame
     }
@@ -356,7 +361,7 @@ impl Ppu {
             4 => {
                 if self.render_bits() && self.is_render_line() {
                     // Writes during rendering don't modify OAM but bump the high 6 bits.
-                    self.oam_addr = self.oam_addr.wrapping_add(4);
+                    self.oam_addr = self.oam_addr.wrapping_add(4) & 0xFC;
                 } else {
                     // Attribute bits 2-4 don't exist in OAM.
                     let v = if self.oam_addr & 3 == 2 { value & 0xE3 } else { value };
@@ -512,8 +517,11 @@ impl Ppu {
             }
             if !pre {
                 self.draw_pixel();
-                self.shift_lo <<= 1;
-                self.shift_hi <<= 1;
+                if self.rendering_enabled {
+                    // Shifters clock only while rendering; a 1 is shifted in at bit 0.
+                    self.shift_lo = (self.shift_lo << 1) | 1;
+                    self.shift_hi = (self.shift_hi << 1) | 1;
+                }
                 if rendering {
                     self.sprite_eval_dot();
                 }
@@ -557,8 +565,8 @@ impl Ppu {
         } else if dot <= 336 {
             self.load_tile(cart);
             if self.prev_rendering_enabled && (dot == 328 || dot == 336) {
-                self.shift_lo <<= 8;
-                self.shift_hi <<= 8;
+                self.shift_lo = (self.shift_lo << 8) | 0xFF;
+                self.shift_hi = (self.shift_hi << 8) | 0xFF;
                 self.increment_x();
             }
         } else if dot == 337 || dot == 339 {
@@ -581,8 +589,8 @@ impl Ppu {
             1 => {
                 self.prev_palette = self.cur_palette;
                 self.cur_palette = self.tile_palette;
-                self.shift_lo |= self.tile_lo as u16;
-                self.shift_hi |= self.tile_hi as u16;
+                self.shift_lo = (self.shift_lo & 0xFF00) | self.tile_lo as u16;
+                self.shift_hi = (self.shift_hi & 0xFF00) | self.tile_hi as u16;
                 let a = self.nt_addr();
                 self.nt_byte = self.fetch(cart, a);
                 let table = if self.ctrl & 0x10 != 0 { 0x1000 } else { 0 };
@@ -717,7 +725,9 @@ impl Ppu {
                 if self.sprite_in_range {
                     self.sprite_addr_l += 1;
                     self.sec_oam_addr += 1;
-                    if self.sprite_addr_h == 0 {
+                    // "Sprite zero" is whichever sprite is processed first (at dot 66),
+                    // not necessarily OAM entry 0 (misaligned / non-zero OAMADDR).
+                    if dot == 66 {
                         self.sprite0_added = true;
                     }
                     if self.sec_oam_addr & 3 == 0 {
@@ -729,7 +739,9 @@ impl Ppu {
                         }
                     }
                 } else {
+                    // Y out of range: OAMADDR += 4 then & $FC (re-aligns a misaligned OAMADDR).
                     self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
+                    self.sprite_addr_l = 0;
                     if self.sprite_addr_h == 0 {
                         self.oam_copy_done = true;
                     }
@@ -754,7 +766,8 @@ impl Ppu {
                         }
                     }
                 } else {
-                    // Hardware bug: both the sprite index and the byte index advance.
+                    // Hardware bug: both the sprite index and the byte index advance
+                    // (no carry between them; matches blargg's sprite_overflow_tests).
                     self.sprite_addr_h = (self.sprite_addr_h + 1) & 0x3F;
                     self.sprite_addr_l = (self.sprite_addr_l + 1) & 3;
                     if self.sprite_addr_h == 0 {

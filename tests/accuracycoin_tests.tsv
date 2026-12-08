@@ -1,0 +1,153 @@
+# Derived from AccuracyCoin.asm (MIT License, (c) 2025 Chris Siebert): suite, test name, result address
+CPUBehavior	ROM is not writable	0405
+CPUBehavior	RAM Mirroring	0403
+CPUBehavior	PC Wraparound	044D
+CPUBehavior	The Decimal Flag	0474
+CPUBehavior	The B Flag	0475
+CPUBehavior	Dummy read cycles	0406
+CPUBehavior	Dummy write cycles	0407
+CPUBehavior	Open Bus	0408
+CPUBehavior	All NOP instructions	047D
+CPUInstructions	Absolute Indexed	046E
+CPUInstructions	Zero Page Indexed	046F
+CPUInstructions	Indirect	0470
+CPUInstructions	Indirect, X	0471
+CPUInstructions	Indirect, Y	0472
+CPUInstructions	Relative	0473
+UnofficialOps_SLO	$03   SLO Indirect  X	0409
+UnofficialOps_SLO	$07   SLO ZeroPage	040A
+UnofficialOps_SLO	$0F   SLO Absolute	040B
+UnofficialOps_SLO	$13   SLO Indirect  Y	040C
+UnofficialOps_SLO	$17   SLO ZeroPage  X	040D
+UnofficialOps_SLO	$1B   SLO Absolute  Y	040E
+UnofficialOps_SLO	$1F   SLO Absolute  X	040F
+UnofficialOps_RLA	$23   RLA Indirect  X	0419
+UnofficialOps_RLA	$27   RLA ZeroPage	041A
+UnofficialOps_RLA	$2F   RLA Absolute	041B
+UnofficialOps_RLA	$33   RLA Indirect  Y	041C
+UnofficialOps_RLA	$37   RLA ZeroPage  X	041D
+UnofficialOps_RLA	$3B   RLA Absolute  Y	041E
+UnofficialOps_RLA	$3F   RLA Absolute  X	041F
+UnofficialOps_SRE	$43   SRE Indirect  X	0420
+UnofficialOps_SRE	$47   SRE ZeroPage	047F
+UnofficialOps_SRE	$4F   SRE Absolute	0422
+UnofficialOps_SRE	$53   SRE Indirect  Y	0423
+UnofficialOps_SRE	$57   SRE ZeroPage  X	0424
+UnofficialOps_SRE	$5B   SRE Absolute  Y	0425
+UnofficialOps_SRE	$5F   SRE Absolute  X	0426
+UnofficialOps_RRA	$63   RRA Indirect  X	0427
+UnofficialOps_RRA	$67   RRA ZeroPage	0428
+UnofficialOps_RRA	$6F   RRA Absolute	0429
+UnofficialOps_RRA	$73   RRA Indirect  Y	042A
+UnofficialOps_RRA	$77   RRA ZeroPage  X	042B
+UnofficialOps_RRA	$7B   RRA Absolute  Y	042C
+UnofficialOps_RRA	$7F   RRA Absolute  X	042D
+UnofficialOps__AX	$83   SAX Indirect  X	042E
+UnofficialOps__AX	$87   SAX ZeroPage	042F
+UnofficialOps__AX	$8F   SAX Absolute	0430
+UnofficialOps__AX	$97   SAX ZeroPage  Y	0431
+UnofficialOps__AX	$A3   LAX Indirect  X	0432
+UnofficialOps__AX	$A7   LAX ZeroPage	0433
+UnofficialOps__AX	$AF   LAX Absolute	0434
+UnofficialOps__AX	$B3   LAX Indirect  Y	0435
+UnofficialOps__AX	$B7   LAX ZeroPage  Y	0436
+UnofficialOps__AX	$BF   LAX Absolute  Y	0437
+UnofficialOps_DCP	$C3   DCP Indirect  X	0438
+UnofficialOps_DCP	$C7   DCP ZeroPage	0439
+UnofficialOps_DCP	$CF   DCP Absolute	043A
+UnofficialOps_DCP	$D3   DCP Indirect  Y	043B
+UnofficialOps_DCP	$D7   DCP ZeroPage  X	043C
+UnofficialOps_DCP	$DB   DCP Absolute  Y	043D
+UnofficialOps_DCP	$DF   DCP Absolute  X	043E
+UnofficialOps_ISC	$E3   ISC Indirect  X	043F
+UnofficialOps_ISC	$E7   ISC ZeroPage	0440
+UnofficialOps_ISC	$EF   ISC Absolute	0441
+UnofficialOps_ISC	$F3   ISC Indirect  Y	0442
+UnofficialOps_ISC	$F7   ISC ZeroPage  X	0443
+UnofficialOps_ISC	$FB   ISC Absolute  Y	0444
+UnofficialOps_ISC	$FF   ISC Absolute  X	0445
+UnofficialOps_SH_	$93   SHA Indirect  Y	0446
+UnofficialOps_SH_	$9F   SHA Absolute  Y	0447
+UnofficialOps_SH_	$9B   SHS Absolute  Y	0448
+UnofficialOps_SH_	$9C   SHY Absolute  X	0449
+UnofficialOps_SH_	$9E   SHX Absolute  Y	044A
+UnofficialOps_SH_	$BB   LAE Absolute  Y	044B
+UnofficialOps_Immediates	$0B   ANC Immediate	0410
+UnofficialOps_Immediates	$2B   ANC Immediate	0411
+UnofficialOps_Immediates	$4B   ASR Immediate	0412
+UnofficialOps_Immediates	$6B   ARR Immediate	0413
+UnofficialOps_Immediates	$8B   ANE Immediate	0414
+UnofficialOps_Immediates	$AB   LXA Immediate	0415
+UnofficialOps_Immediates	$CB   AXS Immediate	0416
+UnofficialOps_Immediates	$EB   SBC Immediate	0417
+CPUInterrupts	Interrupt flag latency	0461
+CPUInterrupts	NMI Overlap BRK	0462
+CPUInterrupts	NMI Overlap IRQ	0463
+DMATests	DMA + Open Bus	046C
+DMATests	DMA + $2002 Read	0488
+DMATests	DMA + $2007 Read	044C
+DMATests	DMA + $2007 Write	044F
+DMATests	DMA + $4015 Read	045D
+DMATests	DMA + $4016 Read	045E
+DMATests	DMC DMA Bus Conflicts	046B
+DMATests	DMC DMA + OAM DMA	0477
+DMATests	Explicit DMA Abort	0479
+DMATests	Implicit DMA Abort	0478
+APUTiming	Length Counter	0465
+APUTiming	Length Table	0466
+APUTiming	Frame Counter IRQ	0467
+APUTiming	Frame Counter 4-step	0468
+APUTiming	Frame Counter 5-step	0469
+APUTiming	Delta Modulation Channel	046A
+APUTiming	APU Register Activation	045C
+APUTiming	Controller Strobing	045F
+APUTiming	Controller Clocking	047A
+CPUBehavior2	Instruction Timing	0460
+CPUBehavior2	Implied Dummy Reads	046D
+CPUBehavior2	Branch Dummy Reads	048B
+CPUBehavior2	JSR Edge Cases	047C
+CPUBehavior2	Internal Data Bus	0490
+CPUBehavior2	DMA Landing on Write	0496
+CPUBehavior2	DMC Reload Timing	0497
+CPUBehavior2	DMC Playback Rate	0498
+PowerOnState	PPU Reset Flag	03FF
+PowerOnState	CPU RAM	03FF
+PowerOnState	CPU Registers	03FF
+PowerOnState	PPU RAM	03FF
+PowerOnState	Palette RAM	03FF
+PPUBehavior	CHR ROM is not writable	0485
+PPUBehavior	PPU Register Mirroring	0404
+PPUBehavior	PPU Register Open Bus	044E
+PPUBehavior	PPU Read Buffer	0476
+PPUBehavior	Palette RAM Quirks	047E
+PPUTiming	VBlank beginning	0450
+PPUTiming	VBlank end	0451
+PPUTiming	NMI Control	0452
+PPUTiming	NMI Timing	0453
+PPUTiming	NMI Suppression	0454
+PPUTiming	NMI at VBlank end	0455
+PPUTiming	NMI disabled at VBlank	0456
+SpriteZeroHits	Sprite overflow behavior	0459
+SpriteZeroHits	Sprite 0 Hit behavior	0457
+SpriteZeroHits	$2002 flag timing	048D
+SpriteZeroHits	Suddenly Resize Sprite	0489
+SpriteZeroHits	Misaligned OAM DMA	0494
+SpriteZeroHits	Arbitrary Sprite zero	0458
+SpriteZeroHits	Misaligned OAM behavior	045A
+SpriteZeroHits	OAM Corruption	047B
+PPUMisc	t Register Quirks	0482
+PPUMisc	Address $2004 behavior	045B
+PPUMisc	INC $4014	0480
+PPUMisc	Rendering Flag Behavior	0486
+PPUMisc	$2007 read w/ rendering	048A
+PPUMisc	$2004 Stress Test	048C
+PPUMisc	$2007 Stress Test	048E
+AdvancedBGEval	Attributes As Tiles	0481
+AdvancedBGEval	Stale BG Shift Registers	0483
+AdvancedBGEval	BG Serial In	0487
+AdvancedBGEval	ALE + Read	0491
+AdvancedBGEval	Hybrid Addresses	0492
+AdvancedSpriteEval	Sprites On Scanline 0	0484
+AdvancedSpriteEval	Stale Sprite Shift Regs	048F
+AdvancedSpriteEval	Frozen OAM2 Increment	0493
+AdvancedSpriteEval	Misaligned OAM2 Address	0495

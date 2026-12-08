@@ -52,6 +52,43 @@ fn main() -> ExitCode {
             flag_value(&args, "--md").as_deref(),
             flag_value(&args, "--filter").as_deref(),
         ),
+        "accuracycoin" if args.len() >= 3 => runner::run_accuracycoin(
+            std::path::Path::new(&args[1]),
+            std::path::Path::new(&args[2]),
+            flag_value(&args, "--json").as_deref(),
+            flag_value(&args, "--md").as_deref(),
+            flag_value(&args, "--png").as_deref(),
+        ),
+        "info" if args.len() >= 3 => {
+            let data = std::fs::read(&args[1]).expect("read rom");
+            let mut nes = Nes::from_rom(&data).expect("load");
+            let frames: u32 = args[2].parse().unwrap_or(60);
+            if let Some(n) = flag_value(&args, "--trace").and_then(|s| s.parse::<u32>().ok()) {
+                let mut last = Vec::new();
+                for _ in 0..n {
+                    let s = nes.cpu_state();
+                    last.push(format!("{:04X} op={:02X} a={:02X} x={:02X} y={:02X} p={:02X} sp={:02X} cyc={} sl={} dot={}", s.pc, nes.peek(s.pc), s.a, s.x, s.y, s.p, s.sp, s.cycles, nes.ppu.scanline, nes.ppu.dot));
+                    if last.len() > 60 { last.remove(0); }
+                    nes.step();
+                    let until = flag_value(&args, "--until-pc").and_then(|s| u16::from_str_radix(&s, 16).ok());
+                    if until.map_or(nes.peek(nes.pc) == 0x00, |u| nes.pc == u) {
+                        println!("stopped: pc={:04X} apu_irq={} cart_irq={} $4015={:02X}", nes.pc, nes.apu.irq(), nes.cart.irq(), nes.apu.peek_status());
+                        break;
+                    }
+                }
+                for l in &last { println!("{l}"); }
+                return ExitCode::SUCCESS;
+            }
+            for f in 0..frames {
+                nes.run_frame();
+                if f % (frames / 10).max(1) == 0 || f + 1 == frames {
+                    let (c, m, v, t) = nes.ppu.debug_regs();
+                    let s = nes.cpu_state();
+                    println!("frame {f:5} pc={:04X} a={:02X} x={:02X} y={:02X} p={:02X} sp={:02X} ctrl={c:02X} mask={m:02X} v={v:04X} t={t:04X} jam={}", s.pc, s.a, s.x, s.y, s.p, s.sp, nes.jammed);
+                }
+            }
+            ExitCode::SUCCESS
+        }
         "scan" if args.len() >= 2 => runner::scan_dir(
             std::path::Path::new(&args[1]),
             flag_value(&args, "--frames").and_then(|s| s.parse().ok()).unwrap_or(600),
