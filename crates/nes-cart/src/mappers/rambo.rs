@@ -1,9 +1,10 @@
 use super::hv_mirroring;
-use crate::{CartBase, Mapper, RomInfo};
+use crate::{CartBase, Mapper, NtSource, RomInfo};
 pub(super) struct Rambo {
     base: CartBase,
     select: u8,
     banks: [u8; 16],
+    upper_nt: [u8; 4],
     a12_high: bool,
     low_m2: u8,
     latch: u8,
@@ -23,10 +24,11 @@ impl Rambo {
         let mut banks = [0; 16];
         banks[7] = 1;
         banks[15] = base.prg_banks_8k().wrapping_sub(2) as u8;
-        Self {
+        let mut cart = Self {
             base,
             select: 0,
             banks,
+            upper_nt: [0; 4],
             a12_high: false,
             low_m2: 0,
             latch: 0,
@@ -37,7 +39,11 @@ impl Rambo {
             divide: 0,
             delay: 0,
             pending: false,
+        };
+        if i.mapper == 158 {
+            cart.sync();
         }
+        cart
     }
     fn sync(&mut self) {
         let r = &self.banks;
@@ -51,9 +57,25 @@ impl Rambo {
             [r[0] & !1, r[0] | 1, r[1] & !1, r[1] | 1]
         };
         for (i, b) in first.iter().chain(&r[2..6]).enumerate() {
-            self.base
-                .set_chr_1k(i ^ ((self.select as usize >> 5) & 4), *b as isize);
+            let slot = i ^ ((self.select as usize >> 5) & 4);
+            let mut bank = *b;
+            if self.base.mapper_id == 158 {
+                // CHR A17 drives CIRAM A10 even for accesses to $3000-$3EFF.
+                if slot < 4 {
+                    self.base.set_nametable(slot, NtSource::Ciram(bank >> 7));
+                } else {
+                    self.upper_nt[slot - 4] = bank >> 7;
+                }
+                bank &= 0x7f;
+            }
+            self.base.set_chr_1k(slot, bank as isize);
         }
+    }
+    fn upper_nt_offset(&self, addr: u16) -> Option<usize> {
+        (self.base.mapper_id == 158 && (0x3000..0x3f00).contains(&addr)).then(|| {
+            let page = self.upper_nt[(addr as usize >> 10) & 3];
+            (page as usize) * 0x400 + (addr as usize & 0x3ff)
+        })
     }
     fn tick(&mut self) {
         self.count = if self.reload {
@@ -77,7 +99,7 @@ impl Mapper for Rambo {
         &mut self.base
     }
     fn name(&self) -> &'static str {
-        "Tengen RAMBO-1"
+        if self.base.mapper_id == 158 { "Tengen 800037" } else { "Tengen RAMBO-1" }
     }
     fn cpu_write(&mut self, a: u16, v: u8) {
         if a < 0x8000 {
@@ -92,7 +114,7 @@ impl Mapper for Rambo {
                 self.banks[(self.select & 15) as usize] = v;
                 self.sync();
             }
-            0xa000 => self.base.set_mirroring(hv_mirroring(v)),
+            0xa000 if self.base.mapper_id != 158 => self.base.set_mirroring(hv_mirroring(v)),
             0xc000 => self.latch = v,
             0xc001 => {
                 self.reload = true;
@@ -106,6 +128,22 @@ impl Mapper for Rambo {
             }
             0xe001 => self.enabled = true,
             _ => {}
+        }
+    }
+    fn ppu_peek(&self, addr: u16) -> u8 {
+        match self.upper_nt_offset(addr) {
+            Some(offset) => self.base.ciram[offset],
+            None => self.base.ppu_read(addr),
+        }
+    }
+    fn ppu_read(&mut self, addr: u16) -> u8 {
+        self.ppu_peek(addr)
+    }
+    fn ppu_write(&mut self, addr: u16, value: u8) {
+        if let Some(offset) = self.upper_nt_offset(addr) {
+            self.base.ciram[offset] = value;
+        } else {
+            self.base.ppu_write(addr, value);
         }
     }
     fn ppu_bus_address(&mut self, a: u16) {

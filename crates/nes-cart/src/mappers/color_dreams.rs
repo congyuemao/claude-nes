@@ -1,11 +1,15 @@
-//! Color Dreams (11).
+//! Color Dreams (11) and AGCI 50282 (144).
 use super::discrete::Discrete;
 use crate::RomInfo;
 
 pub(super) fn new(info: &RomInfo) -> Discrete {
-    Discrete::new(info, "Color Dreams", |base, addr, value| {
+    let name = if info.mapper == 144 { "AGCI 50282" } else { "Color Dreams" };
+    Discrete::new(info, name, |base, addr, value| {
         if addr >= 0x8000 {
-            let data = if base.submapper == 2 {
+            let data = if base.mapper_id == 144 {
+                // On D0 the PRG ROM wins even when the CPU drives a zero.
+                base.bus_conflict(addr, value | 1)
+            } else if base.submapper == 2 {
                 base.bus_conflict(addr, value)
             } else {
                 value

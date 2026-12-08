@@ -28,6 +28,10 @@ pub struct CartBase {
     pub chr_is_ram: bool,
     pub prg_ram: Vec<u8>,
     pub battery: bool,
+    /// Battery-backed part of `prg_ram` (volatile RAM comes first, e.g. SOROM's second
+    /// 8 KiB bank is the one with the battery).
+    pub battery_offset: usize,
+    pub battery_len: usize,
     pub ciram: Vec<u8>,
     pub prg_map: [usize; 4],
     pub prg_ram_offset: usize,
@@ -61,6 +65,12 @@ impl CartBase {
             prg_rom: info.prg_rom.clone(),
             chr,
             chr_is_ram,
+            battery_offset: info.prg_ram_size.min(prg_ram.len()),
+            battery_len: if info.battery {
+                info.prg_nvram_size.min(prg_ram.len().saturating_sub(info.prg_ram_size))
+            } else {
+                0
+            },
             prg_ram,
             battery: info.battery,
             ciram: vec![0u8; ciram_size],

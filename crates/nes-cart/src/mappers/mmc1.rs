@@ -2,6 +2,35 @@
 use super::mmc_mirroring;
 use crate::{CartBase, Mapper, RomInfo};
 
+/// NES-EVENT switches A through D in bits 0 through 3 (1 = closed).
+/// All open gives 0x2000_0000 M2 cycles, about five minutes on NTSC.
+pub const NWC_DIP_SWITCHES: u8 = 0;
+
+#[derive(Default)]
+struct EventTimer {
+    running: bool,
+    unlocked: bool,
+    cycles: u32,
+}
+
+impl EventTimer {
+    const LIMIT: u32 = 0x2000_0000 | ((NWC_DIP_SWITCHES as u32 & 15) << 25);
+
+    fn set_reset(&mut self, reset: bool) {
+        if reset {
+            self.unlocked |= self.running;
+            self.cycles = 0;
+        }
+        self.running = !reset;
+    }
+
+    fn clock(&mut self) {
+        if self.running && self.cycles < Self::LIMIT {
+            self.cycles += 1;
+        }
+    }
+}
+
 pub(super) struct Mmc1 {
     base: CartBase,
     shift: u8,
@@ -13,26 +42,32 @@ pub(super) struct Mmc1 {
     inhibit: u8,
     chr_controls_cpu: bool,
     snrom: bool,
+    event: Option<EventTimer>,
 }
 
 impl Mmc1 {
     pub(super) fn new(info: &RomInfo) -> Self {
-        let base = CartBase::new(info);
-        let snrom = base.chr.len() == 0x2000
+        let event = info.mapper == 105;
+        let mut base = CartBase::new(info);
+        if event {
+            base.prg_ram.resize(0x2000, 0);
+        }
+        let snrom = !event && base.chr.len() == 0x2000
             && base.prg_ram.len() == 0x2000
             && base.prg_rom.len() <= 0x40000
             && info.submapper != 5;
-        let chr_controls_cpu = snrom || base.prg_ram.len() > 0x2000 || base.prg_rom.len() > 0x40000;
+        let chr_controls_cpu = event || snrom || base.prg_ram.len() > 0x2000 || base.prg_rom.len() > 0x40000;
         let mut board = Self {
             base,
             shift: 0x10,
             control: 0x0c,
-            chr: [0; 2],
+            chr: [if event { 0x10 } else { 0 }; 2],
             prg: 0,
             ppu_a12: false,
             inhibit: 0,
             chr_controls_cpu,
             snrom,
+            event: event.then(EventTimer::default),
         };
         board.sync();
         board
@@ -40,31 +75,28 @@ impl Mmc1 {
 
     fn sync_cpu(&mut self) {
         let pins = self.chr[usize::from(self.control & 0x10 != 0 && self.ppu_a12)];
+        if let Some(timer) = &mut self.event {
+            timer.set_reset(pins & 0x10 != 0);
+            self.base.prg_ram_enabled = self.prg & 0x10 == 0;
+            if !timer.unlocked {
+                self.base.set_prg_32k(0);
+            } else if pins & 8 == 0 {
+                self.base.set_prg_32k(((pins >> 1) & 3) as isize);
+            } else {
+                self.map_prg(8, 7, 15);
+            }
+            return;
+        }
         let outer = if self.base.prg_rom.len() > 0x40000 {
             pins & 0x10
         } else {
             0
         };
-        let bank = (outer | (self.prg & 15)) as isize;
         if self.base.submapper == 5 {
             self.base.set_prg_32k(0);
         } else {
-            match (self.control >> 2) & 3 {
-                0 | 1 => self.base.set_prg_32k(bank >> 1),
-                2 => {
-                    self.base.set_prg_16k(0, outer as isize);
-                    self.base.set_prg_16k(1, bank);
-                }
-                _ => {
-                    self.base.set_prg_16k(0, bank);
-                    let fixed = if self.base.prg_rom.len() > 0x40000 {
-                        (outer | 15) as isize
-                    } else {
-                        -1
-                    };
-                    self.base.set_prg_16k(1, fixed);
-                }
-            }
+            let last = if self.base.prg_rom.len() > 0x40000 { (outer | 15) as isize } else { -1 };
+            self.map_prg(outer, 15, last);
         }
         let ram_bank = if self.base.prg_ram.len() > 0x4000 {
             (pins >> 2) & 3 // SXROM
@@ -75,10 +107,28 @@ impl Mmc1 {
         self.base.prg_ram_enabled = self.prg & 0x10 == 0 && !(self.snrom && pins & 0x10 != 0);
     }
 
+    fn map_prg(&mut self, first: u8, mask: u8, last: isize) {
+        let bank = (first | (self.prg & mask)) as isize;
+        match (self.control >> 2) & 3 {
+            0 | 1 => self.base.set_prg_32k(bank >> 1),
+            2 => {
+                self.base.set_prg_16k(0, first as isize);
+                self.base.set_prg_16k(1, bank);
+            }
+            _ => {
+                self.base.set_prg_16k(0, bank);
+                self.base.set_prg_16k(1, last);
+            }
+        }
+    }
+
     fn sync(&mut self) {
         self.sync_cpu();
         self.base.set_mirroring(mmc_mirroring(self.control));
-        if self.control & 0x10 == 0 {
+        if self.event.is_some() {
+            // The CHR address outputs feed the timer and PRG chips. CHR RAM is fixed.
+            self.base.set_chr_8k(0);
+        } else if self.control & 0x10 == 0 {
             self.base.set_chr_8k((self.chr[0] >> 1) as isize);
         } else {
             self.base.set_chr_4k(0, self.chr[0] as isize);
@@ -95,7 +145,7 @@ impl Mapper for Mmc1 {
         &mut self.base
     }
     fn name(&self) -> &'static str {
-        "MMC1"
+        if self.event.is_some() { "NES-EVENT" } else { "MMC1" }
     }
 
     fn cpu_write(&mut self, addr: u16, value: u8) {
@@ -134,6 +184,13 @@ impl Mapper for Mmc1 {
 
     fn cpu_clock(&mut self) {
         self.inhibit = self.inhibit.saturating_sub(1);
+        if let Some(timer) = &mut self.event {
+            timer.clock();
+        }
+    }
+
+    fn irq(&self) -> bool {
+        self.event.as_ref().is_some_and(|timer| timer.cycles == EventTimer::LIMIT)
     }
 
     fn ppu_bus_address(&mut self, addr: u16) {
@@ -149,9 +206,12 @@ impl Mapper for Mmc1 {
     fn reset(&mut self, soft: bool) {
         // The console's reset button is not wired to the MMC1. Software resets
         // the serial port with D7. Power-on selects a bootable fixed upper bank.
-        if !soft {
+        if !soft || self.event.is_some() {
             self.control = 0x0c;
-            self.chr = [0; 2];
+            self.chr = [if self.event.is_some() { 0x10 } else { 0 }; 2];
+            if let Some(timer) = &mut self.event {
+                *timer = EventTimer::default();
+            }
             self.prg = 0;
             self.shift = 0x10;
             self.ppu_a12 = false;

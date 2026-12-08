@@ -98,17 +98,27 @@ impl RomInfo {
     }
 }
 
+/// Largest PRG+CHR size we accept (real boards stay far below this).
+pub const MAX_ROM_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Returns `usize::MAX` for sizes that cannot be valid (checked arithmetic, so a
+/// malformed header can never overflow on 32-bit targets such as wasm32).
 fn nes2_rom_size(lsb: u8, msb_nibble: u8, unit: usize) -> usize {
-    if msb_nibble == 0x0F {
+    let bytes: u64 = if msb_nibble == 0x0F {
         // Exponent-multiplier notation: EEEEEEMM
         let exp = (lsb >> 2) as u32;
-        let mul = (lsb & 3) as usize * 2 + 1;
-        if exp >= 40 {
-            return usize::MAX;
+        let mul = (lsb & 3) as u64 * 2 + 1;
+        match 1u64.checked_shl(exp).and_then(|v| v.checked_mul(mul)) {
+            Some(v) => v,
+            None => return usize::MAX,
         }
-        (1usize << exp) * mul
     } else {
-        (((msb_nibble as usize) << 8) | lsb as usize) * unit
+        (((msb_nibble as u64) << 8) | lsb as u64) * unit as u64
+    };
+    if bytes > MAX_ROM_BYTES {
+        usize::MAX
+    } else {
+        bytes as usize
     }
 }
 
@@ -191,8 +201,9 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         }
         prg_size = h[4] as usize * 0x4000;
         chr_size = h[5] as usize * 0x2000;
-        // iNES 1.0 has no reliable RAM size info: give 8 KiB of PRG RAM by default.
-        prg_ram_size = 0x2000;
+        // iNES 1.0: byte 8 gives PRG RAM in 8 KiB units on clean headers (0 means 8 KiB,
+        // the de-facto default; dirty headers can't be trusted).
+        prg_ram_size = if !dirty && h[8] != 0 { h[8] as usize * 0x2000 } else { 0x2000 };
         if battery {
             prg_nvram_size = prg_ram_size;
             prg_ram_size = 0;
@@ -208,17 +219,20 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         };
     }
 
-    if prg_size == usize::MAX || chr_size == usize::MAX {
+    if prg_size == usize::MAX
+        || chr_size == usize::MAX
+        || (prg_size as u64 + chr_size as u64) > MAX_ROM_BYTES
+    {
         return Err(RomError::Unsupported("absurd ROM size in header".into()));
     }
 
     let mut offset = 16usize;
     let trainer = if has_trainer {
         let t = data.get(offset..offset + 512).map(|s| s.to_vec());
-        offset += 512;
         if t.is_none() {
-            warnings.push("trainer flag set but file too short".into());
+            return Err(RomError::Truncated { expected: 512, actual: data.len().saturating_sub(offset) });
         }
+        offset += 512;
         t
     } else {
         None
@@ -369,6 +383,30 @@ mod tests {
         h[12..16].copy_from_slice(b"Dude");
         let rom = parse(&h).unwrap();
         assert_eq!(rom.mapper, 4);
+    }
+
+    #[test]
+    fn malformed_headers_are_rejected_not_panicking() {
+        // Trainer flag with no trainer bytes.
+        let mut h = vec![b'N', b'E', b'S', 0x1A, 1, 0, 0x04, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(parse(&h).is_err());
+        // NES 2.0 exponent notation with an absurd exponent (2^63 * 3).
+        h[6] = 0;
+        h[7] = 0x08;
+        h[4] = 0xFF;
+        h[9] = 0x0F;
+        assert!(parse(&h).is_err());
+        // Tiny file declaring 4 MiB of PRG: tolerated as a truncated dump only up to the cap.
+        let mut t = vec![b'N', b'E', b'S', 0x1A, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        t.resize(16 + 0x4000, 0);
+        let _ = parse(&t);
+    }
+
+    #[test]
+    fn ines_byte8_prg_ram_size() {
+        let mut h = header(2, 1, 0x10, 0x00);
+        h[8] = 4;
+        assert_eq!(parse(&h).unwrap().total_prg_ram(), 0x8000);
     }
 
     #[test]

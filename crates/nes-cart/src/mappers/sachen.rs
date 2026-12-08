@@ -29,6 +29,29 @@ impl Sachen {
     }
     fn sync(&mut self) {
         let r = &self.regs;
+        if self.base.mapper_id == 141 {
+            let simple = r[7] & 1 != 0;
+            if !self.base.chr_is_ram {
+                for slot in 0..4 {
+                    let reg = r[if simple { 0 } else { slot }];
+                    // PPU A11 bypasses the 8259A and feeds CHR A11 directly.
+                    let bank = (r[4] << 4) | (reg << 1) | (slot as u8 & 1);
+                    self.base.set_chr_2k(slot, bank as isize);
+                }
+            }
+            self.base.set_prg_32k(r[5] as isize);
+            match if simple { 0 } else { r[7] >> 1 } {
+                0 => self.base.set_mirroring(Mirroring::Vertical),
+                1 => self.base.set_mirroring(Mirroring::Horizontal),
+                2 => {
+                    for slot in 0..4 {
+                        self.base.set_nametable(slot, NtSource::Ciram(u8::from(slot != 0)));
+                    }
+                }
+                _ => self.base.set_mirroring(Mirroring::SingleScreenA),
+            }
+            return;
+        }
         let chr = if self.base.mapper_id == 150 {
             ((r[4] & 1) << 2) | (r[6] & 3)
         } else {
@@ -53,7 +76,7 @@ impl Sachen {
             let upper = (self.stage ^ if self.invert { 255 } else { 0 }) & 0xf0;
             return (upper | self.acc & 15).rotate_left(2);
         }
-        if self.base.mapper_id != 147 && a & 0xc101 == 0x4101 {
+        if matches!(self.base.mapper_id, 150 | 243) && a & 0xc101 == 0x4101 {
             return (b & !7) | self.regs[self.index];
         }
         self.base.cpu_read(a, b)
@@ -67,10 +90,10 @@ impl Mapper for Sachen {
         &mut self.base
     }
     fn name(&self) -> &'static str {
-        if self.base.mapper_id == 147 {
-            "Sachen TCU-01 / JV001"
-        } else {
-            "Sachen 74LS374N"
+        match self.base.mapper_id {
+            141 => "Sachen 8259A",
+            147 => "Sachen TCU-01 / JV001",
+            _ => "Sachen 74LS374N",
         }
     }
     fn cpu_read(&mut self, a: u16, b: u8) -> u8 {

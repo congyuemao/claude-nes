@@ -85,16 +85,33 @@ pub trait Mapper: Send {
     /// Battery-backed RAM contents to persist, if any.
     fn battery_ram(&self) -> Option<&[u8]> {
         let b = self.base();
-        if b.battery && !b.prg_ram.is_empty() {
-            Some(&b.prg_ram)
-        } else {
+        if !b.battery {
+            return None;
+        }
+        // Boards may resize prg_ram after construction; fall back to all of it.
+        if b.battery_len > 0 {
+            if let Some(s) = b.prg_ram.get(b.battery_offset..b.battery_offset + b.battery_len) {
+                return Some(s);
+            }
+        }
+        if b.prg_ram.is_empty() {
             None
+        } else {
+            Some(&b.prg_ram)
         }
     }
 
+    /// Accepts either just the battery-backed bank or a legacy save of all PRG RAM.
     fn load_battery_ram(&mut self, data: &[u8]) {
         let b = self.base_mut();
-        let n = data.len().min(b.prg_ram.len());
-        b.prg_ram[..n].copy_from_slice(&data[..n]);
+        let fits = b.battery_offset + b.battery_len <= b.prg_ram.len();
+        if b.battery_len > 0 && fits && data.len() != b.prg_ram.len() {
+            let n = data.len().min(b.battery_len);
+            let off = b.battery_offset;
+            b.prg_ram[off..off + n].copy_from_slice(&data[..n]);
+        } else {
+            let n = data.len().min(b.prg_ram.len());
+            b.prg_ram[..n].copy_from_slice(&data[..n]);
+        }
     }
 }

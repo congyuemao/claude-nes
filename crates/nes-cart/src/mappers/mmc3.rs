@@ -9,6 +9,9 @@ enum Board {
     Txsrom,
     Tqrom,
     Dxrom,
+    PalZz,
+    NesQj,
+    Txc,
 }
 
 #[derive(Default)]
@@ -69,6 +72,7 @@ pub(super) struct Mmc3 {
     board: Board,
     select: u8,
     regs: [u8; 8],
+    outer: u8,
     // Unwrapped CHR pin values, including TxSROM/TQROM chip selects.
     chr_pages: [u8; 8],
     chr_ram: Vec<u8>,
@@ -82,6 +86,9 @@ impl Mmc3 {
     pub(super) fn new(info: &RomInfo) -> Self {
         let board = match (info.mapper, info.submapper) {
             (4, 1) => Board::Mmc6,
+            (37, _) => Board::PalZz,
+            (47, _) => Board::NesQj,
+            (189, _) => Board::Txc,
             (118, _) => Board::Txsrom,
             (119, _) => Board::Tqrom,
             (76 | 88 | 95 | 154 | 206, _) => Board::Dxrom,
@@ -103,6 +110,7 @@ impl Mmc3 {
             board,
             select: 0,
             regs: Self::POWER_ON_BANKS,
+            outer: 0,
             chr_pages: [0; 8],
             chr_ram: if board == Board::Tqrom {
                 vec![0; 0x2000]
@@ -121,14 +129,26 @@ impl Mmc3 {
 
     fn sync_banks(&mut self) {
         let r = self.regs;
-        if self.base.mapper_id == 206 && self.base.submapper == 1 {
+        if self.board == Board::Txc {
+            self.base.set_prg_32k(self.outer as isize);
+        } else if self.base.mapper_id == 206 && self.base.submapper == 1 {
             self.base.set_prg_32k(0);
         } else {
             let swap = if self.select & 0x40 == 0 { 0 } else { 2 };
-            self.base.set_prg_8k(swap, r[6] as isize);
-            self.base.set_prg_8k(1, r[7] as isize);
-            self.base.set_prg_8k(swap ^ 2, -2);
-            self.base.set_prg_8k(3, -1);
+            // Include the MMC3's fixed banks in the selected outer block.
+            let (block, mask): (isize, isize) = match self.board {
+                Board::PalZz => match self.outer & 7 {
+                    0..=2 => (0, 7),
+                    3 => (8, 7),
+                    4..=6 => (16, 15),
+                    _ => (24, 7),
+                },
+                Board::NesQj => (isize::from(self.outer & 1) << 4, 15),
+                _ => (0, -1),
+            };
+            for (slot, bank) in [(swap, r[6] as isize), (1, r[7] as isize), (swap ^ 2, -2), (3, -1)] {
+                self.base.set_prg_8k(slot, block | (bank & mask));
+            }
         }
 
         if self.base.mapper_id == 76 {
@@ -153,6 +173,8 @@ impl Mmc3 {
             let slot = i ^ swap;
             self.chr_pages[slot] = bank;
             let rom_bank = match self.board {
+                Board::PalZz => (bank & 0x7f) | ((self.outer & 4) << 5),
+                Board::NesQj => (bank & 0x7f) | ((self.outer & 1) << 7),
                 Board::Txsrom => bank & 0x7f,
                 Board::Tqrom => bank & 0x3f,
                 Board::Dxrom if matches!(self.base.mapper_id, 88 | 154) && slot >= 4 => bank | 0x40,
@@ -210,6 +232,9 @@ impl Mmc3 {
     }
 
     fn read_cpu(&self, addr: u16, open_bus: u8) -> u8 {
+        if matches!(self.board, Board::PalZz | Board::NesQj | Board::Txc) && addr < 0x8000 {
+            return open_bus;
+        }
         if self.board == Board::Mmc6 && (0x6000..0x8000).contains(&addr) {
             if addr < 0x7000 || self.mmc6_protect & 0xa0 == 0 {
                 return open_bus;
@@ -258,6 +283,9 @@ impl Mapper for Mmc3 {
             Board::Txsrom => "TxSROM",
             Board::Tqrom => "TQROM",
             Board::Dxrom => "Namco 108",
+            Board::PalZz => "PAL-ZZ",
+            Board::NesQj => "NES-QJ",
+            Board::Txc => "TXC 01-22017",
         }
     }
 
@@ -274,6 +302,18 @@ impl Mapper for Mmc3 {
                 .set_mirroring(super::single_screen(value & 64 != 0));
         }
         match addr {
+            // Mapper 189 covers several board decodes. The original TXC
+            // board writes the upper nibble at $4120, clones use the lower one.
+            0x4020..=0x7fff if self.board == Board::Txc => {
+                self.outer = (value >> 4) | (value & 15);
+                self.sync_banks();
+            }
+            0x6000..=0x7fff if matches!(self.board, Board::PalZz | Board::NesQj) => {
+                if self.base.prg_ram_enabled && self.base.prg_ram_writable {
+                    self.outer = value;
+                    self.sync_banks();
+                }
+            }
             0x6000..=0x7fff if self.board == Board::Mmc6 => {
                 if addr >= 0x7000 && self.mmc6_permissions(addr) == 3 {
                     self.base.prg_ram[addr as usize & 0x3ff] = value;
@@ -348,8 +388,13 @@ impl Mapper for Mmc3 {
 
     fn reset(&mut self, soft: bool) {
         if soft {
+            if matches!(self.board, Board::PalZz | Board::NesQj) {
+                self.outer = 0;
+                self.sync_banks();
+            }
             return;
         }
+        self.outer = 0;
         self.select = 0;
         self.regs = Self::POWER_ON_BANKS;
         self.irq = ScanlineIrq {

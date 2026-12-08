@@ -341,6 +341,9 @@ impl Ppu {
                 let step = ((self.dot - 257) % 8).min(3) as usize;
                 self.sec_oam_addr = ((self.dot - 257) / 8) as usize * 4 + step;
                 self.oam_copybuffer = self.sec_oam[self.sec_oam_addr & 0x1F];
+            } else if self.dot >= 321 || self.dot == 0 {
+                // Between sprite fetches and the next evaluation the bus shows OAM2[0].
+                self.oam_copybuffer = self.sec_oam[0];
             }
             return self.oam_copybuffer;
         }
@@ -782,11 +785,9 @@ impl Ppu {
     fn prepare_sprite_slots(&mut self) {
         self.line_has_sprite = [false; 257];
         self.slot_count = 0;
-        // On the pre-render line no evaluation happened: secondary OAM holds stale data that
-        // never displays; fetch pattern $FF like hardware does for empty slots.
-        if self.scanline == self.prerender_line {
-            self.sec_count = 0;
-        }
+        // On the pre-render line no evaluation happened: the fetches below still use the
+        // stale secondary OAM from the last visible line (this matters for A12-clocked
+        // mapper IRQs), but nothing is loaded for display.
     }
 
     fn fetch_sprite_pattern(&mut self, cart: &mut dyn Mapper, i: usize, high: bool) {
@@ -798,12 +799,12 @@ impl Ppu {
         } else {
             (0xFF, 0xFF, 0xFF, 0xFF, false)
         };
-        let mut row = (line as i32 - y as i32).rem_euclid(256) as u16;
-        let height = if tall { 16 } else { 8 };
+        let height: u16 = if tall { 16 } else { 8 };
+        // Mask first: $2000 may switch sprite size between evaluation and this fetch.
+        let mut row = ((line as i32 - y as i32).rem_euclid(256) as u16) & (height - 1);
         if valid && attr & 0x80 != 0 {
-            row = (height - 1) - row;
+            row ^= height - 1;
         }
-        let row = row & (height - 1);
         let addr = if tall {
             let table = ((tile & 1) as u16) << 12;
             let mut t = (tile & 0xFE) as u16;

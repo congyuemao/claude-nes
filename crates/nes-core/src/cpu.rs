@@ -248,7 +248,9 @@ impl Nes {
             // "Interrupt flag latency" 9/A/B/E): IRQs are polled before cycle 2 and, only when
             // a page is crossed, again before cycle 4 - never before cycle 3. A successful
             // poll is latched even if the IRQ line drops before the later poll.
+            // The NMI edge latch follows the same poll points.
             let poll_before_cycle2 = self.prev_run_irq;
+            let nmi_before_cycle2 = self.prev_need_nmi;
             self.read(self.pc);
             let target = self.pc.wrapping_add(off as i16 as u16);
             if (target ^ self.pc) & 0xFF00 != 0 {
@@ -256,6 +258,7 @@ impl Nes {
                 self.prev_run_irq |= poll_before_cycle2;
             } else {
                 self.prev_run_irq = poll_before_cycle2;
+                self.prev_need_nmi = nmi_before_cycle2;
             }
             self.pc = target;
         }

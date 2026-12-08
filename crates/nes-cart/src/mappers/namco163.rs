@@ -46,6 +46,9 @@ impl Namco {
         // also saves the battery-backed 128-byte chip on boards with no WRAM.
         if chip == Chip::N163 {
             base.prg_ram.resize(external + 128, 0);
+            // Save WRAM and the chip's internal RAM together.
+            base.battery_offset = 0;
+            base.battery_len = if base.battery { base.prg_ram.len() } else { 0 };
         }
         base.prg_ram_enabled = chip == Chip::N163 && external != 0;
         // Peak-to-peak in one-voice mode, relative to one full 2A03 pulse.
