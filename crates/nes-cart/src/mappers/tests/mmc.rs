@@ -193,12 +193,12 @@ fn mmc3_prg_chr_inversion_and_write_protection() {
 }
 
 #[test]
-fn mmc3_counts_only_rises_after_three_uninterrupted_low_m2_clocks() {
+fn mmc3_counts_only_rises_after_four_uninterrupted_low_m2_clocks() {
     let mut m = board(4, 0, 2, 1);
     m.cpu_write(0xc000, 1);
     m.cpu_write(0xe001, 0);
-    rise(&mut *m, 3); // reload 1
-    for n in [0, 1, 2, 2] {
+    rise(&mut *m, 4); // reload 1
+    for n in [0, 1, 2, 3] {
         rise(&mut *m, n);
         assert!(!m.irq());
     }
@@ -207,17 +207,17 @@ fn mmc3_counts_only_rises_after_three_uninterrupted_low_m2_clocks() {
         m.ppu_bus_address(0x1400);
     }
     assert!(!m.irq());
-    rise(&mut *m, 3);
+    rise(&mut *m, 4);
     assert!(m.irq());
     rise(&mut *m, 4);
     assert!(m.irq()); // remains asserted even after counter reloads
     m.cpu_write(0xe000, 0);
-    rise(&mut *m, 3); // decrements to 0 while disabled
+    rise(&mut *m, 4); // decrements to 0 while disabled
     assert!(!m.irq());
     m.cpu_write(0xe001, 0);
-    rise(&mut *m, 3); // reload
+    rise(&mut *m, 4); // reload
     assert!(!m.irq());
-    rise(&mut *m, 3);
+    rise(&mut *m, 4);
     assert!(m.irq());
 }
 
@@ -228,22 +228,22 @@ fn mmc3_old_and_new_zero_reload_and_decrement_behaviors() {
         m.cpu_write(0xc000, 0);
         m.cpu_write(0xe001, 0);
         for _ in 0..2 {
-            rise(&mut *m, 3); // automatic 0 -> 0
+            rise(&mut *m, 4); // automatic 0 -> 0
             assert_eq!(m.irq(), sub != 4);
             m.cpu_write(0xe000, 0);
             m.cpu_write(0xe001, 0);
         }
         m.cpu_write(0xc001, 0); // manual reload raises counter bits before the edge
         assert!(!m.irq());
-        rise(&mut *m, 3);
+        rise(&mut *m, 4);
         assert!(m.irq());
         m.cpu_write(0xe000, 0);
         m.cpu_write(0xc000, 2);
-        rise(&mut *m, 3);
+        rise(&mut *m, 4);
         m.cpu_write(0xe001, 0);
-        rise(&mut *m, 3);
+        rise(&mut *m, 4);
         assert!(!m.irq());
-        rise(&mut *m, 3);
+        rise(&mut *m, 4);
         assert!(m.irq());
     }
 }
@@ -279,21 +279,21 @@ fn mmc3_adjacent_manual_reloads_and_power_cycle() {
     let mut m = board(4, 0, 8, 2);
     m.cpu_write(0xe001, 0);
     m.cpu_write(0xc001, 0);
-    rise(&mut *m, 3);
+    rise(&mut *m, 4);
     assert!(m.irq());
     m.cpu_write(0xe000, 0);
     m.cpu_write(0xe001, 0);
     m.cpu_write(0xc001, 0); // sets counter bit 7, but cannot re-arm reload yet
-    rise(&mut *m, 3);
+    rise(&mut *m, 4);
     assert!(!m.irq());
     m.cpu_write(0xc001, 0);
-    rise(&mut *m, 3);
+    rise(&mut *m, 4);
     assert!(m.irq());
     bank(&mut *m, 6, 5);
     m.reset(false);
     assert!(!m.irq());
     assert_eq!(prg(&mut *m), [0, 1, 14, 15]);
-    rise(&mut *m, 3);
+    rise(&mut *m, 4);
     assert!(!m.irq());
 }
 
@@ -318,7 +318,7 @@ fn txsrom_routes_raw_chr_bit_seven_to_ciram() {
     );
     assert_eq!(chr(&mut *m), [6, 7, 8, 9, 2, 3, 4, 5]);
     m.cpu_write(0xe001, 0);
-    rise(&mut *m, 3);
+    rise(&mut *m, 4);
     assert!(m.irq());
 }
 
