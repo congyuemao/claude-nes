@@ -218,11 +218,17 @@
     const source = "(" + workletModule.toString() + ")()";
     const blob = new Blob([source], { type: "text/javascript" });
     const url = URL.createObjectURL(blob);
+    // Hosted multi-file builds ship the worklet as its own file (works under strict CSPs);
+    // the single-file build falls back to blob: and data: URLs.
+    const candidates = $("nes-wasm") ? [url] : ["speaker-worklet.js", url];
+    candidates.push("data:text/javascript," + encodeURIComponent(source));
     try {
-      await audio.audioWorklet.addModule(url);
-    } catch {
-      // Some browsers reject blob:null worklet URLs on file:// or opaque origins.
-      await audio.audioWorklet.addModule("data:text/javascript," + encodeURIComponent(source));
+      let loaded = false, last;
+      for (const candidate of candidates) {
+        try { await audio.audioWorklet.addModule(candidate); loaded = true; break; }
+        catch (e) { last = e; }
+      }
+      if (!loaded) throw last;
     } finally { URL.revokeObjectURL(url); }
     speaker = new AudioWorkletNode(audio, "nes-speaker", { numberOfInputs: 0, outputChannelCount: [1] });
     gain = audio.createGain();

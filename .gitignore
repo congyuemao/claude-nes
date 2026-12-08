@@ -5,3 +5,4 @@ target/
 /out/
 /.cargo/
 out-*
+/.claude/

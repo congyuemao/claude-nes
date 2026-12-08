@@ -32,7 +32,7 @@ bundled = inline(bundled, '<script src="app.js" defer></script>', [
 ].join("\n"));
 
 await Promise.all([mkdir(multi, { recursive: true }), mkdir(single, { recursive: true })]);
-const files = ["index.html", "app.js", "style.css"];
+const files = ["index.html", "app.js", "style.css", "speaker-worklet.js"];
 await Promise.all([
   ...files.map(name => copyFile(path.join(source, name), path.join(multi, name))),
   writeFile(path.join(multi, "nes_web.wasm"), wasm),
