@@ -26,6 +26,7 @@ summary. Failures are listed, not hidden.
 | **Holy Mapperel** (board tests: banking, WRAM, CHR RAM/ROM, IRQ) | **40 / 40 pass** | every configuration in release v0.02 |
 | **Sound vs. a real console** (volume_tests, 36 tones) | **4.4 % mean level error** against the NES-001 hardware recording | recordings bundled with the test, made with ~2010 emulator versions: FCEUX 9.5 %, Nintendulator 17 % |
 | **Mapper coverage** | **118 iNES mappers** | every board used by the 2,028 licensed and 121 unlicensed cartridge dumps in the BootGod NesCartDB 2017 snapshot (100 %) has an implementation; see limitations |
+| **392 Chinese-translated commercial games** (a public collection the project owner downloaded; not in this repository) | **387 / 392 reach a correct-looking screen** | 30 s per game with scripted Start/A presses, then every screenshot checked by eye. This checks start-up and the first screens, not full play-throughs. The 5 failures are listed under limitations |
 | Expansion audio | VRC6, VRC7 (FM), Sunsoft 5B, Namco 163, MMC5 | |
 | Speed | ~4x real time natively (230-280 fps with sound on the author's PC), ~200 fps in a browser (WebAssembly) | full accuracy; real time is 60 fps |
 
@@ -64,10 +65,22 @@ Three MMC3-family test ROMs (`6-MMC3_alt`, `5.MMC3_rev_A`, `6-MMC6`) test chip r
 headers cannot name. Like the game databases in other emulators, [crates/nes-cart/src/db.rs](crates/nes-cart/src/db.rs)
 identifies them by CRC32 and sets the revision. NES 2.0 headers can name it directly (submapper 4 / 1).
 
+Chinese translations and hacks were tested on emulators that are more forgiving than the original chips,
+and they ship with old iNES 1.0 headers. For iNES 1.0 headers only, the emulator gives them what tracing
+them showed they need: MMC3 PRG banks decode all 8 bits above 512 KiB (as FCEUX and Mesen do), the MMC3
+`$A001` RAM switch is ignored (as FCEUX does), 4 KiB of RAM answers at `$5000-$5FFF`, bit 2 of a write to
+`$5000` selects the upper 512 KiB (the engine of the 1 MiB RPG translations), and GxROM has no bus conflict.
+NES 2.0 headers keep the exact hardware behaviour. None of the accuracy results above changed. In the 392-game
+collection these changes took the plain 10-second start-up check from 372 to 384 games.
+
 ### Known limitations
 
-- Commercial games were not available to the author, so mapper support is verified by unit tests, test
-  ROMs and freely distributable homebrew/demos, not by playing the commercial library.
+- This repository contains no commercial games, and the licensed library has not been played through.
+  The only commercial test is the 392 Chinese translations above. Five of them fail:
+  希特勒复活 (MMC1, 288 KiB, stalls running code from save RAM), 泰坦尼克号 (mapper 34, 1 MiB, jumps to
+  `$5FE6`), 超级贪吃蛇 (MMC3, black screen), 龙珠英雄 (MMC3, its interrupt handler restores the wrong bank
+  and the game crashes) and 吞食天地2 (MMC3, 640 KiB, starts but the screen is garbled). Otherwise mapper
+  support is verified by unit tests, test ROMs and freely distributable homebrew and demos.
 - Famicom Disk System, Vs. System and PlayChoice-10 are not supported yet.
 - `Stars SE` (2000 demo) hangs: its ripped music driver executes `CLI` while the APU frame IRQ is
   pending and its IRQ handler never acknowledges it. Any emulator that implements frame IRQs does the same.
@@ -131,6 +144,8 @@ cargo test --release -p nes-core --test input_roms -- --ignored
 # The built-in game: rebuild from source and compare, then replay its checks.
 python games/star-basket/build.py --check
 ./target/release/nes-headless suite tests/games.txt
+# Any folder of your own ROMs (found by their iNES header, any file name): start-up check with screenshots.
+./target/release/nes-headless scan <folder> --frames 1800 --input "300=T;306=;600=T;606=;900=A;906=;1200=T;1206=" --shots shots/
 ```
 
 ## How it was built
