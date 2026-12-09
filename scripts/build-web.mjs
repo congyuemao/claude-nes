@@ -15,12 +15,15 @@ const source = path.join(root, "web");
 const multi = path.join(root, "dist", "web");
 const single = path.join(root, "dist", "web-single");
 const builtinRom = await readFile(path.join(root, "games", "star-basket", "star-basket.nes"));
-const [html, css, js, wasm] = await Promise.all([
+const [html, css, js, worklet, wasm] = await Promise.all([
   readFile(path.join(source, "index.html"), "utf8"),
   readFile(path.join(source, "style.css"), "utf8"),
   readFile(path.join(source, "app.js"), "utf8"),
+  readFile(path.join(source, "speaker-worklet.js"), "utf8"),
   readFile(modulePath)
 ]);
+// Script text that can sit inside a <script> element.
+const scriptText = text => text.replace(/<\/script/gi, "<\\/script");
 
 function inline(html, tag, content) {
   if (html.split(tag).length !== 2) throw Error("Expected exactly one template tag: " + tag);
@@ -33,14 +36,19 @@ try {
   version = execFileSync("git", ["describe", "--tags", "--always", "--dirty"], cargo).trim() || version;
 } catch {}
 const releases = "https://github.com/congyuemao/claude-nes/releases";
-const page = inline(html, '<a href="' + releases + '" target="_blank" rel="noopener noreferrer" id="version">dev</a>',
+let page = inline(html, '<a href="' + releases + '" target="_blank" rel="noopener noreferrer" id="version">dev</a>',
   '<a href="' + releases + (/^v\d+\.\d+\.\d+$/.test(version) ? "/tag/" + version : "") +
   '" target="_blank" rel="noopener noreferrer" id="version">' + version + "</a>");
+// Both players carry the audio worklet's text, for when speaker-worklet.js
+// cannot be loaded by URL (the single-file build, opaque origins).
+const appTag = '<script src="app.js" defer></script>';
+page = inline(page, appTag,
+  '<script type="text/plain" id="speaker-worklet">\n' + scriptText(worklet) + "</script>\n" + appTag);
 let bundled = inline(page, '<link rel="stylesheet" href="style.css">', "<style>\n" + css + "\n</style>");
-bundled = inline(bundled, '<script src="app.js" defer></script>', [
+bundled = inline(bundled, appTag, [
   '<script type="application/octet-stream" id="nes-wasm">' + wasm.toString("base64") + "</script>",
   '<script type="application/octet-stream" id="builtin-rom">' + builtinRom.toString("base64") + "</script>",
-  "<script>\n" + js.replace(/<\/script/gi, "<\\/script") + "\n</script>"
+  "<script>\n" + scriptText(js) + "\n</script>"
 ].join("\n"));
 
 await Promise.all([mkdir(multi, { recursive: true }), mkdir(single, { recursive: true })]);

@@ -153,6 +153,23 @@ fn desktop(path: Option<&Path>, limit: Option<u64>) -> Result<(), String> {
     result
 }
 
+/// What the window loop keeps between iterations, apart from the game.
+struct Loop {
+    started: Instant,
+    /// Frames run so far, for `--exit-after-frames`.
+    total: u64,
+    limit: Option<u64>,
+    fps_start: Instant,
+    fps_frames: u32,
+    /// The title shows a notice (saved, loaded, ...) instead of the fps until then.
+    notice_until: Instant,
+    last_battery_save: Instant,
+    slot: u8,
+    /// Last on-screen x of the Arkanoid paddle (kept while the mouse is outside).
+    paddle: u8,
+    redraw: bool,
+}
+
 fn event_loop(
     screen: &mut Screen,
     session: &mut Session,
@@ -160,21 +177,21 @@ fn event_loop(
     events: &mut sdl3::EventPump,
     limit: Option<u64>,
 ) -> Result<(), String> {
-    let start = Instant::now();
-    let mut fps_start = start;
-    let mut last_save = start;
-    let mut slot = 1;
-    let mut paddle = 128;
-    let mut notice_until = start;
-    let mut fps_frames = 0;
-    let mut total = 0;
-    let mut redraw = true;
+    let now = Instant::now();
+    let mut state = Loop {
+        started: now,
+        total: 0,
+        limit,
+        fps_start: now,
+        fps_frames: 0,
+        notice_until: now,
+        last_battery_save: now,
+        slot: 1,
+        paddle: 128,
+        redraw: true,
+    };
     let mut wait_ms = 0;
-    screen
-        .canvas
-        .window_mut()
-        .set_title(&session.title(0.0))
-        .map_err(|e| e.to_string())?;
+    screen.set_title(&session.title(0.0))?;
 
     loop {
         // Waiting wakes on input as well as timeout, including on the drop screen.
@@ -184,116 +201,8 @@ fn event_loop(
             None
         };
         for event in first.into_iter().chain(events.poll_iter()) {
-            match event {
-                Event::Quit { .. }
-                | Event::Window {
-                    win_event: WindowEvent::CloseRequested,
-                    ..
-                } => return Ok(()),
-                Event::DropFile { filename, .. } => {
-                    match session.load(Path::new(&filename)) {
-                        Ok(()) => {
-                            fps_frames = 0;
-                            fps_start = Instant::now();
-                            screen
-                                .canvas
-                                .window_mut()
-                                .set_title(&session.title(0.0))
-                                .map_err(|e| e.to_string())?;
-                        }
-                        Err(e) => screen.error("Could not open ROM", &e),
-                    }
-                    redraw = true;
-                }
-                Event::KeyDown {
-                    scancode: Some(key),
-                    keymod,
-                    repeat: false,
-                    ..
-                } => match key {
-                    Scancode::Escape => return Ok(()),
-                    Scancode::_1
-                    | Scancode::_2
-                    | Scancode::_3
-                    | Scancode::_4
-                    | Scancode::F5
-                    | Scancode::F6
-                    | Scancode::F7
-                    | Scancode::F8 => {
-                        let Some(game) = &mut session.game else {
-                            continue;
-                        };
-                        let message = match key {
-                            Scancode::F5 => {
-                                game.save_state(slot).map(|()| format!("Saved slot {slot}"))
-                            }
-                            Scancode::F6 => {
-                                let (device, name) = match game.nes.device(1) {
-                                    InputDevice::Joypad => (InputDevice::Zapper, "Zapper"),
-                                    InputDevice::Zapper => (InputDevice::Vaus, "Arkanoid paddle"),
-                                    InputDevice::Vaus => (InputDevice::Joypad, "Controller"),
-                                };
-                                game.nes.set_device(1, device);
-                                Ok(format!("Port 2: {name}"))
-                            }
-                            Scancode::F7 => match game.nes.disk_sides() {
-                                0 => Err("not a Famicom Disk System game".to_owned()),
-                                sides => {
-                                    let next = game.nes.disk_inserted().map_or(0, |s| (s + 1) % sides);
-                                    game.nes.insert_disk(Some(next));
-                                    Ok(format!("Inserting {}", nes_core::disk_side_name(next)))
-                                }
-                            },
-                            Scancode::F8 => game.load_state(slot).map(|()| {
-                                session.restart_clock();
-                                redraw = true;
-                                format!("Loaded slot {slot}")
-                            }),
-                            _ => {
-                                slot = match key {
-                                    Scancode::_1 => 1,
-                                    Scancode::_2 => 2,
-                                    Scancode::_3 => 3,
-                                    _ => 4,
-                                };
-                                Ok(format!("Selected slot {slot}"))
-                            }
-                        }
-                        .unwrap_or_else(|e| format!("Slot {slot}: {e}"));
-                        screen
-                            .canvas
-                            .window_mut()
-                            .set_title(&message)
-                            .map_err(|e| e.to_string())?;
-                        notice_until = Instant::now() + Duration::from_secs(2);
-                    }
-                    Scancode::F1 => println!("{}", input::HELP),
-                    Scancode::F9 => {
-                        screen.toggle_ntsc()?;
-                        redraw = true;
-                    }
-                    Scancode::O if input::ctrl(keymod) => {
-                        println!("Drop a .nes or .fds file onto the window to open it.")
-                    }
-                    Scancode::F11 => screen.toggle_fullscreen()?,
-                    Scancode::Return if input::alt(keymod) => screen.toggle_fullscreen()?,
-                    Scancode::P if session.game.is_some() => {
-                        session.paused = !session.paused;
-                        session.restart_clock();
-                        redraw = true;
-                    }
-                    Scancode::R if input::ctrl(keymod) => {
-                        if let Some(game) = &mut session.game {
-                            game.nes.reset();
-                            session.restart_clock();
-                            redraw = true;
-                        }
-                    }
-                    _ => {}
-                },
-                Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => input.refresh(),
-                Event::Window { .. } => redraw = true,
-                _ => {}
+            if handle_event(event, screen, session, input, &mut state)? == Flow::Quit {
+                return Ok(());
             }
         }
 
@@ -303,57 +212,38 @@ fn event_loop(
             session.fast = fast;
             session.restart_clock();
         }
-        let remaining = limit.unwrap_or(u64::MAX) - total;
         if let Some(game) = &mut session.game {
-            let device = game.nes.device(1);
-            if device != InputDevice::Joypad {
-                let mouse = events.mouse_state();
-                let aim = screen.pointer(&mouse);
-                let fire = mouse.left() && screen.canvas.window().has_mouse_focus();
-                if device == InputDevice::Zapper {
-                    game.nes.set_zapper(1, aim, fire);
-                } else {
-                    if let Some((x, _)) = aim {
-                        paddle = x;
-                    }
-                    game.nes.set_vaus(1, paddle, fire);
-                }
-            }
+            aim_port_2(&mut game.nes, screen, &events.mouse_state(), &mut state.paddle);
         }
+        let remaining = state.limit.unwrap_or(u64::MAX) - state.total;
         let count = session.run_due(input.buttons(&keyboard), remaining);
-        total += u64::from(count);
-        fps_frames += count;
-        if redraw || count > 0 {
-            screen.draw(
-                session.game.as_ref().map(|g| &g.nes),
-                session.paused,
-            )?;
-            redraw = false;
+        state.total += u64::from(count);
+        state.fps_frames += count;
+        if state.redraw || count > 0 {
+            screen.draw(session.game.as_ref().map(|g| &g.nes), session.paused)?;
+            state.redraw = false;
         }
-        if limit == Some(total) {
+        if state.limit == Some(state.total) {
             println!(
-                "Completed {total} frames in {:.3} s",
-                start.elapsed().as_secs_f64()
+                "Completed {} frames in {:.3} s",
+                state.total,
+                state.started.elapsed().as_secs_f64()
             );
             return Ok(());
         }
 
         let now = Instant::now();
-        if now - last_save >= Duration::from_secs(10) {
+        if now - state.last_battery_save >= Duration::from_secs(10) {
             if let Err(e) = session.save() {
                 eprintln!("Could not save battery RAM: {e}");
             }
-            last_save = now;
+            state.last_battery_save = now;
         }
-        if now >= notice_until && now - fps_start >= Duration::from_secs(1) {
-            let fps = f64::from(fps_frames) / (now - fps_start).as_secs_f64();
-            screen
-                .canvas
-                .window_mut()
-                .set_title(&session.title(fps))
-                .map_err(|e| e.to_string())?;
-            fps_frames = 0;
-            fps_start = now;
+        if now >= state.notice_until && now - state.fps_start >= Duration::from_secs(1) {
+            let fps = f64::from(state.fps_frames) / (now - state.fps_start).as_secs_f64();
+            screen.set_title(&session.title(fps))?;
+            state.fps_frames = 0;
+            state.fps_start = now;
         }
         wait_ms = if session.game.is_none() || session.paused {
             100
@@ -362,5 +252,143 @@ fn event_loop(
         } else {
             0
         };
+    }
+}
+
+#[derive(PartialEq)]
+enum Flow {
+    Continue,
+    Quit,
+}
+
+fn handle_event(
+    event: Event,
+    screen: &mut Screen,
+    session: &mut Session,
+    input: &mut Input,
+    state: &mut Loop,
+) -> Result<Flow, String> {
+    match event {
+        Event::Quit { .. }
+        | Event::Window {
+            win_event: WindowEvent::CloseRequested,
+            ..
+        } => return Ok(Flow::Quit),
+        Event::DropFile { filename, .. } => {
+            match session.load(Path::new(&filename)) {
+                Ok(()) => {
+                    state.fps_frames = 0;
+                    state.fps_start = Instant::now();
+                    screen.set_title(&session.title(0.0))?;
+                }
+                Err(e) => screen.error("Could not open ROM", &e),
+            }
+            state.redraw = true;
+        }
+        Event::KeyDown {
+            scancode: Some(key),
+            keymod,
+            repeat: false,
+            ..
+        } => {
+            if let Some(notice) = game_key(key, session, state) {
+                screen.set_title(&notice)?;
+                state.notice_until = Instant::now() + Duration::from_secs(2);
+                return Ok(Flow::Continue);
+            }
+            match key {
+                Scancode::Escape => return Ok(Flow::Quit),
+                Scancode::F1 => println!("{}", input::HELP),
+                Scancode::F9 => {
+                    screen.toggle_ntsc()?;
+                    state.redraw = true;
+                }
+                Scancode::O if input::ctrl(keymod) => {
+                    println!("Drop a .nes or .fds file onto the window to open it.")
+                }
+                Scancode::F11 => screen.toggle_fullscreen()?,
+                Scancode::Return if input::alt(keymod) => screen.toggle_fullscreen()?,
+                Scancode::P if session.game.is_some() => {
+                    session.paused = !session.paused;
+                    session.restart_clock();
+                    state.redraw = true;
+                }
+                Scancode::R if input::ctrl(keymod) => {
+                    if let Some(game) = &mut session.game {
+                        game.nes.reset();
+                        session.restart_clock();
+                        state.redraw = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Event::GamepadAdded { .. } | Event::GamepadRemoved { .. } => input.refresh(),
+        Event::Window { .. } => state.redraw = true,
+        _ => {}
+    }
+    Ok(Flow::Continue)
+}
+
+/// Keys that act on the running game: state slots, the port 2 device and the
+/// disk side. Returns the notice for the title bar, or `None` for other keys.
+fn game_key(key: Scancode, session: &mut Session, state: &mut Loop) -> Option<String> {
+    let game = session.game.as_mut()?;
+    let slot = state.slot;
+    let notice = match key {
+        Scancode::_1 | Scancode::_2 | Scancode::_3 | Scancode::_4 => {
+            state.slot = match key {
+                Scancode::_1 => 1,
+                Scancode::_2 => 2,
+                Scancode::_3 => 3,
+                _ => 4,
+            };
+            format!("Selected slot {}", state.slot)
+        }
+        Scancode::F5 => match game.save_state(slot) {
+            Ok(()) => format!("Saved slot {slot}"),
+            Err(e) => format!("Slot {slot}: {e}"),
+        },
+        Scancode::F6 => {
+            let (device, name) = match game.nes.device(1) {
+                InputDevice::Joypad => (InputDevice::Zapper, "Zapper"),
+                InputDevice::Zapper => (InputDevice::Vaus, "Arkanoid paddle"),
+                InputDevice::Vaus => (InputDevice::Joypad, "Controller"),
+            };
+            game.nes.set_device(1, device);
+            format!("Port 2: {name}")
+        }
+        Scancode::F7 => match game.nes.flip_disk() {
+            Some(side) => format!("Inserting {}", nes_core::disk_side_name(side)),
+            None => "Not a Famicom Disk System game".to_owned(),
+        },
+        Scancode::F8 => match game.load_state(slot) {
+            Ok(()) => {
+                session.restart_clock();
+                state.redraw = true;
+                format!("Loaded slot {slot}")
+            }
+            Err(e) => format!("Slot {slot}: {e}"),
+        },
+        _ => return None,
+    };
+    Some(notice)
+}
+
+/// The Zapper or Arkanoid paddle on port 2 follows the mouse.
+fn aim_port_2(nes: &mut Nes, screen: &Screen, mouse: &sdl3::mouse::MouseState, paddle: &mut u8) {
+    let device = nes.device(1);
+    if device == InputDevice::Joypad {
+        return;
+    }
+    let aim = screen.pointer(mouse);
+    let fire = mouse.left() && screen.canvas.window().has_mouse_focus();
+    if device == InputDevice::Zapper {
+        nes.set_zapper(1, aim, fire);
+    } else {
+        if let Some((x, _)) = aim {
+            *paddle = x;
+        }
+        nes.set_vaus(1, *paddle, fire);
     }
 }

@@ -19,6 +19,15 @@ function load(data, fn = w.load_rom) {
 }
 assert.notEqual(load(Uint8Array.of(0)), 0);
 assert.ok(w.last_error_len() > 0);
+// A disk image without the FDS BIOS asks for it (2); a European file name means PAL.
+const disk = new Uint8Array(16 + 65500);
+disk.set([0x46, 0x44, 0x53, 0x1a, 1]);
+disk.set([1, ...new TextEncoder().encode("*NINTENDO-HVC*")], 16);
+assert.equal(load(disk), 2);
+const european = new TextEncoder().encode("Game (Europe).nes");
+assert.equal(load(european, (namePtr, nameLen) => load(rom, (ptr, len) => w.load_rom(ptr, len, namePtr, nameLen))), 0);
+assert.equal(w.frame_rate_milli(), 50007);
+assert.equal(w.flip_disk(), -1);
 assert.equal(load(rom), 0);
 assert.equal(w.last_error_len(), 0);
 assert.equal(w.frame_rate_milli(), 60099);

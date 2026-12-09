@@ -24,8 +24,7 @@ fn hashes(nes: &Nes, samples: &[f32]) -> (u64, u64) {
 }
 
 pub fn run(path: &str, frames: u32) -> Result<(), String> {
-    let rom = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let mut nes = Nes::from_rom(&rom)?;
+    let mut nes = crate::open(std::path::Path::new(path))?;
     nes.enable_audio(48_000);
     let mut audio = Vec::new();
     for i in 0..frames {

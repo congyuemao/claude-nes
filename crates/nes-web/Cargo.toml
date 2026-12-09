@@ -9,4 +9,3 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 nes-core = { path = "../nes-core" }
-nes-cart = { path = "../nes-cart" }

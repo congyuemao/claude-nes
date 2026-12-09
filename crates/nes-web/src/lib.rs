@@ -1,7 +1,7 @@
 //! Single-threaded C ABI. All exported buffers are borrowed until the next mutating
 //! call. JavaScript must also refresh typed views whenever WebAssembly memory grows.
 
-use nes_core::{ntsc, palette, InputDevice, Nes, WIDTH};
+use nes_core::{ntsc, palette, InputDevice, LoadError, Nes, WIDTH};
 use std::{cell::RefCell, ptr, slice};
 
 struct Player {
@@ -66,51 +66,38 @@ pub unsafe extern "C" fn dealloc(data: *mut u8, len: usize) {
     }
 }
 
-// The cartridge parser tolerates truncated dumps and may pad them to the declared
-// size. Bound that allocation before decoding NES 2.0 sizes on 32-bit Wasm.
-fn check_rom_size(data: &[u8]) -> Result<(), String> {
-    if data.len() >= 16 && &data[..4] == b"NES\x1a" && data[7] & 12 == 8 {
-        let size = |lo: u8, hi: u8, unit: u64| {
-            if hi == 15 {
-                (1u64 << (lo >> 2)).saturating_mul(u64::from(2 * (lo & 3) + 1))
-            } else {
-                (u64::from(hi) * 256 + u64::from(lo)) * unit
-            }
-        };
-        let prg = size(data[4], data[9] & 15, 16384);
-        let chr = size(data[5], data[9] >> 4, 8192);
-        if prg.saturating_add(chr) > 64 * 1024 * 1024 {
-            return Err("Declared ROM size exceeds the 64 MiB player limit.".into());
-        }
-    }
-    // A missing trainer must not move the parser beyond the input slice.
-    if data.len() >= 16 && data[6] & 4 != 0 && data.len() < 528 {
-        return Err("Incomplete 512-byte trainer in the ROM.".into());
-    }
-    Ok(())
-}
-
+/// The bytes a host passed in.
+///
 /// # Safety
-/// `data` must address `len` readable bytes from a live host allocation.
-/// On failure the previous game remains available.
-#[no_mangle]
-pub unsafe extern "C" fn load_rom(data: *const u8, len: usize) -> i32 {
-    let bytes = if data.is_null() {
+/// `data` must be null or address `len` readable bytes that stay alive and
+/// unchanged while the slice is used.
+unsafe fn host_bytes<'a>(data: *const u8, len: usize) -> &'a [u8] {
+    if data.is_null() {
         &[]
     } else {
         unsafe { slice::from_raw_parts(data, len) }
-    };
+    }
+}
+
+/// Run `f` on the loaded game, if there is one.
+fn with_game<R>(f: impl FnOnce(&mut Nes) -> R) -> Option<R> {
+    PLAYER.with_borrow_mut(|p| p.game.as_mut().map(f))
+}
+
+/// Load a cartridge or disk image. `name` is its file name, which can mark a
+/// European game (see `Nes::apply_name_region`). Returns 0, or 1 with
+/// `last_error`, or 2 for a disk image while no FDS BIOS is set. On failure
+/// the previous game remains available.
+///
+/// # Safety
+/// `data` and `name` must address `len` and `name_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn load_rom(data: *const u8, len: usize, name: *const u8, name_len: usize) -> i32 {
+    let bytes = unsafe { host_bytes(data, len) };
+    let name = String::from_utf8_lossy(unsafe { host_bytes(name, name_len) });
     PLAYER.with_borrow_mut(|p| {
-        let loaded = if nes_core::is_disk_image(bytes) {
-            if p.fds_bios.is_empty() {
-                p.error = "FDS BIOS required".into();
-                return 2;
-            }
-            Nes::from_disk(bytes, &p.fds_bios)
-        } else {
-            check_rom_size(bytes).and_then(|_| nes_cart::load(bytes)).map(|(info, cart)| Nes::new(&info, cart))
-        };
-        match loaded {
+        let bios = (!p.fds_bios.is_empty()).then_some(p.fds_bios.as_slice());
+        match nes_core::load_game(bytes, &name, bios) {
             Ok(mut nes) => {
                 if p.sample_rate > 0 {
                     nes.enable_audio(p.sample_rate);
@@ -122,7 +109,11 @@ pub unsafe extern "C" fn load_rom(data: *const u8, len: usize) -> i32 {
                 p.error.clear();
                 0
             }
-            Err(error) => {
+            Err(LoadError::NeedsFdsBios) => {
+                p.error = LoadError::NeedsFdsBios.to_string();
+                2
+            }
+            Err(LoadError::Invalid(error)) => {
                 p.error = error;
                 1
             }
@@ -131,7 +122,7 @@ pub unsafe extern "C" fn load_rom(data: *const u8, len: usize) -> i32 {
 }
 
 /// Keep the Famicom Disk System BIOS for `load_rom` (returns 0, or 1 if it
-/// is not 8 KiB). `load_rom` returns 2 for a disk image without it.
+/// is not 8 KiB).
 ///
 /// # Safety
 /// `data` must address `len` readable bytes from a live host allocation.
@@ -140,28 +131,9 @@ pub unsafe extern "C" fn set_fds_bios(data: *const u8, len: usize) -> i32 {
     if data.is_null() || len != 0x2000 {
         return 1;
     }
-    let bytes = unsafe { slice::from_raw_parts(data, len) };
+    let bytes = unsafe { host_bytes(data, len) };
     PLAYER.with_borrow_mut(|p| p.fds_bios = bytes.to_vec());
     0
-}
-
-/// Take a European-only tag in the file name as PAL when the header does
-/// not name the TV system (see `Nes::apply_name_region`).
-///
-/// # Safety
-/// `data` must address `len` readable bytes from a live host allocation.
-#[no_mangle]
-pub unsafe extern "C" fn apply_name_region(data: *const u8, len: usize) {
-    if data.is_null() {
-        return;
-    }
-    let name = String::from_utf8_lossy(unsafe { slice::from_raw_parts(data, len) }).into_owned();
-    PLAYER.with_borrow_mut(|p| {
-        if let Some(nes) = &mut p.game {
-            nes.apply_name_region(&name);
-            p.draw();
-        }
-    });
 }
 
 /// FDS sides of the loaded disk (0 for a cartridge).
@@ -176,14 +148,10 @@ pub extern "C" fn disk_inserted() -> i32 {
     PLAYER.with_borrow(|p| p.game.as_ref().and_then(Nes::disk_inserted).map_or(-1, |s| s as i32))
 }
 
-/// Eject the disk and insert `side` (negative: leave it out).
+/// Turn the disk to its next side; returns that side, or -1 for a cartridge.
 #[no_mangle]
-pub extern "C" fn insert_disk(side: i32) {
-    PLAYER.with_borrow_mut(|p| {
-        if let Some(nes) = &mut p.game {
-            nes.insert_disk(usize::try_from(side).ok());
-        }
-    });
+pub extern "C" fn flip_disk() -> i32 {
+    with_game(Nes::flip_disk).flatten().map_or(-1, |side| side as i32)
 }
 
 #[no_mangle]
@@ -240,13 +208,9 @@ pub extern "C" fn frame_ptr() -> *const u8 {
 }
 
 fn update_port(port: usize, update: impl FnOnce(&mut Nes)) {
-    PLAYER.with_borrow_mut(|p| {
-        if let Some(nes) = &mut p.game {
-            if port < 2 {
-                update(nes);
-            }
-        }
-    });
+    if port < 2 {
+        with_game(update);
+    }
 }
 
 #[no_mangle]
@@ -349,11 +313,7 @@ pub extern "C" fn state_ptr() -> *const u8 {
 /// Pass a live allocation containing at least `len` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn state_load(data: *const u8, len: usize) -> i32 {
-    let bytes = if data.is_null() {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(data, len) }
-    };
+    let bytes = unsafe { host_bytes(data, len) };
     PLAYER.with_borrow_mut(|p| {
         let Some(nes) = &mut p.game else {
             p.error = "No cartridge loaded".into();
@@ -394,15 +354,12 @@ pub extern "C" fn sram_ptr() -> *const u8 {
 /// The source must contain `len` readable bytes and must not alias emulator memory.
 #[no_mangle]
 pub unsafe extern "C" fn sram_load(data: *const u8, len: usize) -> i32 {
-    PLAYER.with_borrow_mut(|p| {
-        if let Some(nes) = &mut p.game {
-            if !data.is_null() && len > 0 && nes.battery_ram().is_some_and(|ram| ram.len() == len) {
-                nes.load_battery_ram(unsafe { slice::from_raw_parts(data, len) });
-                return 0;
-            }
-        }
-        1
-    })
+    let bytes = unsafe { host_bytes(data, len) };
+    let fits = |nes: &Nes| !bytes.is_empty() && nes.battery_ram().is_some_and(|ram| ram.len() == bytes.len());
+    match with_game(|nes| fits(nes).then(|| nes.load_battery_ram(bytes))) {
+        Some(Some(())) => 0,
+        _ => 1,
+    }
 }
 
 #[no_mangle]

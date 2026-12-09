@@ -1,0 +1,158 @@
+//! Debugging commands: the nestest CPU log comparison, register snapshots
+//! (`info`) and the instructions leading up to a CPU jam (`trace`).
+
+use std::collections::VecDeque;
+use std::process::ExitCode;
+
+use nes_core::{CpuState, Nes};
+
+use crate::script::Script;
+
+/// Run nestest from $C000 ("automation mode") and compare registers and
+/// cycle counts against the reference log line by line.
+pub fn nestest(mut nes: Nes, log: &str) -> ExitCode {
+    nes.pc = 0xC000;
+    let mut line_no = 0;
+    for line in log.lines() {
+        line_no += 1;
+        let Some(want) = parse_nestest_line(line) else { continue };
+        let got = nes.cpu_state();
+        if got != want {
+            println!(
+                "MISMATCH at log line {line_no}:\n  expected {}\n  got      {}\n  line: {line}",
+                nestest_regs(&want),
+                nestest_regs(&got)
+            );
+            return ExitCode::from(1);
+        }
+        nes.step();
+    }
+    println!(
+        "nestest: all {line_no} lines match (official+unofficial). $0002={:02X} $0003={:02X}",
+        nes.peek(2),
+        nes.peek(3)
+    );
+    ExitCode::SUCCESS
+}
+
+fn nestest_regs(s: &CpuState) -> String {
+    format!("PC:{:04X} A:{:02X} X:{:02X} Y:{:02X} P:{:02X} SP:{:02X} CYC:{}", s.pc, s.a, s.x, s.y, s.p, s.sp, s.cycles)
+}
+
+fn parse_nestest_line(line: &str) -> Option<CpuState> {
+    let pc = u16::from_str_radix(line.get(0..4)?, 16).ok()?;
+    let field = |key: &str| -> Option<&str> {
+        let rest = &line[line.find(key)? + key.len()..];
+        Some(&rest[..rest.find(' ').unwrap_or(rest.len())])
+    };
+    let reg = |key: &str| u8::from_str_radix(field(key)?, 16).ok();
+    Some(CpuState {
+        pc,
+        a: reg("A:")?,
+        x: reg("X:")?,
+        y: reg("Y:")?,
+        p: reg("P:")?,
+        sp: reg("SP:")?,
+        cycles: field("CYC:")?.parse().ok()?,
+    })
+}
+
+/// Print CPU and PPU registers ten times over `frames` frames.
+pub fn info(mut nes: Nes, frames: u32) -> ExitCode {
+    for f in 0..frames {
+        nes.run_frame();
+        if f % (frames / 10).max(1) == 0 || f + 1 == frames {
+            let (c, m, v, t) = nes.ppu.debug_regs();
+            let s = nes.cpu_state();
+            println!(
+                "frame {f:5} pc={:04X} a={:02X} x={:02X} y={:02X} p={:02X} sp={:02X} ctrl={c:02X} mask={m:02X} v={v:04X} t={t:04X} jam={}",
+                s.pc, s.a, s.x, s.y, s.p, s.sp, nes.jammed
+            );
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Step up to `steps` instructions and print the last 60, stopping early at
+/// `until_pc` (or, without it, at a BRK opcode).
+pub fn info_trace(mut nes: Nes, steps: u32, until_pc: Option<u16>) -> ExitCode {
+    let mut last = VecDeque::with_capacity(60);
+    for _ in 0..steps {
+        let s = nes.cpu_state();
+        if last.len() == 60 {
+            last.pop_front();
+        }
+        last.push_back(format!(
+            "{:04X} op={:02X} a={:02X} x={:02X} y={:02X} p={:02X} sp={:02X} cyc={} sl={} dot={}",
+            s.pc,
+            nes.peek(s.pc),
+            s.a,
+            s.x,
+            s.y,
+            s.p,
+            s.sp,
+            s.cycles,
+            nes.ppu.scanline,
+            nes.ppu.dot
+        ));
+        nes.step();
+        if until_pc.map_or(nes.peek(nes.pc) == 0x00, |pc| nes.pc == pc) {
+            println!(
+                "stopped: pc={:04X} apu_irq={} cart_irq={} $4015={:02X}",
+                nes.pc,
+                nes.apu.irq(),
+                nes.cart.irq(),
+                nes.apu.peek_status()
+            );
+            break;
+        }
+    }
+    for line in &last {
+        println!("{line}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Run `frames` frames and print the last `keep` instructions before a CPU
+/// jam or the end of the run, with opcode bytes, registers and IRQ lines.
+pub fn trace(mut nes: Nes, frames: u64, keep: usize, script: &Script) -> ExitCode {
+    script.connect_devices(&mut nes);
+    let mut ring = VecDeque::with_capacity(keep);
+    let start = nes.ppu.frame_count;
+    let mut applied = u64::MAX;
+    while nes.ppu.frame_count - start < frames && !nes.jammed {
+        let f = nes.ppu.frame_count - start;
+        if f != applied {
+            script.apply(&mut nes, f as u32);
+            applied = f;
+        }
+        let s = nes.cpu_state();
+        let ops = [nes.peek(s.pc), nes.peek(s.pc.wrapping_add(1)), nes.peek(s.pc.wrapping_add(2))];
+        if ring.len() == keep {
+            ring.pop_front();
+        }
+        ring.push_back((s, ops, nes.apu.irq(), nes.cart.irq(), nes.ppu.scanline, nes.ppu.dot));
+        nes.step();
+    }
+    for (s, o, apu_irq, cart_irq, line, dot) in ring {
+        println!(
+            "{:04X}  {:02X} {:02X} {:02X}  A:{:02X} X:{:02X} Y:{:02X} P:{:02X} SP:{:02X} CYC:{} PPU:{},{} IRQ:{}{}",
+            s.pc,
+            o[0],
+            o[1],
+            o[2],
+            s.a,
+            s.x,
+            s.y,
+            s.p,
+            s.sp,
+            s.cycles,
+            line,
+            dot,
+            if apu_irq { "A" } else { "-" },
+            if cart_irq { "C" } else { "-" }
+        );
+    }
+    println!("jammed={} frames={}", nes.jammed, nes.ppu.frame_count - start);
+    ExitCode::SUCCESS
+}

@@ -78,7 +78,6 @@ dependencies = [
 name = "nes-desktop"
 version = "0.1.0"
 dependencies = [
- "nes-cart",
  "nes-core",
  "sdl3",
 ]
@@ -95,7 +94,6 @@ dependencies = [
 name = "nes-web"
 version = "0.1.0"
 dependencies = [
- "nes-cart",
  "nes-core",
 ]
 

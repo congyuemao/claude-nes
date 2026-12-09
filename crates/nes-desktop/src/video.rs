@@ -148,6 +148,10 @@ impl<'a> Screen<'a> {
             .map_err(|e| e.to_string())
     }
 
+    pub fn set_title(&mut self, title: &str) -> Result<(), String> {
+        self.canvas.window_mut().set_title(title).map_err(|e| e.to_string())
+    }
+
     pub fn toggle_fullscreen(&mut self) -> Result<(), String> {
         let window = self.canvas.window_mut();
         window

@@ -1,8 +1,27 @@
 //! Minimal dependency-free PNG writer (RGB8, zlib "stored" blocks).
 
-use nes_core::{ntsc, Nes, HEIGHT};
+use nes_core::{ntsc, palette, Nes, HEIGHT, WIDTH};
 
-pub fn encode_ntsc(nes: &Nes) -> Vec<u8> {
+/// Save the current frame: palette colours at 256x240, or with `ntsc` the
+/// NTSC filter's output.
+pub fn save(nes: &Nes, path: &str, ntsc: bool) -> std::io::Result<()> {
+    std::fs::write(path, if ntsc { encode_ntsc(nes) } else { encode_palette(nes) })
+}
+
+fn encode_palette(nes: &Nes) -> Vec<u8> {
+    let pal = palette::ntsc_palette();
+    let rgb: Vec<u8> = nes
+        .frame_buffer()
+        .iter()
+        .flat_map(|&c| {
+            let v = pal[usize::from(c & 0x1FF)];
+            [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+        })
+        .collect();
+    encode(WIDTH as u32, HEIGHT as u32, &rgb, None)
+}
+
+fn encode_ntsc(nes: &Nes) -> Vec<u8> {
     let mut rgba = Vec::new();
     ntsc::NtscFilter::new().render(nes.frame_buffer(), nes.ppu.ntsc_line_phases(), &mut rgba);
     let rgb: Vec<_> = rgba
@@ -37,11 +56,7 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc32(&c).to_be_bytes());
 }
 
-/// Encode RGB pixels (3 bytes each) as a PNG file.
-pub fn encode_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
-    encode(width, height, rgb, None)
-}
-
+/// RGB pixels (3 bytes each) as a PNG file, with an optional pixel aspect.
 fn encode(width: u32, height: u32, rgb: &[u8], density: Option<(u32, u32)>) -> Vec<u8> {
     let mut raw = Vec::with_capacity((width as usize * 3 + 1) * height as usize);
     for y in 0..height as usize {

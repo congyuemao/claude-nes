@@ -189,44 +189,6 @@
     return zipped ? unzip(bytes) : { name: file.name, data: bytes };
   }
 
-  // The worklet owns its ring. Prime about 55 ms before playback, keep at most
-  // 75 ms, and discard the oldest samples if a catch-up burst overfills it.
-  function workletModule() {
-    class Speaker extends AudioWorkletProcessor {
-      constructor() {
-        super();
-        this.ring = new Float32Array(Math.ceil(sampleRate * .075));
-        this.prime = Math.ceil(sampleRate * .055);
-        this.clear();
-        this.port.onmessage = ({ data }) => {
-          if (data === "flush") { this.clear(); return; }
-          const src = data.subarray(Math.max(0, data.length - this.ring.length));
-          const tail = Math.min(src.length, this.ring.length - this.write);
-          this.ring.set(src.subarray(0, tail), this.write);
-          this.ring.set(src.subarray(tail), 0);
-          this.write = (this.write + src.length) % this.ring.length;
-          this.count = Math.min(this.ring.length, this.count + src.length);
-        };
-      }
-      clear() { this.write = 0; this.count = 0; this.primed = false; }
-      process(_, outputs) {
-        const out = outputs[0][0];
-        if (!out) return true;
-        out.fill(0);
-        if (this.count >= this.prime) this.primed = true;
-        if (!this.primed) return true;
-        const n = Math.min(this.count, out.length);
-        const start = (this.write - this.count + this.ring.length) % this.ring.length;
-        const tail = Math.min(n, this.ring.length - start);
-        out.set(this.ring.subarray(start, start + tail));
-        out.set(this.ring.subarray(0, n - tail), tail);
-        this.count -= n;
-        if (n < out.length) this.primed = false;
-        return true;
-      }
-    }
-    registerProcessor("nes-speaker", Speaker);
-  }
   let audio, speaker, gain, settingUp, audioBlocked = false;
   function volume() {
     const n = Number($("volume").value);
@@ -238,13 +200,13 @@
   $("mute").onchange = volume;
   async function setupAudio() {
     if (!audio.audioWorklet) throw Error("AudioWorklet unavailable");
-    const source = "(" + workletModule.toString() + ")()";
-    const blob = new Blob([source], { type: "text/javascript" });
-    const url = URL.createObjectURL(blob);
-    // Hosted multi-file builds ship the worklet as its own file (works under strict CSPs);
-    // the single-file build falls back to blob: and data: URLs.
-    const candidates = $("nes-wasm") ? [url] : ["speaker-worklet.js", url];
-    candidates.push("data:text/javascript," + encodeURIComponent(source));
+    // The speaker lives in speaker-worklet.js; the build also embeds its text in
+    // the page. Hosted multi-file builds load the file (works under strict CSPs);
+    // the single-file build, and pages that can't fetch it, use blob: or data: URLs.
+    const source = $("speaker-worklet")?.textContent ?? "";
+    const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+    const candidates = $("nes-wasm") ? [] : ["speaker-worklet.js"];
+    if (source) candidates.push(url, "data:text/javascript," + encodeURIComponent(source));
     try {
       let loaded = false, last;
       for (const candidate of candidates) {
@@ -303,6 +265,24 @@
     }
     return database;
   }
+  async function idbGet(store, key) {
+    const db = await getDatabase();
+    return new Promise((resolve, reject) => {
+      const req = db.transaction(store).objectStore(store).get(key);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  // Starts the transaction synchronously (it must, during pagehide) and
+  // resolves once it has committed.
+  function idbPut(db, store, key, value) {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(store, "readwrite");
+      tx.objectStore(store).put(value, key);
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error || Error("Save aborted"));
+    });
+  }
   let statePending = false;
   function lastError() {
     return Error(decode.decode(new Uint8Array(wasm.memory.buffer, wasm.last_error_ptr(), wasm.last_error_len())));
@@ -319,21 +299,11 @@
         if (!length) throw lastError();
         snapshot = new Uint8Array(wasm.memory.buffer, wasm.state_ptr(), length).slice();
       }
-      const db = await getDatabase();
       if (save) {
-        await new Promise((resolve, reject) => {
-          const tx = db.transaction("states", "readwrite");
-          tx.objectStore("states").put(snapshot, game.crc);
-          tx.oncomplete = resolve;
-          tx.onabort = () => reject(tx.error || Error("Save aborted"));
-        });
+        await idbPut(await getDatabase(), "states", game.crc, snapshot);
         note.textContent = "State saved (已存档)";
       } else {
-        const saved = await new Promise((resolve, reject) => {
-          const req = db.transaction("states").objectStore("states").get(game.crc);
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
-        });
+        const saved = await idbGet("states", game.crc);
         if (saved === undefined) throw Error("No state saved for this ROM (此游戏尚无存档)");
         if (!(saved instanceof Uint8Array)) throw Error("Invalid state (存档无效)");
         if (withBytes(saved, wasm.state_load) !== 0) throw lastError();
@@ -365,16 +335,11 @@
   async function restore(session) {
     if (!wasm.sram_len()) return;
     try {
-      const db = await getDatabase();
-      const saved = await new Promise((resolve, reject) => {
-        const req = db.transaction("sram").objectStore("sram").get(session.crc);
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
+      const saved = await idbGet("sram", session.crc);
       if (saved !== undefined && (!(saved instanceof Uint8Array) || withBytes(saved, wasm.sram_load) !== 0)) {
         throw Error("Incompatible save");
       }
-      session.db = db;
+      session.db = await getDatabase();
       session.stored = ram().slice();
     } catch {
       saveNotice("Battery save unavailable for this game (此游戏的存档不可用)");
@@ -390,12 +355,7 @@
     if (current.every((v, i) => v === baseline[i])) return session.pending ?? Promise.resolve();
     const snapshot = current.slice();
     session.queued = snapshot;
-    session.pending = new Promise((resolve, reject) => {
-      const tx = session.db.transaction("sram", "readwrite");
-      tx.objectStore("sram").put(snapshot, session.crc);
-      tx.oncomplete = resolve;
-      tx.onabort = () => reject(tx.error);
-    }).then(() => {
+    session.pending = idbPut(session.db, "sram", session.crc, snapshot).then(() => {
       session.stored = snapshot;
       if (game === session) saveNotice("");
     }).catch(() => {
@@ -647,7 +607,9 @@
     try {
       const { name, data } = await readCartridge(file);
       await persist();
-      const result = withBytes(data, wasm.load_rom);
+      const fileName = new TextEncoder().encode(name);
+      const result = withBytes(fileName, (namePtr, nameLen) =>
+        withBytes(data, (ptr, len) => wasm.load_rom(ptr, len, namePtr, nameLen)));
       if (result === 2) {
         // A disk image and no BIOS yet: ask for it, then open this file again.
         diskWaiting = file;
@@ -659,7 +621,6 @@
       }
       diskWaiting = null;
       $("bios-prompt").hidden = true;
-      withBytes(new TextEncoder().encode(name), wasm.apply_name_region);
       $("state-note").textContent = "";
       game = { crc: wasm.rom_crc32() >>> 0 };
       selectDevice();
@@ -682,14 +643,7 @@
   // Famicom Disk System: the BIOS is the player's own file, kept in IndexedDB.
   let diskWaiting = null;
   async function storedBios() {
-    try {
-      const db = await getDatabase();
-      return await new Promise((resolve, reject) => {
-        const req = db.transaction("bios").objectStore("bios").get("disksys");
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-    } catch { return undefined; }
+    try { return await idbGet("bios", "disksys"); } catch { return undefined; }
   }
   $("bios-pick").onclick = () => $("bios-file").click();
   $("bios-file").onchange = async () => {
@@ -701,10 +655,7 @@
       error("Not an FDS BIOS (不是磁碟机 BIOS)", "The disk system BIOS is exactly 8192 bytes (应为 8192 字节)");
       return;
     }
-    try {
-      const db = await getDatabase();
-      db.transaction("bios", "readwrite").objectStore("bios").put(bytes, "disksys");
-    } catch {}
+    try { await idbPut(await getDatabase(), "bios", "disksys", bytes); } catch {}
     $("bios-prompt").hidden = true;
     if (diskWaiting) openFile(diskWaiting);
   };
@@ -717,24 +668,21 @@
     if (sides) $("disk-side").textContent = sideName(wasm.disk_inserted());
   }
   $("disk").onclick = () => {
-    const sides = wasm.disk_sides();
-    if (!sides) return;
-    const side = wasm.disk_inserted();
-    wasm.insert_disk(side < 0 ? 0 : (side + 1) % sides);
+    if (wasm.flip_disk() < 0) return;
     showDisk();
     focusScreen();
   };
   // The built-in cartridge: Star Basket, an original game made for this player (games/star-basket).
   async function builtinCartridge() {
-    const embedded = $("builtin-rom");
-    let bytes;
-    if (embedded) bytes = Uint8Array.from(atob(embedded.textContent.trim()), c => c.charCodeAt(0));
-    else {
-      const response = await fetch("star-basket.nes");
-      if (!response.ok) throw Error("star-basket.nes · HTTP " + response.status);
-      bytes = new Uint8Array(await response.arrayBuffer());
-    }
-    return new File([bytes], "Star Basket (接星星).nes");
+    return new File([await asset("builtin-rom", "star-basket.nes")], "Star Basket (接星星).nes");
+  }
+  // Embedded as base64 in the single-file build, a file next to the page otherwise.
+  async function asset(id, url) {
+    const embedded = $(id);
+    if (embedded) return Uint8Array.from(atob(embedded.textContent.trim()), c => c.charCodeAt(0));
+    const response = await fetch(url);
+    if (!response.ok) throw Error(url + " · HTTP " + response.status);
+    return new Uint8Array(await response.arrayBuffer());
   }
   $("builtin").onclick = $("builtin-side").onclick = () => {
     if (busy || statePending || !wasm) return;
@@ -766,17 +714,7 @@
   });
 
   async function boot() {
-    const embedded = $("nes-wasm");
-    let bytes;
-    if (embedded) {
-      const binary = atob(embedded.textContent.trim());
-      bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
-    } else {
-      const response = await fetch("nes_web.wasm");
-      if (!response.ok) throw Error("nes_web.wasm · HTTP " + response.status);
-      bytes = await response.arrayBuffer();
-    }
-    const { instance } = await WebAssembly.instantiate(bytes, {});
+    const { instance } = await WebAssembly.instantiate(await asset("nes-wasm", "nes_web.wasm"), {});
     wasm = instance.exports;
     const bios = await storedBios();
     if (bios instanceof Uint8Array) withBytes(bios, wasm.set_fds_bios);

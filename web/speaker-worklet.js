@@ -1,4 +1,7 @@
-// AudioWorklet ring-buffer speaker for claude-nes (same code as workletModule() in app.js).
+// AudioWorklet ring-buffer speaker for claude-nes. The worklet owns its ring:
+// prime about 55 ms before playback, keep at most 75 ms, and discard the oldest
+// samples if a catch-up burst overfills it. scripts/build-web.mjs also embeds
+// this file in the page, for players that cannot load it by URL.
 class Speaker extends AudioWorkletProcessor {
   constructor() {
     super();

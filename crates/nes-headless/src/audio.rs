@@ -1,0 +1,201 @@
+//! Audio: graded audio test ROMs and the `audio` recording command.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use nes_core::Nes;
+
+use crate::script::Script;
+use crate::testrom::{self, Status, TestResult};
+
+/// Run `frames` frames with the script applied and collect mono samples.
+fn record(nes: &mut Nes, rate: u32, frames: u32, script: &Script) -> Vec<f32> {
+    nes.enable_audio(rate);
+    script.connect_devices(nes);
+    let mut samples = Vec::new();
+    for frame in 0..frames {
+        script.apply(nes, frame);
+        nes.run_frame();
+        nes.take_audio(&mut samples);
+    }
+    samples
+}
+
+/// RMS of each `window`-sample block.
+fn rms_envelope(samples: &[f32], window: usize) -> Vec<f64> {
+    samples
+        .chunks(window)
+        .map(|w| (w.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / w.len() as f64).sqrt())
+        .collect()
+}
+
+/// tepples' volume_tests: after pressing A the ROM plays 12 tones (square 1 at
+/// four duties, both squares, triangle, two noise modes, a DMC DAC square)
+/// three times. Each tone's level is measured as a robust peak-to-peak value
+/// (95th - 5th percentile of its middle 60%), normalised by tone 3, and
+/// compared with levels measured the same way from the hardware recording
+/// shipped with the test (recordings/nes-001.ogg).
+pub fn run_volume_test(path: &Path, frames: u32, reference: &Path) -> TestResult {
+    let mut res = TestResult::new(path, "audio-vs-hw");
+    res.frames = frames;
+    let refs: Vec<f64> = std::fs::read_to_string(reference)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split('#').next().and_then(|v| v.trim().parse().ok()))
+        .collect();
+    let mut nes = match testrom::open(path, false) {
+        Ok(nes) => nes,
+        Err(e) => {
+            res.status = Status::Error(e);
+            return res;
+        }
+    };
+    const RATE: usize = 44_100;
+    let d = record(&mut nes, RATE as u32, frames, &Script::parse("60=A;66="));
+    let win = RATE / 100;
+    let env = rms_envelope(&d, win);
+    let thr = (env.iter().cloned().fold(0.0, f64::max) * 0.03).max(1e-4);
+    // Tones: runs of at least 150 ms above the threshold.
+    let mut segs = Vec::new();
+    let mut i = 0;
+    while i < env.len() {
+        if env[i] > thr {
+            let mut j = i;
+            while j < env.len() && env[j] > thr {
+                j += 1;
+            }
+            if j - i >= 15 {
+                segs.push((i * win, j * win));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    let amp = |a: usize, b: usize| {
+        let x = &d[a..b.min(d.len())];
+        let m = x.len() / 5;
+        let mut v: Vec<f64> = x[m..x.len() - m].iter().map(|&s| f64::from(s)).collect();
+        v.sort_by(|p, q| p.partial_cmp(q).unwrap());
+        let pct = |p: f64| v[((v.len() - 1) as f64 * p).round() as usize];
+        pct(0.95) - pct(0.05)
+    };
+    if segs.len() < 36 || refs.len() < 36 {
+        res.status = Status::Fail(2);
+        res.text = format!("found {} tone segments (expected 36), {} reference values", segs.len(), refs.len());
+        return res;
+    }
+    let amps: Vec<f64> = segs[..36].iter().map(|&(a, b)| amp(a, b)).collect();
+    let errs: Vec<f64> = (0..36).map(|k| ((amps[k] / amps[2]) / refs[k]).ln().abs()).collect();
+    let mean = |tone: &dyn Fn(usize) -> bool| {
+        let picked: Vec<f64> = (0..36).filter(|&k| tone(k % 12)).map(|k| errs[k]).collect();
+        (picked.iter().sum::<f64>() / picked.len() as f64).exp() - 1.0
+    };
+    let total = mean(&|_| true);
+    res.text = format!(
+        "mean level error vs NES-001 recording {:.1}% (squares {:.1}%, triangle {:.1}%, noise {:.1}%, DMC {:.1}%)",
+        total * 100.0,
+        mean(&|t| t < 8) * 100.0,
+        mean(&|t| t == 8) * 100.0,
+        mean(&|t| t == 9 || t == 10) * 100.0,
+        mean(&|t| t == 11) * 100.0
+    );
+    res.status = if total < 0.06 { Status::Pass } else { Status::Fail(1) };
+    res
+}
+
+/// blargg's apu_mixer tests beep, play a channel's tone together with the
+/// inverse waveform on the DMC DAC, then beep again. With correct relative
+/// volumes and non-linear mixing the middle part cancels to near silence. We
+/// measure the loudest 100 ms window between the beeps and require it to stay
+/// below 10% of the beep level.
+pub fn run_apu_mixer(path: &Path, frames: u32) -> TestResult {
+    let mut res = TestResult::new(path, "audio");
+    res.frames = frames;
+    let mut nes = match testrom::open(path, false) {
+        Ok(nes) => nes,
+        Err(e) => {
+            res.status = Status::Error(e);
+            return res;
+        }
+    };
+    let rms = rms_envelope(&record(&mut nes, 48_000, frames, &Script::default()), 4800);
+    // Ignore the first 0.5 s: program start-up writes (e.g. the DMC DAC) cause a DC step
+    // that the output high-pass turns into a short transient.
+    let loud: Vec<usize> = (5..rms.len()).filter(|&i| rms[i] > 0.02).collect();
+    if loud.len() < 2 {
+        res.status = Status::Fail(2);
+        res.text = "beeps not found".into();
+        return res;
+    }
+    // First beep cluster and last beep cluster.
+    let mut first_end = loud[0];
+    while loud.contains(&(first_end + 1)) {
+        first_end += 1;
+    }
+    // The closing beep: the next loud window at least 0.5 s after the opening beep
+    // (a beep itself can contain short dips between its notes).
+    let Some(last_start) = loud.iter().copied().find(|&i| i > first_end + 5) else {
+        res.status = Status::Fail(2);
+        res.text = "closing beep not found".into();
+        return res;
+    };
+    let beep = rms[loud[0]..=first_end].iter().cloned().fold(0.0, f64::max);
+    let mid = if last_start > first_end + 4 { &rms[first_end + 2..last_start - 1] } else { &[][..] };
+    let residual = mid.iter().cloned().fold(0.0, f64::max);
+    let ratio = residual / beep.max(1e-9);
+    res.text = format!("beep RMS {beep:.4}, max residual RMS {residual:.4} ({:.1}% of beep)", ratio * 100.0);
+    res.status = if !mid.is_empty() && ratio < 0.10 { Status::Pass } else { Status::Fail(1) };
+    res
+}
+
+/// `audio <rom> <frames> [--input SCRIPT] [--wav out.wav]`: record 48 kHz mono,
+/// print the RMS of each 100 ms window and overall statistics.
+pub fn command(rom: &Path, frames: u32, script: &Script, wav: Option<&str>) -> ExitCode {
+    let mut nes = match crate::open(rom) {
+        Ok(nes) => nes,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let samples = record(&mut nes, 48_000, frames, script);
+    for (second, row) in rms_envelope(&samples, 4800).chunks(10).enumerate() {
+        let values: Vec<String> = row.iter().map(|rms| format!("{rms:.3}")).collect();
+        let label = if row.len() == 10 { format!("{:>5.1}s", (second + 1) as f32) } else { "  end".into() };
+        println!("{label}  {}", values.join(" "));
+    }
+    let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+    let dc = samples.iter().map(|&s| f64::from(s)).sum::<f64>() / samples.len().max(1) as f64;
+    let max_step = samples.windows(2).fold(0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    println!("samples={} peak={peak:.3} dc={dc:.4} max_step={max_step:.3}", samples.len());
+    if let Some(out) = wav {
+        if let Err(e) = std::fs::write(out, wav_file(&samples, 48_000)) {
+            eprintln!("{out}: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// 16-bit mono PCM WAV.
+fn wav_file(samples: &[f32], rate: u32) -> Vec<u8> {
+    let len = (samples.len() * 2) as u32;
+    let mut w = Vec::with_capacity(44 + samples.len() * 2);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + len).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&1u16.to_le_bytes()); // mono
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 2).to_le_bytes()); // bytes per second
+    w.extend_from_slice(&2u16.to_le_bytes()); // block align
+    w.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&len.to_le_bytes());
+    for s in samples {
+        w.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    w
+}
