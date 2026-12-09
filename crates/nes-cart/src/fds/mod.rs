@@ -7,18 +7,18 @@
 //! CRCs of the magnetic surface. The drive here rebuilds those so the BIOS
 //! reads the bytes with the timing it expects, one every 149 CPU cycles.
 
-use crate::fds_audio::FdsAudio;
-use crate::rom::Crc32;
-use crate::{CartBase, ConsoleType, Mapper, Mirroring, RomInfo, Timing};
+mod audio;
+mod image;
 
-/// Bytes per side in an `.fds` image.
-pub const SIDE_BYTES: usize = 65500;
+use audio::FdsAudio;
+pub use image::{is_disk_image, load};
+use image::{surface, LEAD_IN, SIDE_BYTES};
+
+use crate::{CartBase, Mapper, Mirroring, RomInfo};
+
 /// The BIOS routine that compares the inserted side's header with the 10
 /// bytes the game asks for (pointer in `$00/$01`, `$FF` matches anything).
-pub const BIOS_CHECK_DISK_HEADER: u16 = 0xe445;
-
-const LEAD_IN: usize = 28300 / 8;
-const BLOCK_GAP: usize = 976 / 8;
+const BIOS_CHECK_DISK_HEADER: u16 = 0xe445;
 /// 96.4 kbit/s: a byte every 149 CPU cycles.
 const BYTE_CYCLES: u32 = 149;
 /// From the head's return to the outer edge until data passes under it.
@@ -42,82 +42,6 @@ const RETRY_FRAMES: u32 = 34;
 /// previous one.
 const SUCCESSIVE_CHECKS: u32 = 20;
 const CHECK_GAP: u32 = 100;
-
-/// An `.fds` image, with or without its 16-byte `FDS\x1a` header, or a raw
-/// side starting with the disk info block.
-pub fn is_disk_image(data: &[u8]) -> bool {
-    data.starts_with(b"FDS\x1a") || data.len() > 15 && data[0] == 1 && &data[1..15] == b"*NINTENDO-HVC*"
-}
-
-/// The sides of an `.fds` image.
-pub fn disk_sides(data: &[u8]) -> Result<Vec<&[u8]>, String> {
-    let body = if data.starts_with(b"FDS\x1a") { data.get(16..).unwrap_or(&[]) } else { data };
-    let sides: Vec<&[u8]> = body
-        .chunks(SIDE_BYTES)
-        .take_while(|side| side.len() > 15 && side[0] == 1 && &side[1..15] == b"*NINTENDO-HVC*")
-        .collect();
-    if sides.is_empty() {
-        return Err("Not a Famicom Disk System image (no disk info block)".into());
-    }
-    Ok(sides)
-}
-
-/// One side as the head sees it: a lead-in gap, then for each block a start
-/// mark, the block, a CRC (reported good by the drive) and a gap.
-fn surface(side: &[u8]) -> Vec<u8> {
-    let mut out = vec![0; LEAD_IN];
-    let (mut i, mut file_size) = (0, 0);
-    while i < side.len() {
-        let len = match side[i] {
-            1 => 56,
-            2 => 2,
-            3 => 16,
-            4 => 1 + file_size,
-            _ => break,
-        };
-        let block = &side[i..(i + len).min(side.len())];
-        if block[0] == 3 && block.len() >= 15 {
-            file_size = usize::from(block[13]) | usize::from(block[14]) << 8;
-        }
-        out.push(0x80);
-        out.extend_from_slice(block);
-        out.extend_from_slice(&[0x4d, 0x62]);
-        out.resize(out.len() + BLOCK_GAP, 0);
-        i += len;
-    }
-    out
-}
-
-/// Build the console-side description and the board for a disk image.
-pub fn load(image: &[u8], bios: &[u8]) -> Result<(RomInfo, Box<dyn Mapper>), String> {
-    if bios.len() != 0x2000 {
-        return Err(format!("The FDS BIOS (disksys.rom) must be 8192 bytes, not {}", bios.len()));
-    }
-    let sides = disk_sides(image)?;
-    let mut crc = Crc32::new();
-    crc.update(image);
-    let info = RomInfo {
-        mapper: 20,
-        submapper: 0,
-        mirroring: Mirroring::Horizontal,
-        battery: false,
-        trainer: None,
-        prg_rom: bios.to_vec(),
-        chr_rom: Vec::new(),
-        prg_ram_size: 0x8000,
-        prg_nvram_size: 0,
-        chr_ram_size: 0x2000,
-        chr_nvram_size: 0,
-        timing: Timing::Ntsc,
-        console_type: ConsoleType::Nes,
-        nes2: false,
-        misc_rom: Vec::new(),
-        crc32: crc.finish(),
-        warnings: Vec::new(),
-    };
-    let fds = Fds::new(&info, &sides);
-    Ok((info, Box::new(fds)))
-}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Fds {
@@ -144,32 +68,86 @@ pub struct Fds {
     last_check: u32,
     checks: u32,
 
-    timer_reload: u16,
-    timer: u16,
-    timer_enabled: bool,
-    timer_repeat: bool,
-    timer_irq: bool,
+    timer: Timer,
+    /// `$4023`: disk and sound registers enabled.
     disk_io: bool,
     sound_io: bool,
+    drive: Drive,
+    /// `$4026`, the expansion connector's outputs.
+    ext_out: u8,
 
+    audio: FdsAudio,
+}
+
+/// The CPU-cycle timer at `$4020-$4022`. (Field order is part of the save state.)
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Timer {
+    reload: u16,
+    count: u16,
+    enabled: bool,
+    repeat: bool,
+    irq: bool,
+}
+
+impl Timer {
+    fn clock(&mut self) {
+        if self.enabled {
+            if self.count == 0 {
+                self.irq = true;
+                self.count = self.reload;
+                self.enabled = self.repeat;
+            } else {
+                self.count -= 1;
+            }
+        }
+    }
+}
+
+/// The drive's `$4024/$4025` controls and the head. (Field order is part of
+/// the save state.)
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Drive {
     motor: bool,
     transfer_reset: bool,
     read_mode: bool,
     crc_control: bool,
     ready: bool,
-    disk_irq_enabled: bool,
-    disk_irq: bool,
+    irq_enabled: bool,
+    irq: bool,
+    /// A byte was read or written since `$4030`/`$4031`/`$4024` acknowledged the last.
     transferred: bool,
     write_data: u8,
     read_data: u8,
+    /// The head is at (or returning to) the outer edge.
     end_of_head: bool,
     scanning: bool,
+    /// The start mark ending the gap before a block has passed.
     gap_ended: bool,
     position: usize,
+    /// CPU cycles until the next byte (or until the rewound head reaches data).
     delay: u32,
-    ext_out: u8,
+}
 
-    audio: FdsAudio,
+impl Default for Drive {
+    fn default() -> Drive {
+        Drive {
+            motor: false,
+            transfer_reset: false,
+            read_mode: true,
+            crc_control: false,
+            ready: false,
+            irq_enabled: false,
+            irq: false,
+            transferred: false,
+            write_data: 0,
+            read_data: 0,
+            end_of_head: true,
+            scanning: false,
+            gap_ended: false,
+            position: 0,
+            delay: 0,
+        }
+    }
 }
 
 impl Fds {
@@ -197,28 +175,10 @@ impl Fds {
             restart_in: None,
             last_check: 0,
             checks: 0,
-            timer_reload: 0,
-            timer: 0,
-            timer_enabled: false,
-            timer_repeat: false,
-            timer_irq: false,
+            timer: Timer::default(),
             disk_io: false,
             sound_io: false,
-            motor: false,
-            transfer_reset: false,
-            read_mode: true,
-            crc_control: false,
-            ready: false,
-            disk_irq_enabled: false,
-            disk_irq: false,
-            transferred: false,
-            write_data: 0,
-            read_data: 0,
-            end_of_head: true,
-            scanning: false,
-            gap_ended: false,
-            position: 0,
-            delay: 0,
+            drive: Drive::default(),
             ext_out: 0,
             audio: FdsAudio::default(),
         };
@@ -235,28 +195,10 @@ impl Fds {
         self.restart_in = None;
         self.last_check = 0;
         self.checks = 0;
-        self.timer_reload = 0;
-        self.timer = 0;
-        self.timer_enabled = false;
-        self.timer_repeat = false;
-        self.timer_irq = false;
+        self.timer = Timer::default();
         self.disk_io = false;
         self.sound_io = false;
-        self.motor = false;
-        self.transfer_reset = false;
-        self.read_mode = true;
-        self.crc_control = false;
-        self.ready = false;
-        self.disk_irq_enabled = false;
-        self.disk_irq = false;
-        self.transferred = false;
-        self.write_data = 0;
-        self.read_data = 0;
-        self.end_of_head = true;
-        self.scanning = false;
-        self.gap_ended = false;
-        self.position = 0;
-        self.delay = 0;
+        self.drive = Drive::default();
         self.ext_out = 0;
         self.audio = FdsAudio::default();
         self.base.prg_ram.fill(0);
@@ -280,69 +222,69 @@ impl Fds {
             }
         }
         let Some(side) = self.inserted else {
-            self.end_of_head = true;
-            self.scanning = false;
+            self.drive.end_of_head = true;
+            self.drive.scanning = false;
             return;
         };
-        if !self.motor {
-            self.end_of_head = true;
-            self.scanning = false;
+        if !self.drive.motor {
+            self.drive.end_of_head = true;
+            self.drive.scanning = false;
             return;
         }
-        if self.transfer_reset && !self.scanning {
+        if self.drive.transfer_reset && !self.drive.scanning {
             return;
         }
-        if self.end_of_head {
-            self.delay = REWIND_CYCLES;
-            self.end_of_head = false;
-            self.position = 0;
-            self.gap_ended = false;
+        if self.drive.end_of_head {
+            self.drive.delay = REWIND_CYCLES;
+            self.drive.end_of_head = false;
+            self.drive.position = 0;
+            self.drive.gap_ended = false;
             return;
         }
-        if self.delay > 0 {
-            self.delay -= 1;
+        if self.drive.delay > 0 {
+            self.drive.delay -= 1;
             return;
         }
-        self.scanning = true;
+        self.drive.scanning = true;
         self.eject_in = None;
         self.insert_in = None;
-        let mut irq = self.disk_irq_enabled;
-        let at = side * self.side_len + self.position;
-        if self.read_mode {
+        let mut irq = self.drive.irq_enabled;
+        let at = side * self.side_len + self.drive.position;
+        if self.drive.read_mode {
             let data = self.disk[at];
-            if !self.ready {
-                self.gap_ended = false;
-            } else if data != 0 && !self.gap_ended {
+            if !self.drive.ready {
+                self.drive.gap_ended = false;
+            } else if data != 0 && !self.drive.gap_ended {
                 // The start mark ends the gap. It is not a data byte.
-                self.gap_ended = true;
+                self.drive.gap_ended = true;
                 irq = false;
             }
-            if self.gap_ended {
-                self.transferred = true;
-                self.read_data = data;
-                self.disk_irq |= irq;
+            if self.drive.gap_ended {
+                self.drive.transferred = true;
+                self.drive.read_data = data;
+                self.drive.irq |= irq;
             }
         } else {
             let mut data = 0;
-            if !self.crc_control {
-                self.transferred = true;
-                data = self.write_data;
-                self.disk_irq |= irq;
+            if !self.drive.crc_control {
+                self.drive.transferred = true;
+                data = self.drive.write_data;
+                self.drive.irq |= irq;
             }
-            if !self.ready {
+            if !self.drive.ready {
                 data = 0;
             }
             self.disk[at] = data;
-            self.gap_ended = false;
+            self.drive.gap_ended = false;
         }
-        self.position += 1;
-        if self.position >= self.side_len {
-            self.motor = false;
+        self.drive.position += 1;
+        if self.drive.position >= self.side_len {
+            self.drive.motor = false;
             // The disk copier "Kosodate Gokko" expects an IRQ here (Mesen).
-            self.disk_irq |= self.disk_irq_enabled;
+            self.drive.irq |= self.drive.irq_enabled;
             self.eject_in = Some(ARM_FRAMES);
         } else {
-            self.delay = BYTE_CYCLES;
+            self.drive.delay = BYTE_CYCLES;
         }
     }
 
@@ -378,18 +320,18 @@ impl Fds {
         match addr {
             0x4030 => {
                 let value = (open_bus & 0x2c)
-                    | u8::from(self.timer_irq)
-                    | u8::from(self.transferred) << 1
-                    | u8::from(self.end_of_head) << 6;
-                self.transferred = false;
-                self.timer_irq = false;
-                self.disk_irq = false;
+                    | u8::from(self.timer.irq)
+                    | u8::from(self.drive.transferred) << 1
+                    | u8::from(self.drive.end_of_head) << 6;
+                self.drive.transferred = false;
+                self.timer.irq = false;
+                self.drive.irq = false;
                 value
             }
             0x4031 => {
-                self.transferred = false;
-                self.disk_irq = false;
-                self.read_data
+                self.drive.transferred = false;
+                self.drive.irq = false;
+                self.drive.read_data
             }
             0x4032 => {
                 if self.auto_swap && !self.auto_disabled && self.sides > 1 {
@@ -404,7 +346,7 @@ impl Fds {
                     }
                 }
                 let out = self.inserted.is_none();
-                (open_bus & 0xf8) | u8::from(out) | u8::from(out || !self.scanning) << 1 | u8::from(out) << 2
+                (open_bus & 0xf8) | u8::from(out) | u8::from(out || !self.drive.scanning) << 1 | u8::from(out) << 2
             }
             0x4033 => 0x80 | (self.ext_out & 0x7f),
             _ => open_bus,
@@ -443,40 +385,40 @@ impl Mapper for Fds {
 
     fn cpu_write(&mut self, addr: u16, value: u8) {
         match addr {
-            0x4020 => self.timer_reload = (self.timer_reload & 0xff00) | u16::from(value),
-            0x4021 => self.timer_reload = (self.timer_reload & 0x00ff) | u16::from(value) << 8,
+            0x4020 => self.timer.reload = (self.timer.reload & 0xff00) | u16::from(value),
+            0x4021 => self.timer.reload = (self.timer.reload & 0x00ff) | u16::from(value) << 8,
             0x4022 => {
-                self.timer_repeat = value & 1 != 0;
-                self.timer_enabled = value & 2 != 0 && self.disk_io;
-                if self.timer_enabled {
-                    self.timer = self.timer_reload;
+                self.timer.repeat = value & 1 != 0;
+                self.timer.enabled = value & 2 != 0 && self.disk_io;
+                if self.timer.enabled {
+                    self.timer.count = self.timer.reload;
                 } else {
-                    self.timer_irq = false;
+                    self.timer.irq = false;
                 }
             }
             0x4023 => {
                 self.disk_io = value & 1 != 0;
                 self.sound_io = value & 2 != 0;
                 if !self.disk_io {
-                    self.timer_enabled = false;
-                    self.timer_irq = false;
-                    self.disk_irq = false;
+                    self.timer.enabled = false;
+                    self.timer.irq = false;
+                    self.drive.irq = false;
                 }
             }
             0x4024 if self.disk_io => {
-                        self.write_data = value;
-                self.transferred = false;
-                self.disk_irq = false;
+                self.drive.write_data = value;
+                self.drive.transferred = false;
+                self.drive.irq = false;
             }
             0x4025 if self.disk_io => {
-                self.motor = value & 0x01 != 0;
-                self.transfer_reset = value & 0x02 != 0;
-                self.read_mode = value & 0x04 != 0;
+                self.drive.motor = value & 0x01 != 0;
+                self.drive.transfer_reset = value & 0x02 != 0;
+                self.drive.read_mode = value & 0x04 != 0;
                 self.base.set_mirroring(if value & 0x08 != 0 { Mirroring::Horizontal } else { Mirroring::Vertical });
-                self.crc_control = value & 0x10 != 0;
-                self.ready = value & 0x40 != 0;
-                self.disk_irq_enabled = value & 0x80 != 0;
-                self.disk_irq = false;
+                self.drive.crc_control = value & 0x10 != 0;
+                self.drive.ready = value & 0x40 != 0;
+                self.drive.irq_enabled = value & 0x80 != 0;
+                self.drive.irq = false;
             }
             0x4026 if self.disk_io => self.ext_out = value,
             0x4040..=0x4097 if self.sound_io => self.audio.write(addr, value),
@@ -492,21 +434,13 @@ impl Mapper for Fds {
             self.frame = self.frame.wrapping_add(1);
             self.count_frame();
         }
-        if self.timer_enabled {
-            if self.timer == 0 {
-                self.timer_irq = true;
-                self.timer = self.timer_reload;
-                self.timer_enabled = self.timer_repeat;
-            } else {
-                self.timer -= 1;
-            }
-        }
+        self.timer.clock();
         self.clock_drive();
         self.audio.clock();
     }
 
     fn irq(&self) -> bool {
-        self.timer_irq || self.disk_irq
+        self.timer.irq || self.drive.irq
     }
 
     fn audio_output(&self) -> f32 {
@@ -576,6 +510,7 @@ impl Mapper for Fds {
 
 #[cfg(test)]
 mod tests {
+    use super::image::{disk_sides, BLOCK_GAP};
     use super::*;
 
     /// A two-sided disk: each side has the info block, a file count of 1, a
@@ -735,7 +670,7 @@ mod tests {
         }
         // The BIOS searches the whole side: the head reaches its end.
         read_bytes(&mut fds, 1);
-        while fds.motor {
+        while fds.drive.motor {
             fds.cpu_clock();
         }
         // 77 frames later, steady checks eject the disk...
@@ -759,7 +694,7 @@ mod tests {
         let mut one = drive();
         one.sides = 1;
         read_bytes(&mut one, 1);
-        while one.motor {
+        while one.drive.motor {
             one.cpu_clock();
         }
         frames(&mut one, ARM_FRAMES);

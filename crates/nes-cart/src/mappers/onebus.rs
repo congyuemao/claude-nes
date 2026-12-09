@@ -4,6 +4,7 @@
 //! IRQ and outer banks, and `$2010-$201F` for CHR banking. Outer-bank and
 //! bank-size registers extend the MMC3 window to 32 MiB of PRG and CHR.
 //! See the NESdev wiki, "NES 2.0 Mapper 256", and FCEUX `onebus.cpp`.
+use super::a12::{A12, MMC3_MIN_LOW_CLOCKS};
 use crate::{CartBase, Mapper, RomInfo};
 
 /// MMC3-style scanline counter clocked by qualified PPU A12 rises. Unlike a
@@ -17,8 +18,7 @@ struct ScanlineIrq {
     reload: bool,
     enabled: bool,
     pending: bool,
-    a12: bool,
-    low_clocks: u8,
+    a12: A12,
 }
 
 impl ScanlineIrq {
@@ -36,14 +36,9 @@ impl ScanlineIrq {
     }
 
     fn address(&mut self, addr: u16) {
-        let high = addr & 0x1000 != 0;
-        if high && !self.a12 && self.low_clocks >= 4 {
+        if self.a12.address(addr, MMC3_MIN_LOW_CLOCKS) {
             self.clock();
         }
-        if high {
-            self.low_clocks = 0;
-        }
-        self.a12 = high;
     }
 }
 
@@ -165,9 +160,7 @@ impl Mapper for OneBus {
     }
 
     fn cpu_clock(&mut self) {
-        if !self.irq.a12 && self.irq.low_clocks < 4 {
-            self.irq.low_clocks += 1;
-        }
+        self.irq.a12.clock();
     }
 
     fn irq(&self) -> bool {

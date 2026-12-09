@@ -13,6 +13,8 @@ pub struct AudioHistory {
     output_rate: u32,
     phase: f64,
     area: f64,
+    /// High-pass, an unused slot (the removed 440 Hz stage; kept so save
+    /// states keep their layout), low-pass.
     delays: [f64; 3],
 }
 
@@ -24,7 +26,8 @@ pub struct AudioResampler {
     // units. Integer rates therefore have exact rational sample counts.
     phase: f64,
     area: f64,
-    filters: [Filter; 3],
+    high_pass: Filter,
+    low_pass: Filter,
     ready: Vec<f32>,
     // The high-pass state is primed from the first sample so the console's power-on DC
     // level (the triangle DAC idles at 15) does not produce a click.
@@ -42,11 +45,8 @@ impl AudioResampler {
             output_rate: rate,
             phase: 0.0,
             area: 0.0,
-            filters: [
-                Filter::new(rate, 37.0, true),
-                Filter::identity(),
-                Filter::new(rate, 14_000.0, false),
-            ],
+            high_pass: Filter::new(rate, 37.0, true),
+            low_pass: Filter::new(rate, 14_000.0, false),
             ready: Vec::new(),
             primed: false,
         }
@@ -57,7 +57,7 @@ impl AudioResampler {
             output_rate: self.output_rate as u32,
             phase: self.phase,
             area: self.area,
-            delays: self.filters.each_ref().map(|filter| filter.state),
+            delays: [self.high_pass.state, 0.0, self.low_pass.state],
         }
     }
 
@@ -69,10 +69,9 @@ impl AudioResampler {
         self.phase = history.as_ref().map_or(0.0, |h| h.phase);
         self.area = history.as_ref().map_or(0.0, |h| h.area);
         self.primed = history.is_some();
-        let delays = history.map_or([0.0; 3], |h| h.delays);
-        for (filter, delay) in self.filters.iter_mut().zip(delays) {
-            filter.state = delay;
-        }
+        let [high, _, low] = history.map_or([0.0; 3], |h| h.delays);
+        self.high_pass.state = high;
+        self.low_pass.state = low;
     }
 
     /// Change the CPU clock while preserving elapsed audio time and filter history.
@@ -90,15 +89,13 @@ impl AudioResampler {
         let mut span = self.output_rate;
         while self.phase + span >= self.input_rate {
             let used = self.input_rate - self.phase;
-            let mut value = (self.area + used * sample) / self.input_rate;
+            let value = (self.area + used * sample) / self.input_rate;
             if !self.primed {
                 // Steady state of the high-pass for a constant input: output 0.
-                self.filters[0].state = -self.filters[0].b0 * value;
+                self.high_pass.state = -self.high_pass.b0 * value;
                 self.primed = true;
             }
-            for filter in &mut self.filters {
-                value = filter.process(value);
-            }
+            let value = self.low_pass.process(self.high_pass.process(value));
             self.ready.push(value as f32);
             span -= used;
             self.phase = 0.0;
@@ -133,10 +130,6 @@ impl Filter {
             feedback: (1.0 - k) * gain,
             state: 0.0,
         }
-    }
-
-    fn identity() -> Self {
-        Self { b0: 1.0, b1: 0.0, feedback: 0.0, state: 0.0 }
     }
 
     fn process(&mut self, input: f64) -> f64 {

@@ -149,10 +149,48 @@ impl Eeprom {
         self.sda = sda;
     }
 }
+/// The Bandai FCG/LZ93D50 family, by iNES mapper number (which is also how
+/// save states store it).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(into = "u16", from = "u16")]
+enum Board {
+    /// FCG-1/2 or LZ93D50, with or without a 24C02 EEPROM (mapper 16).
+    Lz93d50,
+    /// LZ93D50 with 8 KiB battery SRAM and 512 KiB PRG: Famicom Jump II (153).
+    Sram,
+    /// Datach Joint ROM System: barcode reader, EEPROMs in the base unit and
+    /// the game's cartridge (157).
+    Datach,
+    /// LZ93D50 with a 128-byte X24C01 EEPROM (159).
+    Eeprom24c01,
+}
+
+impl From<Board> for u16 {
+    fn from(board: Board) -> u16 {
+        match board {
+            Board::Lz93d50 => 16,
+            Board::Sram => 153,
+            Board::Datach => 157,
+            Board::Eeprom24c01 => 159,
+        }
+    }
+}
+
+impl From<u16> for Board {
+    fn from(mapper: u16) -> Board {
+        match mapper {
+            153 => Board::Sram,
+            157 => Board::Datach,
+            159 => Board::Eeprom24c01,
+            _ => Board::Lz93d50,
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Bandai {
     base: CartBase,
-    board: u16,
+    board: Board,
     fcg: bool,
     both: bool,
     prg: u8,
@@ -170,29 +208,29 @@ pub(super) struct Bandai {
 impl Bandai {
     pub fn new(info: &RomInfo) -> Self {
         let board = match (info.mapper, info.submapper) {
-            (16, 1) => 159,
-            (16, 2) => 157,
-            (16, 3) => 153,
+            (16, 1) => Board::Eeprom24c01,
+            (16, 2) => Board::Datach,
+            (16, 3) => Board::Sram,
             // iNES 1.0 headers call every Bandai board 16. Only two have CHR
             // RAM: the 512 KiB board with SRAM (153, Famicom Jump II) and the
             // Datach Joint ROM System (157), whose CHR registers drive EEPROMs.
             (16, 0) if !info.nes2 && info.chr_rom.is_empty() => {
                 if info.prg_rom.len() >= 0x80000 {
-                    153
+                    Board::Sram
                 } else {
-                    157
+                    Board::Datach
                 }
             }
-            _ => info.mapper,
+            _ => Board::from(info.mapper),
         };
-        let fcg = board == 16 && info.submapper == 4;
-        let both = board == 16 && info.submapper == 0;
+        let fcg = board == Board::Lz93d50 && info.submapper == 4;
+        let both = board == Board::Lz93d50 && info.submapper == 0;
         let mut base = CartBase::new(info);
-        let small = board == 159 || (both && info.prg_nvram_size == 128);
+        let small = board == Board::Eeprom24c01 || (both && info.prg_nvram_size == 128);
         let chip = small
-            || board == 157
-            || (board == 16 && !fcg && (info.prg_nvram_size == 256 || !info.nes2));
-        let extra = board == 157 && (!info.nes2 || info.prg_nvram_size == 128);
+            || board == Board::Datach
+            || (board == Board::Lz93d50 && !fcg && (info.prg_nvram_size == 256 || !info.nes2));
+        let extra = board == Board::Datach && (!info.nes2 || info.prg_nvram_size == 128);
         base.prg_ram_enabled = false;
         if chip {
             base.prg_ram = vec![
@@ -205,10 +243,10 @@ impl Bandai {
                     256
                 }
             ];
-            if board == 157 {
+            if board == Board::Datach {
                 base.battery = true;
             }
-        } else if board == 153 {
+        } else if board == Board::Sram {
             // Fresh battery SRAM holds arbitrary data, never all zeros, and Famicom
             // Jump II depends on that (NESdev wiki, INES Mapper 153: with zeroed WRAM
             // it freezes on a black screen). Its NMI calls the sound driver before the
@@ -221,14 +259,14 @@ impl Bandai {
             base.prg_ram.resize(8192, 0);
             base.prg_ram.fill(0xff);
         }
-        base.set_prg_16k(1, if board == 153 { 15 } else { -1 });
+        base.set_prg_16k(1, if board == Board::Sram { 15 } else { -1 });
         Self {
             base,
             board,
             fcg,
             both,
             prg: 0,
-            chr_select: if board == 157 { [8; 4] } else { [0; 4] },
+            chr_select: if board == Board::Datach { [8; 4] } else { [0; 4] },
             ppu_slot: 0,
             latch: 0,
             count: 0,
@@ -241,13 +279,13 @@ impl Bandai {
         }
     }
     fn sync(&mut self) {
-        let outer = if self.board == 153 {
+        let outer = if self.board == Board::Sram {
             isize::from(self.chr_select[self.ppu_slot] & 1) << 4
         } else {
             0
         };
         self.base.set_prg_16k(0, outer | isize::from(self.prg));
-        if self.board == 153 {
+        if self.board == Board::Sram {
             self.base.set_prg_16k(1, outer | 15);
         }
     }
@@ -265,14 +303,14 @@ impl Bandai {
         }
     }
     fn read(&self, addr: u16, bus: u8) -> u8 {
-        if !(0x6000..0x8000).contains(&addr) || self.board == 153 {
+        if !(0x6000..0x8000).contains(&addr) || self.board == Board::Sram {
             return self.base.cpu_read(addr, bus);
         }
         let Some(e) = &self.eeprom else { return bus };
         let high = !e.drive_low
             && self.extra.as_ref().is_none_or(|e| !e.drive_low)
             && self.pins & 0xc0 != 0;
-        let mask = if self.board == 157 { 0x18 } else { 0x10 };
+        let mask = if self.board == Board::Datach { 0x18 } else { 0x10 };
         (bus & !mask) | (u8::from(high) << 4) | (u8::from(self.barcode_high) << 3)
     }
 }
@@ -303,7 +341,7 @@ impl Mapper for Bandai {
             return;
         }
         let low = addr < 0x8000;
-        if low && self.board == 153 {
+        if low && self.board == Board::Sram {
             self.base.write_prg_ram(addr, v);
             return;
         }
@@ -312,15 +350,15 @@ impl Mapper for Bandai {
         }
         let port = (addr & 15) as usize;
         match port {
-            0..=3 if self.board == 153 => {
+            0..=3 if self.board == Board::Sram => {
                 self.chr_select[port] = v;
                 self.sync();
             }
-            0..=3 if self.board == 157 => {
+            0..=3 if self.board == Board::Datach => {
                 self.chr_select[port] = v;
                 self.serial();
             }
-            0..=7 if !matches!(self.board, 153 | 157) => self.base.set_chr_1k(port, v as isize),
+            0..=7 if !matches!(self.board, Board::Sram | Board::Datach) => self.base.set_chr_1k(port, v as isize),
             8 => {
                 self.prg = v & 15;
                 self.sync();
@@ -342,7 +380,7 @@ impl Mapper for Bandai {
                 let shift = (port - 11) * 8;
                 *dst = (*dst & !(255 << shift)) | (u16::from(v) << shift);
             }
-            13 if self.board == 153 => self.base.prg_ram_enabled = v & 32 != 0,
+            13 if self.board == Board::Sram => self.base.prg_ram_enabled = v & 32 != 0,
             13 => {
                 self.pins = v;
                 self.serial();
@@ -352,9 +390,9 @@ impl Mapper for Bandai {
     }
     fn ppu_bus_address(&mut self, a: u16) {
         let slot = (a as usize >> 10) & 3;
-        if matches!(self.board, 153 | 157) && slot != self.ppu_slot {
+        if matches!(self.board, Board::Sram | Board::Datach) && slot != self.ppu_slot {
             self.ppu_slot = slot;
-            if self.board == 153 {
+            if self.board == Board::Sram {
                 self.sync();
             } else {
                 self.serial();
@@ -362,7 +400,7 @@ impl Mapper for Bandai {
         }
     }
     fn set_barcode_sensor(&mut self, high: bool) {
-        self.barcode_high = self.board == 157 && high;
+        self.barcode_high = self.board == Board::Datach && high;
     }
     fn cpu_clock(&mut self) {
         if self.enabled {

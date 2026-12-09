@@ -53,6 +53,21 @@ fn read_mapped(memory: &[u8], offset: usize) -> u8 {
     memory.get(offset).copied().unwrap_or_else(|| memory[offset % memory.len()])
 }
 
+#[inline]
+fn write_mapped(memory: &mut [u8], offset: usize, value: u8) {
+    let len = memory.len();
+    match memory.get_mut(offset) {
+        Some(byte) => *byte = value,
+        None => memory[offset % len] = value,
+    }
+}
+
+/// Where a nametable address lands: CIRAM, or a page of CHR memory.
+enum NtCell {
+    Ciram(usize),
+    Chr(usize),
+}
+
 impl CartBase {
     pub(crate) fn check_memory(&self, live: &Self, chr_ram: &[u8]) -> Result<(), String> {
         if self.mapper_id != live.mapper_id
@@ -231,8 +246,7 @@ impl CartBase {
         if !self.prg_ram_enabled || self.prg_ram.is_empty() {
             return None;
         }
-        let off = self.prg_ram_offset + (addr as usize & 0x1FFF);
-        Some(self.prg_ram[off % self.prg_ram.len()])
+        Some(read_mapped(&self.prg_ram, self.prg_ram_offset + (addr as usize & 0x1FFF)))
     }
 
     #[inline]
@@ -240,9 +254,7 @@ impl CartBase {
         if !self.prg_ram_enabled || !self.prg_ram_writable || self.prg_ram.is_empty() {
             return;
         }
-        let len = self.prg_ram.len();
-        let off = self.prg_ram_offset + (addr as usize & 0x1FFF);
-        self.prg_ram[off % len] = value;
+        write_mapped(&mut self.prg_ram, self.prg_ram_offset + (addr as usize & 0x1FFF), value);
     }
 
     #[inline]
@@ -258,42 +270,32 @@ impl CartBase {
             return;
         }
         let a = addr as usize & 0x1FFF;
-        let len = self.chr.len();
-        let off = self.chr_map[a >> 10] + (a & 0x3FF);
-        self.chr[off % len] = value;
+        write_mapped(&mut self.chr, self.chr_map[a >> 10] + (a & 0x3FF), value);
+    }
+
+    #[inline]
+    fn nt_cell(&self, addr: u16) -> NtCell {
+        let a = addr as usize & 0x0FFF;
+        match self.nt_map[a >> 10] {
+            NtSource::Ciram(page) => NtCell::Ciram(page as usize * 0x400 + (a & 0x3FF)),
+            NtSource::Chr(page) => NtCell::Chr(page as usize * 0x400 + (a & 0x3FF)),
+        }
     }
 
     #[inline]
     pub fn read_nt(&self, addr: u16) -> u8 {
-        let a = addr as usize & 0x0FFF;
-        match self.nt_map[a >> 10] {
-            NtSource::Ciram(p) => {
-                let off = (p as usize) * 0x400 + (a & 0x3FF);
-                read_mapped(&self.ciram, off)
-            }
-            NtSource::Chr(page) => {
-                let off = page as usize * 0x400 + (a & 0x3FF);
-                read_mapped(&self.chr, off)
-            }
+        match self.nt_cell(addr) {
+            NtCell::Ciram(off) => read_mapped(&self.ciram, off),
+            NtCell::Chr(off) => read_mapped(&self.chr, off),
         }
     }
 
     #[inline]
     pub fn write_nt(&mut self, addr: u16, value: u8) {
-        let a = addr as usize & 0x0FFF;
-        match self.nt_map[a >> 10] {
-            NtSource::Ciram(p) => {
-                let len = self.ciram.len();
-                let off = (p as usize) * 0x400 + (a & 0x3FF);
-                self.ciram[off % len] = value;
-            }
-            NtSource::Chr(page) => {
-                if self.chr_is_ram {
-                    let len = self.chr.len();
-                    let off = page as usize * 0x400 + (a & 0x3FF);
-                    self.chr[off % len] = value;
-                }
-            }
+        match self.nt_cell(addr) {
+            NtCell::Ciram(off) => write_mapped(&mut self.ciram, off, value),
+            NtCell::Chr(off) if self.chr_is_ram => write_mapped(&mut self.chr, off, value),
+            NtCell::Chr(_) => {}
         }
     }
 

@@ -56,7 +56,10 @@ impl Length {
         self.new_halt = halt;
     }
 
-    pub(crate) fn load(&mut self, register: u8, _blocked: bool) {
+    /// A length register write. The reload waits for `commit`: if the
+    /// same APU clock decremented the counter (a half-frame edge that the
+    /// write collided with), the reload is dropped (blargg 11.len_reload_timing).
+    pub(crate) fn load(&mut self, register: u8) {
         if self.enabled {
             self.reload_value = LENGTHS[(register >> 3) as usize];
             self.prev_value = self.count;

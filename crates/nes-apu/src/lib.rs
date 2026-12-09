@@ -23,11 +23,30 @@ pub const NTSC_CPU_HZ: f64 = 1_789_772.727_272_7;
 pub const PAL_CPU_HZ: f64 = 1_662_607.03125;
 pub const DENDY_CPU_HZ: f64 = 1_773_447.5;
 
+/// The TV system, which sets the clock rates and the PPU frame layout.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Region {
     Ntsc,
     Pal,
+    /// Famiclones sold in Russia and elsewhere: a PAL frame with NTSC-like CPU timing.
     Dendy,
+}
+
+impl Region {
+    pub fn cpu_hz(self) -> f64 {
+        match self {
+            Region::Ntsc => NTSC_CPU_HZ,
+            Region::Pal => PAL_CPU_HZ,
+            Region::Dendy => DENDY_CPU_HZ,
+        }
+    }
+
+    pub fn frame_rate(self) -> f64 {
+        match self {
+            Region::Ntsc => 60.098_813_897_4,
+            Region::Pal | Region::Dendy => 50.006_978,
+        }
+    }
 }
 
 /// Five digital channels, the frame sequencer and the two nonlinear DAC groups.
@@ -40,8 +59,8 @@ pub struct Apu {
     triangle: Triangle,
     noise: Noise,
     dmc: Dmc,
-    // Which lengths were nonzero at the beginning of this cycle's half clock.
-    reload_blocked: u8,
+    // Unused. Kept so save states keep their bincode layout.
+    reserved: u8,
     // Memo of the last mixer evaluation (channel levels -> output). The mixer runs once
     // per CPU cycle while the levels change far less often.
     #[serde(skip)]
@@ -59,7 +78,7 @@ impl Apu {
             triangle: Triangle::default(),
             noise: Noise::new(),
             dmc: Dmc::new(),
-            reload_blocked: 0,
+            reserved: 0,
             mix_cache: std::cell::Cell::new((u32::MAX, 0.0)),
         }
     }
@@ -109,7 +128,6 @@ impl Apu {
     }
 
     fn frame_clocks(&mut self, clocks: Clocks) {
-        self.reload_blocked = 0;
         if clocks.quarter {
             self.pulse[0].envelope.quarter_frame();
             self.pulse[1].envelope.quarter_frame();
@@ -117,11 +135,9 @@ impl Apu {
             self.noise.envelope.quarter_frame();
         }
         if clocks.half {
-            // blargg 10.len_halt_timing and 11.len_reload_timing. The bus
-            // write follows this edge, so halt is sampled before the write.
-            // The reload collision depends on the count BEFORE decrement,
-            // including the case in which this edge just changed 1 to 0.
-            self.reload_blocked = self.length_status();
+            // blargg 10.len_halt_timing: the bus write follows this edge,
+            // so halt is sampled before the write. (Length::commit handles
+            // 11.len_reload_timing.)
             self.pulse[0].half_frame();
             self.pulse[1].half_frame();
             self.triangle.length.half_frame();
@@ -135,18 +151,10 @@ impl Apu {
         match addr {
             0x4000..=0x4007 => {
                 let channel = ((addr >> 2) & 1) as usize;
-                self.pulse[channel].write(
-                    addr & 3,
-                    value,
-                    self.reload_blocked & (1 << channel) != 0,
-                );
+                self.pulse[channel].write(addr & 3, value);
             }
-            0x4008..=0x400b => self
-                .triangle
-                .write(addr & 3, value, self.reload_blocked & 4 != 0),
-            0x400c..=0x400f => self
-                .noise
-                .write(addr & 3, value, self.reload_blocked & 8 != 0),
+            0x4008..=0x400b => self.triangle.write(addr & 3, value),
+            0x400c..=0x400f => self.noise.write(addr & 3, value),
             0x4010..=0x4013 => self.dmc.write(addr & 3, value),
             0x4015 => {
                 self.pulse[0].length.enable(value & 1 != 0);

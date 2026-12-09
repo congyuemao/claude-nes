@@ -1,4 +1,5 @@
 //! MMC3-family bank decoder, Namco 108 derivatives, and A12-clocked IRQ.
+use super::a12::{A12, MMC3_MIN_LOW_CLOCKS};
 use super::hv_mirroring;
 use crate::{CartBase, Mapper, Mirroring, NtSource, RomInfo};
 
@@ -23,8 +24,7 @@ struct ScanlineIrq {
     just_reloaded: bool,
     enabled: bool,
     pending: bool,
-    a12: bool,
-    low_clocks: u8,
+    a12: A12,
     nec: bool,
 }
 
@@ -53,18 +53,9 @@ impl ScanlineIrq {
     }
 
     fn address(&mut self, addr: u16) {
-        let high = addr & 0x1000 != 0;
-        // M2 qualifies an A12 rise after three low clocks.
-        // A12 must have been low across at least 4 CPU-cycle starts (more than ~10 PPU
-        // dots). The 8-9 dot low gap of the nametable fetches between two $1000 background
-        // pattern fetches (dots 337..4) must not clock the counter (mmc3_test_2 4-scanline_timing).
-        if high && !self.a12 && self.low_clocks >= 4 {
+        if self.a12.address(addr, MMC3_MIN_LOW_CLOCKS) {
             self.clock();
         }
-        if high {
-            self.low_clocks = 0;
-        }
-        self.a12 = high;
     }
 }
 
@@ -476,9 +467,7 @@ impl Mapper for Mmc3 {
     }
 
     fn cpu_clock(&mut self) {
-        if !self.irq.a12 && self.irq.low_clocks < 4 {
-            self.irq.low_clocks += 1;
-        }
+        self.irq.a12.clock();
     }
 
     fn irq(&self) -> bool {

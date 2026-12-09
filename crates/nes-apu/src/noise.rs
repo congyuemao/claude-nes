@@ -40,7 +40,7 @@ impl Noise {
         }
     }
 
-    pub(crate) fn write(&mut self, register: u16, value: u8, blocked: bool) {
+    pub(crate) fn write(&mut self, register: u16, value: u8) {
         match register {
             0 => {
                 self.length.set_halt(value & 0x20 != 0);
@@ -51,7 +51,7 @@ impl Noise {
                 self.tap = if value & 0x80 == 0 { 1 } else { 6 };
             }
             3 => {
-                self.length.load(value, blocked);
+                self.length.load(value);
                 self.envelope.start = true;
             }
             _ => {}

@@ -284,9 +284,9 @@ fn pulse_duty_sequencer_and_disabled_sweep_mute() {
     {
         let mut pulse = Pulse::new(true);
         pulse.length.enable(true);
-        pulse.write(0, 0x1f | ((duty as u8) << 6), false);
-        pulse.write(2, 8, false);
-        pulse.write(3, 0, false);
+        pulse.write(0, 0x1f | ((duty as u8) << 6));
+        pulse.write(2, 8);
+        pulse.write(3, 0);
         pulse.length.commit();
         for (phase, bit) in bits.bytes().enumerate() {
             if phase == 1 {
@@ -303,16 +303,16 @@ fn pulse_duty_sequencer_and_disabled_sweep_mute() {
 
     let mut pulse = Pulse::new(true);
     pulse.length.enable(true);
-    pulse.write(0, 0xdf, false); // Inverted duty, phase zero is high.
-    pulse.write(2, 7, false);
-    pulse.write(3, 0, false);
+    pulse.write(0, 0xdf); // Inverted duty, phase zero is high.
+    pulse.write(2, 7);
+    pulse.write(3, 0);
     pulse.length.commit();
     assert_eq!(pulse.output(), 0);
-    pulse.write(2, 8, false);
+    pulse.write(2, 8);
     assert_eq!(pulse.output(), 15);
-    pulse.write(3, 4, false); // Disabled sweep, shift zero: target > $7ff.
+    pulse.write(3, 4); // Disabled sweep, shift zero: target > $7ff.
     assert_eq!(pulse.output(), 0);
-    pulse.write(1, 8, false); // Negated, zero shift does not mute pulse 1.
+    pulse.write(1, 8); // Negated, zero shift does not mute pulse 1.
     assert_eq!(pulse.output(), 15);
 }
 
@@ -321,14 +321,14 @@ fn pulse_sweep_negate_and_divider_reload() {
     for (first, expected) in [(true, 49), (false, 50)] {
         let mut pulse = Pulse::new(first);
         pulse.length.enable(true);
-        pulse.write(0, 0x1f, false);
-        pulse.write(2, 100, false);
-        pulse.write(3, 0, false);
+        pulse.write(0, 0x1f);
+        pulse.write(2, 100);
+        pulse.write(3, 0);
         pulse.length.commit();
-        pulse.write(1, 0xa9, false); // P=2, negative, shift 1.
+        pulse.write(1, 0xa9); // P=2, negative, shift 1.
         pulse.half_frame();
         pulse.half_frame();
-        pulse.write(1, 0xa9, false);
+        pulse.write(1, 0xa9);
         pulse.half_frame(); // Reload at nonzero divider preserves period.
         pulse.tick(); // Begin the high duty step.
         for _ in 0..expected {
@@ -363,8 +363,8 @@ fn envelope_runs_under_constant_volume_and_loops() {
 fn triangle_linear_reload_ultrasonic_timer_and_held_dac() {
     let mut tri = Triangle::default();
     tri.length.enable(true);
-    tri.write(0, 0x81, false);
-    tri.write(3, 0x18, false);
+    tri.write(0, 0x81);
+    tri.write(3, 0x18);
     tri.length.commit();
     tri.tick();
     assert_eq!(tri.output(), 15);
@@ -372,7 +372,7 @@ fn triangle_linear_reload_ultrasonic_timer_and_held_dac() {
     tri.tick();
     assert_eq!(tri.output(), 14);
     tri.quarter_frame();
-    tri.write(0, 1, false);
+    tri.write(0, 1);
     tri.quarter_frame(); // One final reload, then clear reload flag.
     for _ in 0..3 {
         tri.tick();
@@ -381,7 +381,7 @@ fn triangle_linear_reload_ultrasonic_timer_and_held_dac() {
     tri.quarter_frame();
     tri.tick();
     assert_eq!(tri.output(), 11);
-    tri.write(3, 0, false);
+    tri.write(3, 0);
     tri.quarter_frame();
     tri.length.enable(false);
     tri.tick();

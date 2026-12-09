@@ -22,7 +22,7 @@ impl Triangle {
         self.reload = false;
     }
 
-    pub(crate) fn write(&mut self, register: u16, value: u8, blocked: bool) {
+    pub(crate) fn write(&mut self, register: u16, value: u8) {
         match register {
             0 => {
                 self.control = value & 0x80 != 0;
@@ -32,7 +32,7 @@ impl Triangle {
             2 => self.period = (self.period & 0x700) | u16::from(value),
             3 => {
                 self.period = (self.period & 0xff) | (u16::from(value & 7) << 8);
-                self.length.load(value, blocked);
+                self.length.load(value);
                 self.reload = true;
             }
             _ => {}
