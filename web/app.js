@@ -659,6 +659,7 @@
       }
       diskWaiting = null;
       $("bios-prompt").hidden = true;
+      withBytes(new TextEncoder().encode(name), wasm.apply_name_region);
       $("state-note").textContent = "";
       game = { crc: wasm.rom_crc32() >>> 0 };
       selectDevice();

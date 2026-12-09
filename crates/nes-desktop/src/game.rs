@@ -21,6 +21,7 @@ impl Game {
             nes_cart::load(&rom).map(|(info, mapper)| Nes::new(&info, mapper))
         }
         .map_err(|e| format!("{}: {e}", path.display()))?;
+        nes.apply_name_region(&path.file_name().unwrap_or_default().to_string_lossy());
         let save_path = path.with_added_extension("sav");
         let mut last_save = None;
         if nes.battery_ram().is_some() {

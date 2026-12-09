@@ -145,6 +145,25 @@ pub unsafe extern "C" fn set_fds_bios(data: *const u8, len: usize) -> i32 {
     0
 }
 
+/// Take a European-only tag in the file name as PAL when the header does
+/// not name the TV system (see `Nes::apply_name_region`).
+///
+/// # Safety
+/// `data` must address `len` readable bytes from a live host allocation.
+#[no_mangle]
+pub unsafe extern "C" fn apply_name_region(data: *const u8, len: usize) {
+    if data.is_null() {
+        return;
+    }
+    let name = String::from_utf8_lossy(unsafe { slice::from_raw_parts(data, len) }).into_owned();
+    PLAYER.with_borrow_mut(|p| {
+        if let Some(nes) = &mut p.game {
+            nes.apply_name_region(&name);
+            p.draw();
+        }
+    });
+}
+
 /// FDS sides of the loaded disk (0 for a cartridge).
 #[no_mangle]
 pub extern "C" fn disk_sides() -> u32 {

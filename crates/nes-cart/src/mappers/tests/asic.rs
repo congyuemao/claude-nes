@@ -141,9 +141,15 @@ fn vrc1_shared_chr_high_register_and_vrc3_irq() {
 fn taito_tc_banks_and_delayed_a12_irq() {
     for id in [33, 48] {
         let mut m = board(id, 0, 8, 8);
-        m.cpu_write(0x8000, 7);
+        m.cpu_write(0x8000, 0x07);
         m.cpu_write(0x8002, 5);
         assert_eq!((m.cpu_peek(0x8000), m.ppu_peek(0)), (7, 10));
+        // TC0190: $8000 bit 6 is the mirroring (clear: vertical). The TC0690
+        // moves it to $E000 and keeps the header's (horizontal) until then.
+        let expect = if id == 33 { Mirroring::Vertical } else { Mirroring::Horizontal };
+        assert_eq!(m.base().mirroring, expect);
+        // Writing $C000 makes a mapper 33 image a TC0690 (a mislabeled 48),
+        // so both now count scanlines.
         m.cpu_write(0xc000, 254);
         m.cpu_write(0xc001, 0);
         m.cpu_write(0xc002, 0);
@@ -152,7 +158,7 @@ fn taito_tc_banks_and_delayed_a12_irq() {
         tick(&mut *m, 3);
         assert!(!m.irq());
         m.cpu_clock();
-        assert_eq!(m.irq(), id == 48);
+        assert!(m.irq());
         m.cpu_write(0xc003, 0);
         assert!(!m.irq());
     }

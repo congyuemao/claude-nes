@@ -72,6 +72,8 @@ macro_rules! define_console {
             rom_crc32: u32,
             // The cart's BIOS hook address (FDS disk header check).
             bios_hook: Option<u16>,
+            // The header named the TV system (NES 2.0, or the iNES PAL bit).
+            header_region: bool,
             resampler: Option<AudioResampler>,
             audio_buf: Vec<f32>,
         }
@@ -250,6 +252,16 @@ impl Nes {
         Ok(Nes::new(&info, mapper))
     }
 
+    /// iNES 1.0 headers rarely say whether a game was made for PAL. Like
+    /// FCEUX, take a European-only tag in the file name ("(E)", "(Europe)",
+    /// "(PAL)") as PAL when the header is silent. Call before running.
+    pub fn apply_name_region(&mut self, file_name: &str) {
+        if !self.header_region && crate::name_suggests_pal(file_name) && self.region == Region::Ntsc {
+            self.set_region(Region::Pal);
+            self.power_on();
+        }
+    }
+
     /// FDS sides (0 for a cartridge).
     pub fn disk_sides(&self) -> usize {
         self.cart.disk_sides()
@@ -317,6 +329,7 @@ impl Nes {
             mapper_id: info.mapper,
             submapper: info.submapper,
             bios_hook: cart.bios_hook_address(),
+            header_region: info.nes2 || info.timing != nes_cart::Timing::Ntsc,
             cart,
             rom_crc32: info.crc32,
             resampler: None,

@@ -990,6 +990,12 @@ fn has_ines_magic(p: &Path) -> bool {
 /// Load a cartridge, or an FDS disk with the BIOS from `$NES_FDS_BIOS` or a
 /// `disksys.rom` next to the image (or in a folder above it) or this program.
 pub fn load_console(data: &[u8], rom: &Path) -> Result<Nes, String> {
+    let mut nes = load_console_unnamed(data, rom)?;
+    nes.apply_name_region(&rom.file_name().unwrap_or_default().to_string_lossy());
+    Ok(nes)
+}
+
+fn load_console_unnamed(data: &[u8], rom: &Path) -> Result<Nes, String> {
     if !nes_core::is_disk_image(data) {
         return Nes::from_rom(data);
     }
