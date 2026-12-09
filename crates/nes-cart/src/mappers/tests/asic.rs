@@ -108,6 +108,27 @@ fn sunsoft3_counter_port_and_sunsoft4_rom_nametables() {
     assert_eq!(m.cpu_peek(0x8000), 6);
 }
 #[test]
+fn sunsoft4_ines_144k_image_is_the_nantettatte_dual_cartridge() {
+    let mut bytes = image(68, 0, 9, 16);
+    bytes[6] |= 2;
+    bytes[7] &= 0xf0; // iNES 1.0
+    bytes[8..16].fill(0);
+    let mut m = create(&parse(&bytes).unwrap()).unwrap();
+    // The fixed bank is the last internal bank, not the sub-cartridge.
+    assert_eq!(m.cpu_peek(0xc000), 14);
+    m.cpu_write(0xf000, 0); // external ROM, WRAM off: readable only while licensed
+    assert_eq!(m.cpu_read(0x8000, 0xee), 0xee);
+    m.cpu_write(0x6000, 0);
+    assert_eq!(m.cpu_peek(0xa000), 17);
+    tick(&mut *m, 107520);
+    assert_eq!(m.cpu_read(0x8000, 0xee), 0xee);
+    m.cpu_write(0xf000, 8 | 3);
+    assert_eq!(m.cpu_peek(0x8000), 6);
+    // A NES 2.0 header is taken at its word.
+    let m = board(68, 0, 9, 16);
+    assert_eq!(m.cpu_peek(0xc000), 16);
+}
+#[test]
 fn vrc1_shared_chr_high_register_and_vrc3_irq() {
     let mut m = board(75, 0, 8, 16);
     m.cpu_write(0xc000, 8);

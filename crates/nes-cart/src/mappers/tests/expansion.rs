@@ -189,6 +189,27 @@ fn namco210_175_and_340_board_wiring() {
         );
     }
 }
+
+#[test]
+fn family_circuit_91_mapper_19_header_becomes_namco175_with_2k_battery_wram() {
+    let mut bytes = image(19, 0, 32, 16);
+    bytes[6] |= 3; // battery, vertical mirroring
+    bytes[7] &= 0xf0; // iNES 1.0
+    bytes[8..16].fill(0);
+    let mut i = parse(&bytes).unwrap();
+    i.crc32 = 0xC247_CC80;
+    crate::db::apply(&mut i);
+    let mut m = create(&i).unwrap();
+    assert_eq!(m.name(), "Namco 175");
+    m.ppu_write(0x2000, 0x5a);
+    m.cpu_write(0xc000, 1); // WRAM enable, not a Namco 163 nametable select
+    assert_eq!(m.ppu_read(0x2000), 0x5a);
+    m.cpu_write(0x6000, 0x42);
+    assert_eq!(m.cpu_peek(0x7800), 0x42);
+    assert_eq!(m.battery_ram().map(<[u8]>::len), Some(2048));
+    m.cpu_write(0xc000, 0);
+    assert_eq!(m.cpu_read(0x6000, 0xee), 0xee);
+}
 #[test]
 fn mmc5_rom_ram_modes_and_multiplier() {
     let mut i = info(5, 0, 16, 8);
@@ -502,6 +523,8 @@ fn bandai_irq_register_decode_and_outer_prg_ram() {
     m.ppu_bus_address(0x400);
     assert_eq!(prg(&mut *m), [32, 33, 62, 63]);
     m.cpu_write(0x800d, 32);
+    // Famicom Jump II hangs if its SRAM powers up as all zeros.
+    assert_eq!(m.cpu_peek(0x6bbc), 0xff);
     m.cpu_write(0x6000, 45);
     assert_eq!(m.cpu_peek(0x6000), 45);
 }

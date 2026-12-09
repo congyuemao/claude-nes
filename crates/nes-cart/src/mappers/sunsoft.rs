@@ -16,7 +16,15 @@ impl Sunsoft {
     pub fn new(i: &RomInfo) -> Self {
         let mut base = CartBase::new(i);
         base.set_prg_16k(1, -1);
-        if i.mapper == 68 && i.submapper == 1 {
+        // Sunsoft-4 boards hold at most 256 KiB of internal ROM in a single
+        // power-of-two chip. A 144 KiB iNES 1.0 image can only be Nantettatte!!
+        // Baseball's 128 KiB base cartridge followed by a 16 KiB sub-cartridge
+        // (NES 2.0 submapper 1). Treated as plain Sunsoft-4, its last 16 KiB
+        // (sub-cartridge data) would be mapped as the fixed bank at $C000.
+        if i.mapper == 68 && !i.nes2 && i.submapper == 0 && i.prg_rom.len() == 0x24000 {
+            base.submapper = 1;
+        }
+        if i.mapper == 68 && base.submapper == 1 {
             base.set_prg_16k(1, 7);
         }
         base.prg_ram_enabled = false;

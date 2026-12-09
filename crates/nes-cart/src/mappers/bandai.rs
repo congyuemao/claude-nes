@@ -209,7 +209,17 @@ impl Bandai {
                 base.battery = true;
             }
         } else if board == 153 {
+            // Fresh battery SRAM holds arbitrary data, never all zeros, and Famicom
+            // Jump II depends on that (NESdev wiki, INES Mapper 153: with zeroed WRAM
+            // it freezes on a black screen). Its NMI calls the sound driver before the
+            // game initialises the driver's work area at $6B00. $6BBC is the driver's
+            // busy flag; at zero the driver plays zero page as music for more than a
+            // frame. The next NMI then interrupts the driver, checks the interrupted
+            // code in the main program's bank instead of the sound bank, takes it for
+            // a BRK far call and jumps to $7E6A in SRAM (zeros: a BRK loop). A loaded
+            // save replaces this fill.
             base.prg_ram.resize(8192, 0);
+            base.prg_ram.fill(0xff);
         }
         base.set_prg_16k(1, if board == 153 { 15 } else { -1 });
         Self {
