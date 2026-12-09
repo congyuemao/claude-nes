@@ -118,6 +118,15 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
         0 => Box::new(nrom::Nrom::new(info)),
         1 | 105 => Box::new(mmc1::Mmc1::new(info)),
         2 | 94 | 180 => Box::new(uxrom::new(info)),
+        // A CNROM latch only exists to switch CHR banks; with a single 8 KiB CHR ROM
+        // there is nothing to switch. The licensed boards built that way are the
+        // copy-protected ones whose latch drives the CHR ROM's chip selects (Othello,
+        // Spy vs Spy, ...). Mapper 185 was split from 3 after iNES, so old headers
+        // still say 3. Known images (both Othello revisions among them) take their
+        // key from the Mesen2 list in cnrom.rs; for any other image the protected
+        // board only blanks the first two pattern reads after reset, so an
+        // unprotected game is unaffected.
+        3 if !info.nes2 && info.chr_rom.len() == 0x2000 => Box::new(cnrom::Protected::new(info)),
         3 => Box::new(cnrom::new(info)),
         4 if matches!(info.submapper, 0 | 1 | 2 | 4) => Box::new(mmc3::Mmc3::new(info)),
         5 => Box::new(mmc5::Mmc5::new(info)),

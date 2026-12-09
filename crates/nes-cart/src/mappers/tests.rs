@@ -261,6 +261,25 @@ fn unknown_cnrom_security_probe_is_rearmed_on_reset() {
 }
 
 #[test]
+fn ines_cnrom_with_a_single_chr_bank_is_the_protected_board() {
+    let ines = |chr| {
+        let mut bytes = image(3, 0, 2, chr);
+        bytes[7] = 0;
+        create(&parse(&bytes).unwrap()).unwrap()
+    };
+    let mut m = ines(1);
+    assert_eq!(m.name(), "CNROM (185)");
+    // Unknown image: the startup probe sees CHR disabled, then CHR stays on.
+    assert_eq!(
+        [m.ppu_read(0x400), m.ppu_read(0x400), m.ppu_read(0x400)],
+        [0xff, 0xff, 1]
+    );
+    // More CHR, or a NES 2.0 header, keeps plain CNROM.
+    assert_eq!(ines(4).name(), "CNROM");
+    assert_eq!(board(3, 0, 2, 1).name(), "CNROM");
+}
+
+#[test]
 fn restored_subpage_roms_still_mirror_inside_the_bank_window() {
     let mut i = info(0, 0, 2, 1);
     i.prg_rom.truncate(768);

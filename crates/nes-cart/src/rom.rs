@@ -130,6 +130,24 @@ fn shift_size(shift: u8) -> usize {
     }
 }
 
+/// iNES 1.0 counts PRG ROM in 16 KiB units, so it cannot describe an NROM board
+/// fitted with a single 8 KiB PRG ROM (Galaxian, for one), which the board mirrors
+/// through all of $8000-$FFFF. Such dumps are often 8 KiB PRG followed by 8 KiB CHR
+/// under a header claiming one 16 KiB PRG bank and either no CHR or an 8 KiB CHR
+/// ROM that then looks missing. Read as declared, the CPU vectors come from the CHR
+/// data. NROM has nothing but ROM to start from (RAM is undefined at power-on), so
+/// its reset vector points into $8000-$FFFF: take the 8 KiB reading only when the
+/// declared layout's vector does not and the 8 KiB layout's does.
+fn is_nrom_8k_prg(mapper: u16, h: &[u8], rom: &[u8]) -> bool {
+    let reset_vector = |end: usize| u16::from_le_bytes([rom[end - 4], rom[end - 3]]);
+    mapper == 0
+        && h[4] == 1
+        && h[5] <= 1
+        && rom.len() == 0x4000
+        && reset_vector(0x4000) < 0x8000
+        && reset_vector(0x2000) >= 0x8000
+}
+
 pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     if data.len() < 16 {
         return Err(RomError::TooShort);
@@ -156,8 +174,8 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
 
     let mut mapper: u16;
     let mut submapper = 0u8;
-    let prg_size;
-    let chr_size;
+    let mut prg_size;
+    let mut chr_size;
     let mut prg_ram_size;
     let mut prg_nvram_size = 0;
     let mut chr_ram_size;
@@ -236,6 +254,12 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     };
 
     let available = data.len().saturating_sub(offset);
+    if !nes2 && is_nrom_8k_prg(mapper, h, &data[offset..]) {
+        prg_size = 0x2000;
+        chr_size = 0x2000;
+        chr_ram_size = 0;
+        warnings.push("iNES header declares 16 KiB PRG; image is 8 KiB PRG + 8 KiB CHR".into());
+    }
     let mut prg_rom;
     let mut chr_rom;
     if available >= prg_size + chr_size {
@@ -406,6 +430,35 @@ mod tests {
         let mut h = header(2, 1, 0x10, 0x00);
         h[8] = 4;
         assert_eq!(parse(&h).unwrap().total_prg_ram(), 0x8000);
+    }
+
+    #[test]
+    fn ines_nrom_with_8k_prg_and_8k_chr_in_a_16k_image() {
+        // 8 KiB PRG (reset vector $E000) followed by 8 KiB CHR whose last bytes
+        // would read as a reset vector of $2010. Both header shapes seen on such
+        // dumps: 16 KiB PRG + CHR RAM, and 16 KiB PRG + 8 KiB CHR (8 KiB short).
+        let mut image = vec![b'N', b'E', b'S', 0x1A, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        image.resize(16 + 0x4000, 0x55);
+        image[16 + 0x1FFC..16 + 0x1FFE].copy_from_slice(&[0x00, 0xE0]);
+        image[16 + 0x3FFC..16 + 0x3FFE].copy_from_slice(&[0x10, 0x20]);
+        for chr in [0, 1] {
+            image[5] = chr;
+            let rom = parse(&image).unwrap();
+            assert_eq!(rom.prg_rom.len(), 0x2000);
+            assert_eq!(rom.chr_rom.len(), 0x2000);
+            assert_eq!(rom.total_chr_ram(), 0);
+            assert_eq!(rom.chr_rom[0x1FFC], 0x10);
+        }
+        // A real 16 KiB NROM image with CHR RAM keeps its declared layout.
+        image[5] = 0;
+        image[16 + 0x3FFC..16 + 0x3FFE].copy_from_slice(&[0x00, 0xC0]);
+        let rom = parse(&image).unwrap();
+        assert_eq!(rom.prg_rom.len(), 0x4000);
+        assert_eq!(rom.total_chr_ram(), 0x2000);
+        // NES 2.0 headers are taken as written.
+        image[7] = 0x08;
+        image[16 + 0x3FFC..16 + 0x3FFE].copy_from_slice(&[0x10, 0x20]);
+        assert_eq!(parse(&image).unwrap().prg_rom.len(), 0x4000);
     }
 
     #[test]
