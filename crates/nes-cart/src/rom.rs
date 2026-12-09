@@ -164,7 +164,7 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     let has_trainer = flags6 & 0x04 != 0;
     let battery = flags6 & 0x02 != 0;
     let four_screen = flags6 & 0x08 != 0;
-    let mirroring = if four_screen {
+    let mut mirroring = if four_screen {
         Mirroring::FourScreen
     } else if flags6 & 0x01 != 0 {
         Mirroring::Vertical
@@ -317,6 +317,17 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         prg_ram_size = 0x2000;
     }
 
+    // iNES 1.0 mapper 88 with the four-screen bit is the NAMCOT-3453 board (mapper 154,
+    // used only by Devil Man). No mapper 88 board carries the extra nametable RAM, so the
+    // bit cannot be literal. The one board of this family whose nametables are not
+    // soldered H or V is 3453, where the game selects one-screen mirroring with bit 6
+    // of every $8000-$FFFF write, which an iNES 1.0 header cannot express.
+    if !nes2 && mapper == 88 && four_screen {
+        mapper = 154;
+        mirroring = Mirroring::SingleScreenA;
+        warnings.push("mapper 88 with four-screen bit: using mapper 154 (NAMCOT-3453)".into());
+    }
+
     let mut crc = Crc32::new();
     crc.update(&prg_rom);
     crc.update(&chr_rom);
@@ -459,6 +470,20 @@ mod tests {
         image[7] = 0x08;
         image[16 + 0x3FFC..16 + 0x3FFE].copy_from_slice(&[0x10, 0x20]);
         assert_eq!(parse(&image).unwrap().prg_rom.len(), 0x4000);
+    }
+
+    #[test]
+    fn ines_mapper88_with_four_screen_bit_is_namcot_3453() {
+        // Devil Man's header: flags 6 = $89 (mapper low nibble 8, four-screen), flags 7 = $50.
+        let rom = parse(&header(2, 2, 0x89, 0x50)).unwrap();
+        assert_eq!((rom.mapper, rom.mirroring), (154, Mirroring::SingleScreenA));
+        let mut cart = crate::mappers::create(&rom).unwrap();
+        cart.cpu_write(0x8000, 0x40);
+        assert_eq!(cart.base().mirroring, Mirroring::SingleScreenB);
+        // Without the four-screen bit, or with a NES 2.0 header, mapper 88 stays.
+        assert_eq!(parse(&header(2, 2, 0x81, 0x50)).unwrap().mapper, 88);
+        let nes2 = parse(&header(2, 2, 0x89, 0x58)).unwrap();
+        assert_eq!((nes2.mapper, nes2.mirroring), (88, Mirroring::FourScreen));
     }
 
     #[test]

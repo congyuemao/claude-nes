@@ -172,6 +172,54 @@ fn gxrom_bus_conflict_applies_to_nes2_images_only() {
 }
 
 #[test]
+fn ines1_gxrom_also_answers_the_jaleco_140_port_when_no_ram_is_there() {
+    let mut img = image(66, 0, 8, 4);
+    img[7] &= 0xf0;
+    img[8..16].fill(0);
+    let mut ines1 = create(&parse(&img).unwrap()).unwrap();
+    ines1.cpu_write(0x6000, 0x32);
+    assert_eq!((prg(&mut *ines1), ines1.ppu_read(0x400)), ([12, 13, 14, 15], 17));
+    // With battery RAM at $6000-$7FFF the write only reaches the RAM.
+    img[6] |= 2;
+    let mut battery = create(&parse(&img).unwrap()).unwrap();
+    let before = prg(&mut *battery);
+    battery.cpu_write(0x6000, 0x32);
+    assert_eq!((prg(&mut *battery), battery.cpu_read(0x6000, 0)), (before, 0x32));
+    // A NES 2.0 GxROM decodes nothing there.
+    let mut nes2 = board(66, 0, 8, 4);
+    let before = prg(&mut *nes2);
+    nes2.cpu_write(0x6000, 0x32);
+    assert_eq!(prg(&mut *nes2), before);
+}
+
+#[test]
+fn ines1_g101_images_get_work_ram() {
+    let mut img = image(32, 0, 8, 16);
+    img[7] &= 0xf0;
+    img[8..16].fill(0);
+    let mut ines1 = create(&parse(&img).unwrap()).unwrap();
+    ines1.cpu_write(0x7123, 0x5a);
+    assert_eq!(ines1.cpu_read(0x7123, 0xad), 0x5a);
+    // A NES 2.0 header without PRG RAM keeps open bus there.
+    let mut nes2 = board(32, 0, 8, 16);
+    nes2.cpu_write(0x7123, 0x5a);
+    assert_eq!(nes2.cpu_read(0x7123, 0xad), 0xad);
+}
+
+#[test]
+fn only_ines1_mapper33_images_become_tc0690() {
+    let mut img = image(33, 0, 8, 8);
+    img[7] &= 0xf0;
+    img[8..16].fill(0);
+    let mut ines1 = create(&parse(&img).unwrap()).unwrap();
+    ines1.cpu_write(0xc002, 0);
+    assert_eq!(ines1.name(), "Taito TC0690");
+    let mut nes2 = board(33, 0, 8, 8);
+    nes2.cpu_write(0xc002, 0);
+    assert_eq!(nes2.name(), "Taito TC0190");
+}
+
+#[test]
 fn camerica_fire_hawk_mirroring_and_prg_have_separate_decodes() {
     for sub in [0, 1] {
         let mut m = board(71, sub, 8, 0);

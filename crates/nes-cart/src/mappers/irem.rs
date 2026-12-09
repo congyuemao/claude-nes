@@ -17,7 +17,11 @@ impl Irem {
         if i.mapper == 32 && i.submapper == 1 {
             base.set_mirroring(Mirroring::SingleScreenB);
         }
-        base.prg_ram_enabled = i.nes2 || i.battery;
+        // An iNES 1.0 header cannot say whether a board without a battery has work
+        // RAM. Image Fight (J) builds its background map in 8 KiB of RAM at
+        // $6000-$7FFF, so iNES 1.0 G-101 images get it, as in FCEUX. The other
+        // G-101 games never access that range. NES 2.0 headers give the real size.
+        base.prg_ram_enabled = i.nes2 || i.battery || i.mapper == 32;
         Self {
             base,
             prg: 0,

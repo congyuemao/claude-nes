@@ -21,8 +21,13 @@ pub(super) fn new(info: &RomInfo) -> Discrete {
         // iNES 1.0 images skip the bus conflict, as FCEUX does: translations made
         // on such emulators write bank numbers that the ROM byte would mask.
         // Licensed games avoid conflicts, so they behave the same either way.
+        // The same latch also answers at $6000-$7FFF when no RAM is mapped there:
+        // Jaleco's JF-11/JF-14 (mapper 140) is GNROM with the port moved to
+        // $6000-$7FFF, and some of its games carry mapper 66 headers (Youkai Club,
+        // Mississippi Satsujin Jiken PRG1). A real GxROM decodes nothing there, so
+        // its games never write that range.
         Discrete::new(info, "GxROM", |base, addr, value| {
-            if addr >= 0x8000 {
+            if addr >= 0x8000 || (addr >= 0x6000 && !base.prg_ram_enabled) {
                 banks(base, value);
             }
         })
