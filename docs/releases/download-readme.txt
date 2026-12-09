@@ -1,0 +1,40 @@
+claude-nes: a cycle-accurate NES / Famicom emulator written by Claude (AI)
+claude-nes：由 AI（Claude）编写的周期级精确红白机模拟器
+
+https://github.com/congyuemao/claude-nes
+Play in a browser / 在线试玩: https://congyuemao.github.io/claude-nes/
+
+FILES / 文件
+  claude-nes (.exe)     Desktop player. Start it, then drop a .nes file onto the window,
+                        or start it with a file: claude-nes game.nes
+                        桌面版。打开后把 .nes 文件拖进窗口，或用命令行 claude-nes 游戏.nes 启动。
+  nes-headless (.exe)   Command-line runner: test ROMs, screenshots, checking a folder of ROMs.
+                        See "Reproduce" in the repository README.
+                        命令行工具：跑测试 ROM、截图、批量检查一个文件夹里的游戏，用法见仓库 README。
+  star-basket.nes       Star Basket (接星星), an original game written for this project. Try it first.
+                        本项目自制的原创游戏，可以先拿它试玩。
+
+KEYS / 按键
+  D-pad 方向      Arrow keys 方向键
+  A / B           X / Z
+  Start / Select  Enter / Shift
+  Pause 暂停       P
+  Reset 重置       Ctrl+R
+  Fast-forward    Tab
+  Save / Load     F5 / F8   (slot 1-4: number keys 数字键选存档位)
+  Port 2 device   F6        (controller, Zapper light gun, Arkanoid paddle 手柄/光枪/打砖块旋钮)
+  CRT filter      F9
+  Gamepads 手柄    standard gamepads work for players 1 and 2
+
+UNSIGNED BINARIES / 未签名
+  These files are built by GitHub Actions from the tagged source and are not code-signed.
+  Windows may show SmartScreen: choose "More info" -> "Run anyway".
+  macOS: right-click the file -> Open, or run: xattr -d com.apple.quarantine claude-nes
+  这些程序由 GitHub Actions 从对应版本的源码自动编译，没有代码签名。
+  Windows 若弹出 SmartScreen，点"更多信息" -> "仍要运行"。
+  macOS 请右键 -> 打开，或在终端执行上面的 xattr 命令。
+
+No commercial games are included. Use your own cartridge dumps.
+不含任何商业游戏，请使用你自己的卡带镜像。
+
+License: MIT (see LICENSE).

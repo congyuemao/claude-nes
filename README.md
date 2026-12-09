@@ -11,6 +11,11 @@ with OpenAI **Codex** as a helper and independent reviewer. Built in one night (
 for the built-in original game, or open or drop your own `.nes` or `.zip` file. Your files run entirely in
 your browser and are never uploaded.
 
+**The one-night version is frozen as [v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)**
+(一夜版，不再改动): play it at <https://congyuemao.github.io/claude-nes/v0.1.0/>, or download it for Windows, macOS
+or Linux. GitHub records the repository's creation at 2026-12-08 16:48 UTC; the last change before the release
+landed 10 h 53 min later. Work on `main` continues after it.
+
 ## Scorecard / 成绩单
 
 Every number below is reproducible: run `scripts/fetch-test-roms.sh`, then the commands in
@@ -92,7 +97,8 @@ changed. In the 392-game collection the plain 10-second start-up check went from
 
 ## Play
 
-- **Desktop**: `cargo run --release -p nes-desktop -- path/to/game.nes` (or drag a ROM onto the window).
+- **Desktop**: download a ready-to-run build from [Releases](https://github.com/congyuemao/claude-nes/releases), or
+  `cargo run --release -p nes-desktop -- path/to/game.nes` (or drag a ROM onto the window).
   Arrows = D-pad, X = A, Z = B, Enter = Start, Shift = Select, P = pause, Ctrl+R = reset, Tab = fast-forward.
   Number keys 1–4 select a save slot (default 1). F5 saves and F8 loads `<rom>.state<N>` next to the ROM.
   F6 cycles port 2 through controller, Zapper and Arkanoid paddle. Move the mouse to aim or turn, and left-click to fire.

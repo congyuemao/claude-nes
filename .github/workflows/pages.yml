@@ -1,7 +1,9 @@
 name: web player
 
-# Builds the WebAssembly player from this commit and publishes dist/web to
-# GitHub Pages. No ROMs are built in or uploaded: visitors open their own files.
+# Builds the WebAssembly player from main and publishes dist/web to GitHub
+# Pages. Every release tag is also built from its own source into /<tag>/
+# (for example /v0.1.0/), so released versions stay playable unchanged while
+# main moves on. The only ROM included is the original game Star Basket.
 on:
   push:
     branches: [main]
@@ -21,6 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -30,6 +35,16 @@ jobs:
           node-version: 22
       - name: Build the web player
         run: node scripts/build-web.mjs
+      - name: Build every release from its tag into /<tag>/
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          for tag in $(git tag --list 'v*'); do
+            git worktree add --detach "$RUNNER_TEMP/$tag" "$tag"
+            (cd "$RUNNER_TEMP/$tag" && node scripts/build-web.mjs)
+            mkdir -p "dist/web/$tag"
+            cp -R "$RUNNER_TEMP/$tag/dist/web/." "dist/web/$tag/"
+          done
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

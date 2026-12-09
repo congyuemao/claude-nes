@@ -8,6 +8,10 @@ Codex 还做了一轮独立代码审查，问题均已修复。整个项目在 2
 **在线试玩：<https://congyuemao.github.io/claude-nes/>**　点 **Play Star Basket** 直接玩内置的原创游戏《接星星》，
 或者打开、拖入你自己的 `.nes` / `.zip` 游戏文件。你的文件只在你的浏览器里运行，不会上传。
 
+**一夜版已固定为 [v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)，不再改动**：
+试玩地址 <https://congyuemao.github.io/claude-nes/v0.1.0/>，也可以下载 Windows、Mac、Linux 版直接运行。
+GitHub 记录的建仓时间是 2026-12-08 16:48 UTC，发布前的最后一次改动在 10 小时 53 分之后。之后的打磨在 `main` 上继续。
+
 ## 成绩单
 
 所有数字都可以复现：任何人克隆仓库后运行 `scripts/fetch-test-roms.sh` 和下面的命令即可得到同样结果；
@@ -78,7 +82,8 @@ GxROM 和 BNROM 不做总线冲突。NES 2.0 文件头仍然严格按真机行�
 
 ## 怎么玩
 
-- **桌面版**：`cargo run --release -p nes-desktop -- 游戏.nes`，或者把 ROM 拖进窗口。
+- **桌面版**：从 [Releases](https://github.com/congyuemao/claude-nes/releases) 下载编译好的版本直接运行，
+  或者 `cargo run --release -p nes-desktop -- 游戏.nes`，或者把 ROM 拖进窗口。
   方向键 = 十字键，X = A，Z = B，回车 = Start，Shift = Select，P = 暂停，Ctrl+R = 复位，按住 Tab = 快进。
   数字键 1–4 选择存档槽（默认 1），F5 存档，F8 读档，文件位于 ROM 旁的 `<rom>.state<N>`。
   F6 把 2 号接口在手柄、光枪、打砖块旋钮之间切换，鼠标瞄准或转动，左键开火。F9 开关 NTSC 电视滤镜。

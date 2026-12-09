@@ -26,7 +26,17 @@ function inline(html, tag, content) {
   if (html.split(tag).length !== 2) throw Error("Expected exactly one template tag: " + tag);
   return html.replace(tag, () => content);
 }
-let bundled = inline(html, '<link rel="stylesheet" href="style.css">', "<style>\n" + css + "\n</style>");
+// The footer names the version this page was built from: a release tag such as
+// v0.1.0 links to that release; anything else (v0.1.0-3-gabc1234) to the list.
+let version = "dev";
+try {
+  version = execFileSync("git", ["describe", "--tags", "--always", "--dirty"], cargo).trim() || version;
+} catch {}
+const releases = "https://github.com/congyuemao/claude-nes/releases";
+const page = inline(html, '<a href="' + releases + '" target="_blank" rel="noopener noreferrer" id="version">dev</a>',
+  '<a href="' + releases + (/^v\d+\.\d+\.\d+$/.test(version) ? "/tag/" + version : "") +
+  '" target="_blank" rel="noopener noreferrer" id="version">' + version + "</a>");
+let bundled = inline(page, '<link rel="stylesheet" href="style.css">', "<style>\n" + css + "\n</style>");
 bundled = inline(bundled, '<script src="app.js" defer></script>', [
   '<script type="application/octet-stream" id="nes-wasm">' + wasm.toString("base64") + "</script>",
   '<script type="application/octet-stream" id="builtin-rom">' + builtinRom.toString("base64") + "</script>",
@@ -36,7 +46,8 @@ bundled = inline(bundled, '<script src="app.js" defer></script>', [
 await Promise.all([mkdir(multi, { recursive: true }), mkdir(single, { recursive: true })]);
 const files = ["index.html", "app.js", "style.css", "speaker-worklet.js"];
 await Promise.all([
-  ...files.map(name => copyFile(path.join(source, name), path.join(multi, name))),
+  ...files.filter(name => name !== "index.html").map(name => copyFile(path.join(source, name), path.join(multi, name))),
+  writeFile(path.join(multi, "index.html"), page),
   writeFile(path.join(multi, "nes_web.wasm"), wasm),
   writeFile(path.join(multi, "star-basket.nes"), builtinRom),
   writeFile(path.join(single, "index.html"), bundled)
@@ -44,3 +55,4 @@ await Promise.all([
 for (const file of [...files, "nes_web.wasm", "star-basket.nes"].map(n => path.join(multi, n)).concat(path.join(single, "index.html"))) {
   console.log(path.relative(root, file), (await stat(file)).size, "bytes");
 }
+console.log("version", version);
