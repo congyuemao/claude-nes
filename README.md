@@ -1,27 +1,79 @@
-# claude-nes
+<div align="center">
 
-A cycle-accurate NES / Famicom emulator written from scratch in Rust by **Claude** (Anthropic's AI),
-with OpenAI **Codex** as a helper and independent reviewer. Built in one night (2026-12-09).
+<img src="docs/assets/banner.svg" alt="claude-nes" width="100%">
 
-一个从零开始、由 AI（Claude）在一夜之间编写的周期级精确红白机模拟器。Codex 作为助手和独立审查者参与。[中文说明](docs/README.zh-CN.md)
+**A cycle-accurate NES / Famicom emulator, written from scratch in Rust by AI, in one night.**<br>
+一个由 AI 在一夜之间从零写出的周期级精确红白机模拟器 · **[中文说明](docs/README.zh-CN.md)**
 
 [![tests](https://github.com/congyuemao/claude-nes/actions/workflows/ci.yml/badge.svg)](https://github.com/congyuemao/claude-nes/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/congyuemao/claude-nes?color=f4a340)](https://github.com/congyuemao/claude-nes/releases)
+[![license: MIT](https://img.shields.io/badge/license-MIT-3fbf3f)](LICENSE)
+![made with Rust](https://img.shields.io/badge/made%20with-Rust-b7410e?logo=rust)
+![WebAssembly](https://img.shields.io/badge/WebAssembly-player-654ff0?logo=webassembly&logoColor=white)
+![platforms](https://img.shields.io/badge/runs%20on-Windows%20·%20macOS%20·%20Linux%20·%20browser-16205a)
 
-**Play in your browser / 在线试玩: <https://congyuemao.github.io/claude-nes/>**. Click **Play Star Basket**
-for the built-in original game, or open or drop your own `.nes` or `.zip` file. Your files run entirely in
-your browser and are never uploaded.
+### [▶ Play in your browser](https://congyuemao.github.io/claude-nes/) &nbsp;·&nbsp; [⬇ Download](https://github.com/congyuemao/claude-nes/releases/latest) &nbsp;·&nbsp; [📊 Scorecard](#-scorecard) &nbsp;·&nbsp; [🌙 The one-night story](#-the-one-night-story)
 
-**The one-night version is frozen as [v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)**
-(一夜版，不再改动): play it at <https://congyuemao.github.io/claude-nes/v0.1.0/>, or download it for Windows, macOS
-or Linux. GitHub records the repository's creation at 2026-12-08 16:48 UTC; the last change before the release
-landed 10 h 53 min later. Work on `main` continues after it.
-[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0), about eight hours later, adds the Famicom
-Disk System and the licensed-library results below: <https://congyuemao.github.io/claude-nes/v0.2.0/>.
+<img src="docs/assets/hero.gif" width="512" alt="Star Basket, the original game built into the player, running in claude-nes: title screen, then the autopilot demo">
 
-## Scorecard / 成绩单
+<sub>Star Basket (接星星), an original game Claude also wrote for the player. Your own `.nes`, `.fds` or `.zip` files run in your browser and are never uploaded.</sub>
+
+</div>
+
+<br>
+
+<table align="center">
+<tr>
+<td align="center"><h2>8991 / 8991</h2>nestest CPU log lines,<br>cycle counts included</td>
+<td align="center"><h2>147 / 147</h2>AccuracyCoin<br>hardware-verified tests</td>
+<td align="center"><h2>227 / 227</h2>scored test ROMs<br>(blargg, kevtris, …)</td>
+<td align="center"><h2>1,921 / 1,933</h2>licensed cartridges reach<br>a correct screen</td>
+</tr>
+</table>
+
+## ✨ Highlights
+
+- ⏱️ **Cycle-accurate.** The CPU runs bus cycle by bus cycle and the PPU dot by dot on one master clock, with
+  DMA stealing cycles the way the hardware does: 227/227 scored test ROMs, 147/147 AccuracyCoin.
+- 🧩 **120 mappers and the Famicom Disk System.** Every board in the BootGod NesCartDB, from NROM to MMC5,
+  plus disk sides that change by themselves when a game asks for another.
+- 🔊 **Sound calibrated against a real console.** Channel levels within 4.4 % of an NES-001 recording,
+  and expansion audio from FDS, VRC6, VRC7 (FM), Sunsoft 5B, Namco 163 and MMC5.
+- 📺 **CRT look on request.** An NTSC composite-signal decoder, with the 30 Hz color-fringe flicker of real
+  hardware blended away so it stays still on an LCD.
+- 🌐 **Anywhere.** A 1-file web player (WebAssembly, no install), and desktop builds for Windows, macOS and Linux.
+- 🎮 **The details.** Save states, battery saves, Zapper and Arkanoid paddle, two gamepads, touch controls on
+  phones, fast-forward.
+- 🔁 **Every number is reproducible.** CI reruns all the tests on every push and publishes the full tables.
+
+<p align="center">
+<img src="docs/assets/crt.png" width="760" alt="The Star Basket logo as plain pixels (left) and through the NTSC composite filter (right)"><br>
+<sub>Plain pixels (left) and the NTSC composite filter (right, <kbd>F9</kbd> on desktop).</sub>
+</p>
+
+## 🌙 The one-night story
+
+An experiment: can AI write software that is hard to get right and easy to check? An NES emulator is both.
+Thousands of test ROMs grade it, and any game shows at a glance whether it works.
+
+| | |
+|---|---|
+| **2026-12-08 16:48 UTC** | GitHub records the repository's creation. |
+| **+10 h 53 min** | Last change before **[v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)**, frozen as the one-night version ([play it](https://congyuemao.github.io/claude-nes/v0.1.0/)). |
+| **+about 8 h more** | **[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0)**: the Famicom Disk System and the licensed-library results ([play it](https://congyuemao.github.io/claude-nes/v0.2.0/)). |
+| **since** | Polishing on `main`. Every release stays playable at its own address. |
+
+**Claude** (Anthropic) designed the architecture and wrote the CPU, PPU, bus and DMA timing, the test
+harness, the audio calibration against the hardware recording and the integration. **Codex** (OpenAI), run
+as a background worker, wrote the APU, most mapper boards, the desktop and web front ends, save states, the
+Zapper and Arkanoid controllers and the NTSC filter, fixed the APU/DMA AccuracyCoin items, and reviewed the
+code independently; its findings were fixed. Every change was gated on the test ROMs below. The commit
+history has the full timeline.
+
+## 📊 Scorecard
 
 Every number below is reproducible: run `scripts/fetch-test-roms.sh`, then the commands in
-[Reproduce](#reproduce). CI runs all of them on every push and publishes the full tables in the job
+[Reproduce](#-reproduce). CI runs all of them on every push and publishes the full tables in the job
 summary. Failures are listed, not hidden.
 
 | Benchmark | Result | Notes |
@@ -38,7 +90,8 @@ summary. Failures are listed, not hidden.
 | Expansion audio | Famicom Disk System (wavetable with modulation), VRC6, VRC7 (FM), Sunsoft 5B, Namco 163, MMC5 | |
 | Speed | ~4x real time natively (230-280 fps with sound on the author's PC), ~200 fps in a browser (WebAssembly) | full accuracy; real time is 60 fps |
 
-### Test ROM suite categories
+<details>
+<summary><b>Test ROM suite by category, and what is not scored</b></summary>
 
 | Group | Result |
 |---|---|
@@ -73,6 +126,11 @@ Three MMC3-family test ROMs (`6-MMC3_alt`, `5.MMC3_rev_A`, `6-MMC6`) test chip r
 headers cannot name. Like the game databases in other emulators, [crates/nes-cart/src/db.rs](crates/nes-cart/src/db.rs)
 identifies them by CRC32 and sets the revision. NES 2.0 headers can name it directly (submapper 4 / 1).
 
+</details>
+
+<details>
+<summary><b>How old iNES 1.0 headers are handled</b> (what the game collections needed, without changing any accuracy result)</summary>
+
 Chinese translations and hacks were tested on emulators that are more forgiving than the original chips,
 and they ship with old iNES 1.0 headers. For iNES 1.0 headers only, the emulator gives them what tracing
 them showed they need. MMC3 PRG banks decode all 8 bits above 512 KiB (as FCEUX and Mesen do), and an image
@@ -97,6 +155,8 @@ image), battery RAM of mapper 153 starting as `$FF`, and one database entry (Fam
 175). Headers that do not name the TV system are taken as PAL when the file name carries a European-only
 tag such as "(E)" or "(Europe)", as FCEUX does; 214 dumps in the collection have one.
 
+</details>
+
 ### Known limitations
 
 - This repository contains no commercial games. The licensed library was started, not played through.
@@ -119,37 +179,45 @@ tag such as "(E)" or "(Europe)", as FCEUX does; 214 dumps in the collection have
 - `Stars SE` (2000 demo) hangs: its ripped music driver executes `CLI` while the APU frame IRQ is
   pending and its IRQ handler never acknowledges it. Any emulator that implements frame IRQs does the same.
 
-## Play
+## 🎮 Play
 
-- **Desktop**: download a ready-to-run build from [Releases](https://github.com/congyuemao/claude-nes/releases), or
-  `cargo run --release -p nes-desktop -- path/to/game.nes` (or drag a ROM onto the window).
-  Arrows = D-pad, X = A, Z = B, Enter = Start, Shift = Select, P = pause, Ctrl+R = reset, Tab = fast-forward.
-  Number keys 1–4 select a save slot (default 1). F5 saves and F8 loads `<rom>.state<N>` next to the ROM.
-  F6 cycles port 2 through controller, Zapper and Arkanoid paddle. Move the mouse to aim or turn, and left-click to fire.
-- **Famicom Disk System** (`.fds`): the disk system's BIOS is Nintendo's and is not included. Put your own
-  `disksys.rom` (8 KiB) next to the game or next to `claude-nes`; the browser asks for it once and keeps it.
-  Sides change by themselves when a game asks for another one (the BIOS header check picks the side, and a
-  game waiting for a swap gets its disk ejected and reinserted). F7 on desktop or **Disk · Flip** in the
-  browser turns the disk over by hand. Games save by writing to the disk, kept as `<game>.fds.sav`
-  (desktop) or in the browser.
-- **Browser**: play the hosted build at <https://congyuemao.github.io/claude-nes/> (rebuilt from `main` on
-  every push), or run `node scripts/build-web.mjs`, then serve `dist/web/` or open `dist/web-single/index.html`.
-  F5 saves and F8 loads one quick slot per ROM in this browser’s IndexedDB. Hold Tab to fast-forward (up to 4x, muted).
-  On phones a touch pad appears under the picture and stays in fullscreen: slide on the D-pad to change
-  direction, touch its corners for diagonals, and press between B and A for both.
-  Choose a port 2 device under **Input**. Aim or turn on the game canvas with a mouse or touch. Press to fire.
+**In the browser:** open **<https://congyuemao.github.io/claude-nes/>** (rebuilt from `main` on every push)
+and click **Play Star Basket**, or open or drop a `.nes`, `.fds` or `.zip` file. On phones a touch pad
+appears under the picture and stays in fullscreen: slide on the D-pad to change direction, touch its corners
+for diagonals, and press between B and A for both.
 
-F9 on desktop or **Display → NTSC filter (CRT 滤镜)** in the browser enables composite video.
-The decoder outputs 512 × 240 samples with 8:7 NES pixel proportions by default. The browser’s
-**8:7 pixels** switch overrides the aspect. With rendering on, the console's color carrier alternates
-between two phases every frame, so the color fringes flip 30 times a second. A CRT viewer's eye blends
-them; on an LCD they shimmer. Both players therefore show each frame blended with the previous frame's
-phase, which is steady. Add `--ntsc` to `nes-headless shot` to capture the single-frame signal in a PNG.
+**On the desktop:** download a build for Windows, macOS or Linux from
+[Releases](https://github.com/congyuemao/claude-nes/releases), or run
+`cargo run --release -p nes-desktop -- path/to/game.nes`, and drag games onto the window.
 
-Quick saves use CNES v3 and include the selected devices and composite scanline phases.
-The player also reads v2 saves. Earlier CNES v1 quick saves require the previous player.
+| | Desktop | Browser |
+|---|---|---|
+| D-pad / A / B | arrows / <kbd>X</kbd> / <kbd>Z</kbd> | arrows or WASD / <kbd>X</kbd> or <kbd>K</kbd> / <kbd>Z</kbd> or <kbd>J</kbd> |
+| Start / Select | <kbd>Enter</kbd> / <kbd>Shift</kbd> | <kbd>Enter</kbd> / <kbd>Shift</kbd> |
+| Player 2 | <kbd>I</kbd><kbd>J</kbd><kbd>K</kbd><kbd>L</kbd>, <kbd>N</kbd> / <kbd>M</kbd>, <kbd>Space</kbd>, right <kbd>Ctrl</kbd>, or a second gamepad | a second gamepad |
+| Pause / reset / fast-forward | <kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> / hold <kbd>Tab</kbd> | <kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> / hold <kbd>Tab</kbd> (up to 4x, muted) |
+| Save / load state | <kbd>F5</kbd> / <kbd>F8</kbd>, slots <kbd>1</kbd>–<kbd>4</kbd>, saved as `<rom>.state<N>` | <kbd>F5</kbd> / <kbd>F8</kbd>, one slot per game in the browser |
+| Zapper / Arkanoid paddle | <kbd>F6</kbd> cycles port 2; aim or turn with the mouse, click to fire | **Input** menu; aim or turn with mouse or touch |
+| Disk side | <kbd>F7</kbd> | **Disk · Flip** |
+| NTSC filter | <kbd>F9</kbd> | **Display → NTSC filter (CRT 滤镜)** |
+| Fullscreen | <kbd>F11</kbd> or <kbd>Alt</kbd>+<kbd>Enter</kbd> | the fullscreen button |
 
-## Built-in game: Star Basket (接星星)
+**Famicom Disk System** (`.fds`): the disk system's BIOS is Nintendo's and is not included. Put your own
+`disksys.rom` (8 KiB) next to the game or next to `claude-nes`; the browser asks for it once and keeps it.
+Sides change by themselves when a game asks for another one (the BIOS header check picks the side, and a
+game waiting for a swap gets its disk ejected and reinserted). Games save by writing to the disk, kept as
+`<game>.fds.sav` (desktop) or in the browser.
+
+**NTSC filter:** the decoder outputs 512 × 240 samples with 8:7 NES pixel proportions by default; the
+browser's **8:7 pixels** switch overrides the aspect. With rendering on, the console's color carrier
+alternates between two phases every frame, so the color fringes flip 30 times a second. A CRT viewer's eye
+blends them; on an LCD they shimmer. Both players therefore show each frame blended with the previous
+frame's phase, which is steady. Add `--ntsc` to `nes-headless shot` to capture the single-frame signal.
+
+Quick saves use CNES v3 and include the selected devices and composite scanline phases. The player also
+reads v2 saves. Earlier CNES v1 quick saves require the previous player.
+
+## ⭐ Built-in game: Star Basket (接星星)
 
 So that the web player has something to play without your own files, Claude also wrote an original NES game
 for it from scratch: [games/star-basket](games/star-basket). Catch the falling stars in your basket, dodge the
@@ -162,20 +230,29 @@ layouts, the song, and the small two-pass 6502 assembler that builds it. Rebuild
 for byte, and replays the demo and a scripted game against frame checksums (`tests/games.txt`). These checks
 are not counted in the accuracy scorecard.
 
-## Layout
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    desktop["nes-desktop<br/>SDL3 player"] --> core
+    web["nes-web<br/>WebAssembly player"] --> core
+    headless["nes-headless<br/>tests · screenshots · scans"] --> core
+    core["nes-core<br/>CPU · PPU · bus · DMA<br/>game loading"] --> apu["nes-apu<br/>sound"]
+    core --> cart["nes-cart<br/>ROM headers · 120 mappers<br/>Famicom Disk System"]
+```
 
 | crate | purpose |
 |---|---|
-| `nes-core` | 2A03 CPU (bus-cycle accurate), 2C02 PPU (dot accurate), master-clock timing, OAM/DMC DMA |
+| `nes-core` | 2A03 CPU (bus-cycle accurate), 2C02 PPU (dot accurate), master-clock timing, OAM/DMC DMA, save states, controllers, NTSC decoder, and `load_game`: the one way every front end turns a file into a running console |
 | `nes-apu` | APU channels, frame counter, DMC, non-linear mixer, resampler |
-| `nes-cart` | iNES / NES 2.0 parsing, bank mapping, 100+ mapper boards, expansion audio |
-| `nes-headless` | test-ROM runner, nestest comparison, AccuracyCoin runner, screenshots, ROM scanner |
+| `nes-cart` | iNES / NES 2.0 parsing, bank mapping, mapper boards, expansion audio, the Famicom Disk System |
+| `nes-headless` | test-ROM grading and suites, nestest, AccuracyCoin, screenshots, folder scans, debugging traces |
 | `nes-desktop` | SDL3 desktop player |
 | `nes-web` | WebAssembly player (no wasm-bindgen; plain C ABI) |
 
 `games/star-basket` holds the built-in game, its art and music generator, and its assembler.
 
-## Reproduce
+## 🔬 Reproduce
 
 ```sh
 sh scripts/fetch-test-roms.sh
@@ -190,20 +267,14 @@ cargo test --release -p nes-core --test input_roms -- --ignored
 # The built-in game: rebuild from source and compare, then replay its checks.
 python games/star-basket/build.py --check
 ./target/release/nes-headless suite tests/games.txt
-# Any folder of your own ROMs (found by their iNES header, any file name): start-up check with screenshots.
+# Any folder of your own games (found by their headers, any file name): start-up check with screenshots.
 ./target/release/nes-headless scan <folder> --frames 1800 --input "300=T;306=;600=T;606=;900=A;906=;1200=T;1206=" --shots shots/
 ```
 
-## How it was built
-
-Claude designed the architecture and wrote the CPU, PPU, bus/DMA timing, the test harness, the audio
-calibration against the hardware recording and the integration. Codex (run as a background worker) wrote
-the APU, most mapper boards, the desktop and web frontends, save states, the Zapper and Arkanoid
-controllers and the NTSC filter, fixed the APU/DMA AccuracyCoin items, and performed an independent code
-review whose findings were fixed. Every change was gated on the test ROMs above. See the commit history
-for the full timeline.
+`nes-headless` with no arguments lists every command, including frame sequences (`shot --every`), audio
+recording to WAV and instruction traces.
 
 Test ROMs are third-party works and are not included in this repository. The only ROM in it is
 `games/star-basket/star-basket.nes`, which is original and built from the source next to it.
 
-License: MIT.
+**License:** MIT.

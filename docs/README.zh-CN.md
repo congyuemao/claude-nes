@@ -1,19 +1,68 @@
-# claude-nes（中文说明）
+<div align="center">
 
-一个**由 AI 从零编写**的周期级精确红白机（NES / Famicom）模拟器，用 Rust 写成。
-架构设计和 CPU、PPU、总线时序、测试框架、按真机录音校准声音由 Claude（Anthropic）完成；APU、大部分卡带芯片、
-桌面版和网页版、即时存档、光枪和打砖块旋钮手柄、NTSC 电视滤镜由 OpenAI Codex 作为助手编写，
-Codex 还做了一轮独立代码审查，问题均已修复。整个项目在 2026-12-09 一夜之间完成。
+<img src="assets/banner.svg" alt="claude-nes" width="100%">
 
-**在线试玩：<https://congyuemao.github.io/claude-nes/>**　点 **Play Star Basket** 直接玩内置的原创游戏《接星星》，
-或者打开、拖入你自己的 `.nes` / `.zip` 游戏文件。你的文件只在你的浏览器里运行，不会上传。
+**一个由 AI 从零写出的周期级精确红白机（NES / Famicom）模拟器，Rust 编写，一夜完成。**<br>
+A cycle-accurate NES emulator written from scratch by AI in one night · **[English](../README.md)**
 
-**一夜版已固定为 [v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)，不再改动**：
-试玩地址 <https://congyuemao.github.io/claude-nes/v0.1.0/>，也可以下载 Windows、Mac、Linux 版直接运行。
-GitHub 记录的建仓时间是 2026-12-08 16:48 UTC，发布前的最后一次改动在 10 小时 53 分之后。之后的打磨在 `main` 上继续。
-约 8 小时后发布的 [v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0) 加上了 FDS 磁碟机和下面的正版游戏库成绩：<https://congyuemao.github.io/claude-nes/v0.2.0/>。
+[![tests](https://github.com/congyuemao/claude-nes/actions/workflows/ci.yml/badge.svg)](https://github.com/congyuemao/claude-nes/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/congyuemao/claude-nes?color=f4a340)](https://github.com/congyuemao/claude-nes/releases)
+[![license: MIT](https://img.shields.io/badge/license-MIT-3fbf3f)](../LICENSE)
+![made with Rust](https://img.shields.io/badge/made%20with-Rust-b7410e?logo=rust)
+![WebAssembly](https://img.shields.io/badge/WebAssembly-player-654ff0?logo=webassembly&logoColor=white)
+![platforms](https://img.shields.io/badge/runs%20on-Windows%20·%20macOS%20·%20Linux%20·%20browser-16205a)
 
-## 成绩单
+### [▶ 在线试玩](https://congyuemao.github.io/claude-nes/) &nbsp;·&nbsp; [⬇ 下载](https://github.com/congyuemao/claude-nes/releases/latest) &nbsp;·&nbsp; [📊 成绩单](#-成绩单) &nbsp;·&nbsp; [🌙 一夜的故事](#-一夜的故事)
+
+<img src="assets/hero.gif" width="512" alt="内置原创游戏《接星星》在 claude-nes 里运行：标题画面，然后是自动演示">
+
+<sub>《接星星》（Star Basket）：Claude 为这个模拟器另写的原创游戏。你自己的 `.nes`、`.fds`、`.zip` 文件只在浏览器里运行，不会上传。</sub>
+
+</div>
+
+<br>
+
+<table align="center">
+<tr>
+<td align="center"><h2>8991 / 8991</h2>nestest CPU 日志逐行一致<br>连周期数都一致</td>
+<td align="center"><h2>147 / 147</h2>AccuracyCoin<br>硬件实测精度考卷</td>
+<td align="center"><h2>227 / 227</h2>计分测试 ROM<br>（blargg 等）</td>
+<td align="center"><h2>1921 / 1933</h2>正版卡带能进入<br>正常画面</td>
+</tr>
+</table>
+
+## ✨ 亮点
+
+- ⏱️ **周期级精确。** CPU 按总线周期、PPU 按像素点运行，共用一个主时钟，DMA 像真机一样“偷”周期：计分测试 ROM 227/227，AccuracyCoin 147/147。
+- 🧩 **120 种卡带芯片，外加 FDS 磁碟机。** BootGod 卡带数据库里的芯片全部实现，从 NROM 到 MMC5；游戏要换盘面时会自动换。
+- 🔊 **声音按真机校准。** 各声道音量和 NES-001 真机录音相比平均误差 4.4%，还支持 FDS、VRC6、VRC7（FM 合成）、Sunsoft 5B、Namco 163、MMC5 扩展音源。
+- 📺 **想要显像管味就有。** 模拟 NTSC 复合视频信号的解码；真机画面每秒 30 次的彩色纹路闪烁被混合掉，液晶屏上也是稳的。
+- 🌐 **到处能跑。** 单文件网页版（WebAssembly，免安装），以及 Windows、macOS、Linux 桌面版。
+- 🎮 **细节齐全。** 即时存档、电池存档、光枪和打砖块旋钮、双手柄、手机触屏按键、快进。
+- 🔁 **每个数字都能复现。** 每次提交 GitHub Actions 都会重跑全部考卷，完整表格公开在运行摘要里。
+
+<p align="center">
+<img src="assets/crt.png" width="760" alt="《接星星》标题：左边是原始像素，右边是 NTSC 复合视频滤镜"><br>
+<sub>左：原始像素；右：NTSC 复合视频滤镜（桌面版按 <kbd>F9</kbd>）。</sub>
+</p>
+
+## 🌙 一夜的故事
+
+这是一个实验：AI 能不能写出“很难写对、但很容易检验”的软件？红白机模拟器两样都占：
+有成千上万个测试 ROM 给它打分，随便拿个游戏一跑，好不好一眼就能看出来。
+
+| | |
+|---|---|
+| **2026-12-08 16:48 UTC** | GitHub 记录的建仓时间。 |
+| **10 小时 53 分后** | **[v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)** 发布前的最后一次改动，作为“一夜版”固定下来，不再改动（[试玩](https://congyuemao.github.io/claude-nes/v0.1.0/)）。 |
+| **再过约 8 小时** | **[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0)**：加上 FDS 磁碟机和正版游戏库成绩（[试玩](https://congyuemao.github.io/claude-nes/v0.2.0/)）。 |
+| **之后** | 在 `main` 上继续打磨。每个发布版都保留自己的试玩地址。 |
+
+架构设计和 CPU、PPU、总线时序、测试框架、按真机录音校准声音由 **Claude**（Anthropic）完成；APU、大部分卡带芯片、
+桌面版和网页版、即时存档、光枪和打砖块旋钮手柄、NTSC 电视滤镜由 **Codex**（OpenAI）作为后台助手编写，
+Codex 还做了一轮独立代码审查，问题均已修复。每一处改动都要先过下面的测试 ROM。完整过程见提交历史。
+
+## 📊 成绩单
 
 所有数字都可以复现：任何人克隆仓库后运行 `scripts/fetch-test-roms.sh` 和下面的命令即可得到同样结果；
 GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运行的摘要里。**没通过的项目照实列出，不隐藏。**
@@ -32,7 +81,8 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 | 日版扩展音源 | FDS 磁碟机（波形表加调制）、VRC6、VRC7（FM 合成）、Sunsoft 5B、Namco 163、MMC5 | |
 | 速度 | 本机约 4 倍实时速度（开声音 230–280 帧/秒），浏览器（WebAssembly）约 200 帧/秒（全精度模式） | 实时速度为 60 帧/秒 |
 
-### 考卷分类
+<details>
+<summary><b>考卷分类，以及不计分的考卷</b></summary>
 
 | 类别 | 结果 |
 |---|---|
@@ -48,7 +98,7 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 | 画面类演示（nmi_sync、scanline、滚屏、调色板、dpcmletterbox、mmc5exram、nestest 菜单、开 NTSC 滤镜的 tvpassfail） | 全部通过：先对照每个 ROM 的说明用眼睛核对最终画面，再用画面校验码锁定 |
 | Holy Mapperel 卡带考卷（40 种配置） | 全部通过 |
 
-### 不计分的考卷及原因
+不计分的考卷及原因：
 
 - `dmc_tests` 4 个：只发出声音，屏幕上不显示结果，我们也没找到可供对比的真机录音。程序能完整跑完。
   这也正是 TASVideos 清单里我们没算通过的 4 个。
@@ -61,6 +111,11 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 三个 MMC3 系列考卷（`6-MMC3_alt`、`5.MMC3_rev_A`、`6-MMC6`）考的是老版芯片，而它们的 iNES 文件头无法标明芯片版本。
 和其他模拟器的游戏数据库一样，[crates/nes-cart/src/db.rs](../crates/nes-cart/src/db.rs) 按 CRC32 识别这三个文件并设定芯片版本；
 NES 2.0 文件头可以直接标明（子类型 4 / 1）。
+
+</details>
+
+<details>
+<summary><b>老式 iNES 1.0 文件头怎么处理</b>（游戏合集需要的兼容，不影响任何精度成绩）</summary>
 
 汉化版和改版游戏当年是在比原装芯片更“宽松”的模拟器上测试的，而且用的都是老式 iNES 1.0 文件头。
 **只对 iNES 1.0 文件头**，模拟器提供这些游戏实际需要的行为（是逐个跟踪它们的运行找出来的）：
@@ -78,6 +133,8 @@ Bandai 16 号根据游戏发出的第一个字节分辨 X24C01 和 24C02 存档�
 带“四屏”位的 88 号按 154 号处理、Irem G-101 的工作 RAM、写 `$6000` 的 66 号按 Jaleco 140 号处理、《Nantettatte!! Baseball》子卡带（144 KB 的 68 号）、
 153 号存档 RAM 开机为 `$FF`，以及一条数据库记录（《Family Circuit '91》是 Namco 175）。文件头没写制式时，文件名带“(E)”“(Europe)”之类欧版标记的按 PAL 运行（FCEUX 也这么做），合集里有 214 个这样的文件。
 
+</details>
+
 ### 已知局限（照实说明）
 
 - 本仓库不包含任何商业游戏。正版游戏库只检查了能否启动，没有通关。进不了正常画面的卡带：3 个街机 Vs. 版（《忍者茶茶丸》《Star Luster》《TKO Boxing》，暂不支持）、
@@ -85,8 +142,7 @@ Bandai 16 号根据游戏发出的第一个字节分辨 X24C01 和 24C02 存档�
   《Minna no Taabou》PRG0 版（第一帧依赖开机内存不是全零，PRG1 版正常）、《Family Basic》《Playbox Basic》（在等键盘，键盘未模拟）、2 个坏档。
   《打砖块2》只用普通手柄试过，没接旋钮。磁盘：《Baltron》会卡死，《Exciting Billiard》选完模式后黑屏，《Doremikko》和《Time Twist》（2 个文件）
   等待的换盘自动逻辑做不到，需要按 F7 或点“换面”。
-- 上面那 392 个汉化版，
-  其中 3 个没过。两个依赖老模拟器的不准确之处，放到真机上也会出错：超级贪吃蛇读手柄时用 `$4016,X` 误把 APU 帧中断打开，
+- 上面那 392 个汉化版，其中 3 个没过。两个依赖老模拟器的不准确之处，放到真机上也会出错：超级贪吃蛇读手柄时用 `$4016,X` 误把 APU 帧中断打开，
   而且要求 MMC3 扫描线计数器在两个图案表都在 `$0000` 时照样计数；龙珠英雄的汉化补丁在垂直消隐开始 14 行后才打开 NMI，
   真机会立刻触发中断，而这时补丁自己的存储页正被换在里面。第三个吞食天地2（640 KB）能显示中文，但画面上有散落的错误图块。
   除此之外，卡带芯片的支持靠单元测试、测试 ROM 和可自由分发的自制游戏验证。
@@ -94,25 +150,34 @@ Bandai 16 号根据游戏发出的第一个字节分辨 X24C01 和 24C02 存档�
 - 2000 年的演示程序 `Stars SE` 会卡住：它的音乐代码在 APU 帧中断挂起时执行了 `CLI`，而中断处理程序从不清除中断。
   任何正确实现了帧中断的模拟器都会这样，这是该演示程序自身的问题。
 
-## 怎么玩
+## 🎮 怎么玩
 
-- **桌面版**：从 [Releases](https://github.com/congyuemao/claude-nes/releases) 下载编译好的版本直接运行，
-  或者 `cargo run --release -p nes-desktop -- 游戏.nes`，或者把 ROM 拖进窗口。
-  方向键 = 十字键，X = A，Z = B，回车 = Start，Shift = Select，P = 暂停，Ctrl+R = 复位，按住 Tab = 快进。
-  数字键 1–4 选择存档槽（默认 1），F5 存档，F8 读档，文件位于 ROM 旁的 `<rom>.state<N>`。
-  F6 把 2 号接口在手柄、光枪、打砖块旋钮之间切换，鼠标瞄准或转动，左键开火。F9 开关 NTSC 电视滤镜。
-- **FDS 磁碟机游戏**（`.fds`）：磁碟机的 BIOS 属于任天堂，不随本项目提供。把你自己的 `disksys.rom`（8 KB）放在游戏旁边或 `claude-nes` 旁边即可；
-  网页版第一次会请你选择一次，之后浏览器会记住。游戏要求换面时会自动换（BIOS 检查盘面时自动插入对应的一面；游戏等待换盘时自动弹出再插入）。
-  也可以手动换面：桌面版按 F7，网页版点“换面”。游戏存档写在磁盘上，桌面版保存为 `<游戏>.fds.sav`，网页版保存在浏览器里。
-- **网页版**：直接打开 <https://congyuemao.github.io/claude-nes/>（每次推送后自动用最新代码重新构建）；
-  或者自己运行 `node scripts/build-web.mjs`，然后用任意静态服务器打开 `dist/web/`，或直接打开 `dist/web-single/index.html`。
-  支持拖入 .nes / .zip、键盘、手柄和手机触屏按键，电池存档保存在浏览器本地。F5 / F8 可存取即时存档，每个 ROM 在 IndexedDB 中有一个存档槽。
-  按住 Tab 快进（最多 4 倍，静音）。手机上画面下方有触屏手柄，全屏时也在：十字键可以滑动换方向，按四角是斜方向，按 B 和 A 中间等于同时按。
-  “输入”里可以给 2 号接口选光枪或旋钮，“显示”里可以打开 NTSC 滤镜（CRT 滤镜）。
-  红白机的彩色信号相位每帧在两个值之间交替，滤镜画面的彩色纹路因此每秒翻 30 次；显像管电视前人眼会把它们混在一起，液晶屏上则会抖。
-  所以桌面版和网页版都把每一帧和上一帧的相位混合后显示，画面是稳的。`nes-headless shot --ntsc` 仍然输出单帧的原始信号。
+**网页版：** 打开 **<https://congyuemao.github.io/claude-nes/>**（每次推送后自动用最新代码重新构建），点 **Play Star Basket** 直接玩《接星星》，
+或者打开、拖入 `.nes`、`.fds`、`.zip` 文件。手机上画面下方有触屏手柄，全屏时也在：十字键可以滑动换方向，按四角是斜方向，按 B 和 A 中间等于同时按。
 
-## 内置游戏《接星星》（Star Basket）
+**桌面版：** 从 [Releases](https://github.com/congyuemao/claude-nes/releases) 下载 Windows、macOS、Linux 版直接运行，
+或者 `cargo run --release -p nes-desktop -- 游戏.nes`，也可以把游戏拖进窗口。
+
+| | 桌面版 | 网页版 |
+|---|---|---|
+| 十字键 / A / B | 方向键 / <kbd>X</kbd> / <kbd>Z</kbd> | 方向键或 WASD / <kbd>X</kbd> 或 <kbd>K</kbd> / <kbd>Z</kbd> 或 <kbd>J</kbd> |
+| Start / Select | <kbd>回车</kbd> / <kbd>Shift</kbd> | <kbd>回车</kbd> / <kbd>Shift</kbd> |
+| 2P | <kbd>I</kbd><kbd>J</kbd><kbd>K</kbd><kbd>L</kbd>、<kbd>N</kbd> / <kbd>M</kbd>、<kbd>空格</kbd>、右 <kbd>Ctrl</kbd>，或第二个手柄 | 第二个手柄 |
+| 暂停 / 复位 / 快进 | <kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> / 按住 <kbd>Tab</kbd> | <kbd>P</kbd> / <kbd>Ctrl</kbd>+<kbd>R</kbd> / 按住 <kbd>Tab</kbd>（最多 4 倍，静音） |
+| 即时存档 / 读档 | <kbd>F5</kbd> / <kbd>F8</kbd>，数字键 <kbd>1</kbd>–<kbd>4</kbd> 选槽，存为 `<rom>.state<N>` | <kbd>F5</kbd> / <kbd>F8</kbd>，每个游戏在浏览器里一个槽 |
+| 光枪 / 打砖块旋钮 | <kbd>F6</kbd> 切换 2 号接口，鼠标瞄准或转动，点击开火 | “输入”菜单，鼠标或触屏瞄准、转动 |
+| 磁盘换面 | <kbd>F7</kbd> | “换面”按钮 |
+| NTSC 滤镜 | <kbd>F9</kbd> | “显示 → NTSC filter（CRT 滤镜）” |
+| 全屏 | <kbd>F11</kbd> 或 <kbd>Alt</kbd>+<kbd>回车</kbd> | 全屏按钮 |
+
+**FDS 磁碟机游戏**（`.fds`）：磁碟机的 BIOS 属于任天堂，不随本项目提供。把你自己的 `disksys.rom`（8 KB）放在游戏旁边或 `claude-nes` 旁边即可；
+网页版第一次会请你选择一次，之后浏览器会记住。游戏要求换面时会自动换（BIOS 检查盘面时自动插入对应的一面；游戏等待换盘时自动弹出再插入）。
+游戏存档写在磁盘上，桌面版保存为 `<游戏>.fds.sav`，网页版保存在浏览器里。
+
+**NTSC 滤镜：** 红白机的彩色信号相位每帧在两个值之间交替，滤镜画面的彩色纹路因此每秒翻 30 次；显像管电视前人眼会把它们混在一起，液晶屏上则会抖。
+所以桌面版和网页版都把每一帧和上一帧的相位混合后显示，画面是稳的。`nes-headless shot --ntsc` 仍然输出单帧的原始信号。
+
+## ⭐ 内置游戏《接星星》（Star Basket）
 
 为了让网页版不用自带游戏文件也能直接玩，Claude 还从零写了一款原创红白机游戏：[games/star-basket](../games/star-basket)。
 玩法是用篮子接住天上掉下的星星、躲开陨石，一共九关，越往后掉得越快。游戏有标题画面（中文标题“接星星”是手绘的像素字）、
@@ -124,7 +189,29 @@ Bandai 16 号根据游戏发出的第一个字节分辨 X24C01 和 24C02 存档�
 GitHub Actions 每次都会从源码重新构建，核对结果与仓库里的 ROM 逐字节一致，
 再用画面校验和回放演示模式和一局脚本操作（`tests/games.txt`）。这些检查不计入精度成绩单。
 
-## 复现
+## 🏗️ 代码结构
+
+```mermaid
+flowchart LR
+    desktop["nes-desktop<br/>SDL3 桌面版"] --> core
+    web["nes-web<br/>WebAssembly 网页版"] --> core
+    headless["nes-headless<br/>考卷 · 截图 · 批量扫描"] --> core
+    core["nes-core<br/>CPU · PPU · 总线 · DMA<br/>载入游戏"] --> apu["nes-apu<br/>声音"]
+    core --> cart["nes-cart<br/>ROM 文件头 · 120 种芯片<br/>FDS 磁碟机"]
+```
+
+| 模块 | 内容 |
+|---|---|
+| `nes-core` | 2A03 CPU（总线周期精确）、2C02 PPU（像素点精确）、主时钟、OAM/DMC DMA、即时存档、手柄等外设、NTSC 解码，以及 `load_game`：三个前端都通过它把游戏文件变成运行中的主机 |
+| `nes-apu` | APU 各声道、帧计数器、DMC、非线性混音、重采样 |
+| `nes-cart` | iNES / NES 2.0 文件头解析、换页、各种卡带芯片、扩展音源、FDS 磁碟机 |
+| `nes-headless` | 测试 ROM 评分和考卷合集、nestest、AccuracyCoin、截图、文件夹批量扫描、调试跟踪 |
+| `nes-desktop` | SDL3 桌面版 |
+| `nes-web` | WebAssembly 网页版（不用 wasm-bindgen，纯 C 接口） |
+
+`games/star-basket` 是内置游戏、它的美术和音乐生成脚本以及汇编器。
+
+## 🔬 复现
 
 ```sh
 sh scripts/fetch-test-roms.sh
@@ -136,9 +223,13 @@ cargo build --release -p nes-headless
 # 内置游戏：从源码重新构建并核对，再回放它的检查
 python games/star-basket/build.py --check
 ./target/release/nes-headless suite tests/games.txt
-# 任意一个你自己的游戏文件夹（按 iNES 文件头识别，文件名随意）：开机检查并保存截图
+# 任意一个你自己的游戏文件夹（按文件头识别，文件名随意）：开机检查并保存截图
 ./target/release/nes-headless scan <folder> --frames 1800 --input "300=T;306=;600=T;606=;900=A;906=;1200=T;1206=" --shots shots/
 ```
 
+不带参数运行 `nes-headless` 会列出全部命令，包括连续截图（`shot --every`）、录音存成 WAV 和指令跟踪。
+
 测试 ROM 和游戏 ROM 的版权归各自作者所有，本仓库不包含任何第三方 ROM。
 仓库里唯一的 ROM 是 `games/star-basket/star-basket.nes`，它是原创的，由旁边的源码构建。
+
+**许可证：** MIT。
