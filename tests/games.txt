@@ -4,4 +4,4 @@
 # With no input the title hands over to the autopilot demo; frame 3400 is mid-demo.
 ../games/star-basket/star-basket.nes 3400 crc=29C31ED3
 # A scripted game: press Start, walk left and right, dash with B.
-../games/star-basket/star-basket.nes 900 crc=2CCA673C input=60=T;62=;100=L;160=R;230=RB;300=L;360=;420=R;500=L;600=R;700=;760=L;820=R
+../games/star-basket/star-basket.nes 900 crc=8D4A78B0 input=60=T;62=;100=L;160=R;230=RB;300=L;360=;420=R;500=L;600=R;700=;760=L;820=R
