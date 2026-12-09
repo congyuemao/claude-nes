@@ -1,5 +1,10 @@
 //! Native SDL3 frontend. The benchmark path returns before any SDL initialization.
 
+// Release builds on Windows are GUI programs, so double-clicking the player
+// opens no console window. `console::attach` still prints to a terminal it
+// was started from, and errors without a console go to a message box.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audio;
 mod game;
 mod input;
@@ -44,12 +49,47 @@ fn smoke(path: &Path, frames: u64) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    let has_console = console::attach();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            if has_console {
+                eprintln!("{e}");
+            } else {
+                let flags = sdl3::messagebox::MessageBoxFlag::ERROR;
+                let _ = sdl3::messagebox::show_simple_message_box(flags, "claude-nes", &e, None);
+            }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(windows, not(debug_assertions)))]
+mod console {
+    use std::ffi::c_void;
+
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+        fn GetStdHandle(which: u32) -> *mut c_void;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+
+    /// Use inherited handles (pipes, redirection) or the parent's console.
+    /// Returns false when started from Explorer, with nowhere to print.
+    pub fn attach() -> bool {
+        // SAFETY: plain Win32 calls without pointers passed in.
+        unsafe {
+            let inherited = GetStdHandle(STD_ERROR_HANDLE);
+            !(inherited.is_null() || inherited as isize == -1) || AttachConsole(ATTACH_PARENT_PROCESS) != 0
+        }
+    }
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+mod console {
+    pub fn attach() -> bool {
+        true
     }
 }
 

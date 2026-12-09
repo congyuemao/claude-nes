@@ -100,6 +100,9 @@ pub struct Ppu {
     // Stored alongside the v3 state payload so the v2 PPU layout stays readable.
     #[serde(skip, default = "empty_line_phases")]
     pub(crate) line_phases: [u8; HEIGHT],
+    // The previous frame's phases, for displays that blend both fields.
+    #[serde(skip, default = "empty_line_phases")]
+    pub(crate) previous_line_phases: [u8; HEIGHT],
     /// Pixel output pipeline: generated pixels (frame index, raw palette value) reach the
     /// video output two dots later, where greyscale and colour emphasis from $2001 apply
     /// (nesdev "PPU rendering": output lags pixel generation; nmi_sync demo alignment).
@@ -167,6 +170,7 @@ impl Ppu {
             start_sprite_counters: 0,
             frame: vec![0; WIDTH * HEIGHT],
             line_phases: empty_line_phases(),
+            previous_line_phases: empty_line_phases(),
             out_pipe: [None; 2],
         };
         p.set_region(region);
@@ -225,6 +229,19 @@ impl Ppu {
     /// NTSC carrier phase at the first visible pixel of each framebuffer row.
     pub fn ntsc_line_phases(&self) -> &[u8; HEIGHT] {
         &self.line_phases
+    }
+
+    /// The carrier phases of the frame before this one. While rendering is
+    /// on, the skipped odd-frame dot makes the phase alternate between two
+    /// values every frame, so composite artifacts flip at 30 Hz.
+    pub fn ntsc_previous_line_phases(&self) -> &[u8; HEIGHT] {
+        &self.previous_line_phases
+    }
+
+    /// After loading a state the previous frame is unknown. Assume it was one
+    /// full-length frame earlier (four carrier steps back on every line).
+    pub(crate) fn guess_previous_line_phases(&mut self) {
+        self.previous_line_phases = self.line_phases.map(|phase| (phase + 8) % 12);
     }
 
     pub(crate) fn recover_v2_line_phases(&mut self) {
@@ -572,6 +589,7 @@ impl Ppu {
             if self.scanline > self.prerender_line {
                 self.scanline = 0;
                 self.odd_frame = !self.odd_frame;
+                self.previous_line_phases = self.line_phases;
             }
             if self.scanline < HEIGHT as u32 {
                 // Pixel zero reaches the output at dot 3, exactly two carrier

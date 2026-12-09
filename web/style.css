@@ -164,21 +164,23 @@ footer a span { color: var(--accent) }
   .guide p { font-size: 10px }
 }
 @media (pointer: coarse) {
-  @media (min-width: 761px) {
-    .touch { grid-column: 1; grid-row: 2 }
-    .panel { grid-column: 2; grid-row: 1 }
-  }
-  .touch:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 12px; margin-top: 10px; border: 1px solid var(--edge); border-radius: 8px }
-  .touch button { min-height: 37px; touch-action: none; user-select: none; -webkit-user-select: none }
-  .dpad { display: grid; grid-template-columns: repeat(3, 32px); grid-template-areas: ". up ." "left . right" ". down ." }
-  .dpad button:nth-child(1) { grid-area: up }
-  .dpad button:nth-child(2) { grid-area: left }
-  .dpad button:nth-child(3) { grid-area: right }
-  .dpad button:nth-child(4) { grid-area: down }
-  .ab, .touch-system { display: flex; gap: 5px }
-  .touch-system { flex-direction: column }
-  .touch-system button { font-size: 11px }
-  .ab button { width: 37px; border-radius: 50%; color: var(--accent) }
-  .touch button.held { background: #52623d }
+  .touch:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 2px 16px; border-top: 1px solid var(--edge) }
+  .touch * { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
+  .touch i { font-style: normal; display: grid; place-items: center; background: #282c27; border: 1px solid #41473e; color: var(--muted) }
+  .dpad { flex: none; width: clamp(112px, 33vw, 150px); aspect-ratio: 1; display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); grid-template-areas: ". up ." "left hub right" ". down ." }
+  .dpad .up { grid-area: up; border-radius: 6px 6px 0 0; border-bottom: none }
+  .dpad .down { grid-area: down; border-radius: 0 0 6px 6px; border-top: none }
+  .dpad .left { grid-area: left; border-radius: 6px 0 0 6px; border-right: none }
+  .dpad .right { grid-area: right; border-radius: 0 6px 6px 0; border-left: none }
+  .dpad .hub { grid-area: hub; border: none; border-block: 1px solid #41473e }
+  .touch-system { display: flex; flex-direction: column; gap: 8px }
+  .touch-system button { min-height: 40px; font-size: 11px; padding: 2px 8px }
+  .ab { flex: none; width: clamp(118px, 36vw, 164px); display: flex; align-items: center; justify-content: space-between }
+  .ab .face { width: 45%; aspect-ratio: 1; border-radius: 50%; color: var(--accent); font: 700 18px var(--mono) }
+  .touch .held { background: #52623d; color: var(--text) }
+  /* Fullscreen keeps the pad, laid over the black margins of the picture. */
+  .monitor:fullscreen .touch:not([hidden]) { position: absolute; inset: auto 0 0; border: none; align-items: flex-end; pointer-events: none;
+    padding: 16px max(16px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)) }
+  .monitor:fullscreen .touch > * { pointer-events: auto; opacity: .78 }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none } }

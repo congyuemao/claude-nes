@@ -273,10 +273,10 @@
       $("audio-note").hidden = false;
     }
   }
-  function sendAudio() {
+  function sendAudio(mute = false) {
     if (!speaker) return;
     const n = wasm.audio_take();
-    if (!n || audio.state !== "running") return;
+    if (mute || !n || audio.state !== "running") return;
     const samples = new Float32Array(wasm.memory.buffer, wasm.audio_ptr(), n).slice();
     speaker.port.postMessage(samples, [samples.buffer]);
   }
@@ -411,6 +411,7 @@
     ArrowUp: 16, KeyW: 16, ArrowDown: 32, KeyS: 32, ArrowLeft: 64, KeyA: 64, ArrowRight: 128, KeyD: 128
   }));
   const held = new Set(), touches = new Map();
+  let fast = false; // Hold Tab on the game screen: 4x speed, muted (as on desktop).
   const focusScreen = () => screen.focus({ preventScroll: true });
   const port2 = $("port2");
   let pointer = null, pendingPress = null, paddle = 128;
@@ -459,10 +460,11 @@
   screen.addEventListener("pointerleave", e => { if (e.isPrimary) pointer = null; });
   screen.addEventListener("pointercancel", e => { if (e.isPrimary) pointer = pendingPress = null; });
   function clearInput() {
+    fast = false;
     held.clear();
     touches.clear();
     pointer = pendingPress = null;
-    for (const b of $("touch").querySelectorAll(".held")) b.classList.remove("held");
+    showTouch();
     if (game) { wasm.set_buttons(0, 0); wasm.set_buttons(1, 0); pointerInput(); }
   }
   let padsAllowed = true;
@@ -499,26 +501,64 @@
     if (e.code === "KeyP" && !e.ctrlKey || e.code === "KeyR" && e.ctrlKey) {
       e.preventDefault();
       if (!e.repeat) { if (e.ctrlKey) resetGame(); else togglePause(); }
+    } else if (e.code === "Tab" && !e.shiftKey && !e.ctrlKey && !paused && document.activeElement === screen) {
+      e.preventDefault(); // Shift+Tab still leaves the screen.
+      fast = true;
     } else if (!e.ctrlKey && document.activeElement === screen && keys.has(e.code)) {
       e.preventDefault();
       held.add(e.code);
     }
   });
-  document.addEventListener("keyup", e => held.delete(e.code));
+  document.addEventListener("keyup", e => {
+    held.delete(e.code);
+    if (e.code === "Tab") fast = false;
+  });
   screen.addEventListener("blur", clearInput);
   window.addEventListener("blur", clearInput);
-  for (const button of $("touch").querySelectorAll("button")) {
-    button.addEventListener("pointerdown", e => {
+  // Touch pad. Each finger owns the zone it first touched and may slide. The
+  // D-pad reads the direction from its center (straight directions get 60°
+  // each, the corners between them give diagonals); the A/B zone reads which
+  // button is under the finger, and the gap between them presses both.
+  const touchZones = {
+    dpad(e, rect) {
+      const dx = e.clientX - (rect.left + rect.width / 2), dy = e.clientY - (rect.top + rect.height / 2);
+      if (Math.hypot(dx, dy) < rect.width * 0.12) return 0;
+      const angle = Math.atan2(dy, dx) * 180 / Math.PI; // 0 = right, 90 = down
+      const near = to => Math.abs(((angle - to) % 360 + 540) % 360 - 180) <= 30;
+      if (near(0)) return 128;
+      if (near(90)) return 32;
+      if (near(180)) return 64;
+      if (near(270)) return 16;
+      return (dx > 0 ? 128 : 64) | (dy > 0 ? 32 : 16);
+    },
+    ab(e, rect) {
+      const x = (e.clientX - rect.left) / rect.width;
+      return x < 0.4 ? 2 : x > 0.6 ? 1 : 3;
+    }
+  };
+  function showTouch() {
+    let bits = 0;
+    for (const bit of touches.values()) bits |= bit;
+    for (const el of $("touch").querySelectorAll("[data-bit]")) el.classList.toggle("held", (bits & Number(el.dataset.bit)) !== 0);
+  }
+  function touchZone(zone, read) {
+    const update = e => {
+      touches.set(e.pointerId, read(e, zone.getBoundingClientRect()));
+      showTouch();
+    };
+    zone.addEventListener("pointerdown", e => {
       e.preventDefault();
-      button.setPointerCapture(e.pointerId);
-      touches.set(e.pointerId, Number(button.dataset.bit));
-      button.classList.add("held");
+      zone.setPointerCapture(e.pointerId);
+      update(e);
     });
-    button.addEventListener("lostpointercapture", e => {
+    zone.addEventListener("pointermove", e => { if (zone.hasPointerCapture(e.pointerId)) update(e); });
+    zone.addEventListener("lostpointercapture", e => {
       touches.delete(e.pointerId);
-      if (![...touches.values()].includes(Number(button.dataset.bit))) button.classList.remove("held");
+      showTouch();
     });
   }
+  for (const [id, read] of Object.entries(touchZones)) touchZone($(id), read);
+  for (const button of $("touch").querySelectorAll("button")) touchZone(button, () => Number(button.dataset.bit));
 
   function clockReset() {
     previous = null;
@@ -569,12 +609,14 @@
       if (credit >= frameMs) {
         pollInput();
         while (credit >= frameMs) {
-          pointerInput(pointer?.fire ? pointer : pendingPress ?? pointer);
-          pendingPress = null;
-          wasm.run_frame();
-          sendAudio();
+          for (let i = fast ? 4 : 1; i > 0; i--) {
+            pointerInput(pointer?.fire ? pointer : pendingPress ?? pointer);
+            pendingPress = null;
+            wasm.run_frame();
+            sendAudio(fast);
+            frames++;
+          }
           credit -= frameMs;
-          frames++;
         }
         render();
       }

@@ -103,9 +103,10 @@ impl<'a> Screen<'a> {
         self.canvas.clear();
         if let Some(nes) = nes {
             let width = if let Some(filter) = &self.ntsc {
-                filter.render(
+                filter.render_merged(
                     nes.frame_buffer(),
                     nes.ppu.ntsc_line_phases(),
+                    nes.ppu.ntsc_previous_line_phases(),
                     &mut self.rgba,
                 );
                 ntsc::OUTPUT_WIDTH

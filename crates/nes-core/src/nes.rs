@@ -220,6 +220,7 @@ impl Nes {
         } else {
             machine.ppu.recover_v2_line_phases();
         }
+        machine.ppu.guess_previous_line_phases();
         // The mapper also decodes into a temporary. Nothing after this call can fail.
         self.cart.load_state(mapper)?;
         if let Some(r) = &mut self.resampler {
@@ -714,7 +715,9 @@ mod tests {
         // then enable it across two more pre-render lines.
         for (mask, dots) in [(0, 89342), (0, 89342), (0x18, 89341), (0x18, 89342)] {
             nes.write(0x2001, mask);
+            let before = *nes.ppu.ntsc_line_phases();
             nes.run_frame();
+            assert_eq!(nes.ppu.ntsc_previous_line_phases(), &before);
             first = (first + (dots % 3 * 8) as u8) % 12;
             for (y, &phase) in nes.ppu.ntsc_line_phases().iter().enumerate() {
                 assert_eq!(phase, (first + (y % 3 * 4) as u8) % 12);

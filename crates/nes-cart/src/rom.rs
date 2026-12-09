@@ -164,7 +164,6 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     let mut chr_nvram_size = 0;
     let timing;
     let console_type;
-    let mut misc_count = 0usize;
 
     if nes2 {
         mapper = ((flags6 >> 4) as u16) | ((flags7 & 0xF0) as u16) | (((h[8] & 0x0F) as u16) << 8);
@@ -187,8 +186,6 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
             2 => ConsoleType::Playchoice10,
             _ => ConsoleType::Extended(h[13] & 0x0F),
         };
-        misc_count = (h[14] & 3) as usize;
-        let _ = misc_count;
     } else {
         // Archaic / iNES 1.0. Many old dumps have garbage ("DiskDude!") in bytes 7-15;
         // if bytes 12-15 are not zero, ignore the upper mapper nibble from byte 7.

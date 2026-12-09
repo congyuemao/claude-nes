@@ -33,11 +33,11 @@
         </div>
         <div class="statusline"><span id="rom-name" title="Cartridge (卡带)">No cartridge (无卡带)</span>
           <span id="mapper">Mapper —</span><span id="fps">— FPS</span></div>
-      </section>
-      <section class="touch" id="touch" aria-label="Touch controller (触屏手柄)" hidden>
-        <div class="dpad"><button data-bit="16" aria-label="Up (上)">▲</button><button data-bit="64" aria-label="Left (左)">◀</button><button data-bit="128" aria-label="Right (右)">▶</button><button data-bit="32" aria-label="Down (下)">▼</button></div>
-        <div class="touch-system"><button data-bit="4">Select <small>选择</small></button><button data-bit="8">Start <small>开始</small></button></div>
-        <div class="ab"><button data-bit="2">B</button><button data-bit="1">A</button></div>
+        <section class="touch" id="touch" aria-label="Touch controller (触屏手柄)" hidden>
+          <div class="dpad" id="dpad" role="group" aria-label="D-pad: slide to change direction, corners for diagonals (方向键：可滑动，四角为斜方向)"><i class="arm up" data-bit="16">▲</i><i class="arm left" data-bit="64">◀</i><i class="hub"></i><i class="arm right" data-bit="128">▶</i><i class="arm down" data-bit="32">▼</i></div>
+          <div class="touch-system"><button data-bit="4">Select <small>选择</small></button><button data-bit="8">Start <small>开始</small></button></div>
+          <div class="ab" id="ab" role="group" aria-label="B and A: press between them for both (B 和 A：按中间同时按下)"><i class="face" data-bit="2">B</i><i class="face" data-bit="1">A</i></div>
+        </section>
       </section>
       <aside class="panel" aria-label="Player settings (设置)">
         <section><h2>Console <small lang="zh">控制台</small></h2>
@@ -80,7 +80,8 @@
         <div><dt>A / B</dt><dd><kbd>X</kbd> <kbd>Z</kbd> / <kbd>K</kbd> <kbd>J</kbd></dd></div>
         <div><dt>Start / Select <small>(开始 / 选择)</small></dt><dd><kbd>Enter</kbd> / <kbd>Shift</kbd></dd></div>
         <div><dt>Pause / Reset <small>(暂停 / 重置)</small></dt><dd><kbd>P</kbd> / <kbd>Ctrl</kbd> + <kbd>R</kbd></dd></div>
-        <div><dt>Save / Load <small>(存档 / 读档)</small></dt><dd><kbd>F5</kbd> / <kbd>F8</kbd></dd></div></dl>
+        <div><dt>Save / Load <small>(存档 / 读档)</small></dt><dd><kbd>F5</kbd> / <kbd>F8</kbd></dd></div>
+        <div><dt>Fast-forward <small>(快进)</small></dt><dd>Hold <kbd>Tab</kbd></dd></div></dl>
       <p>Standard gamepads <span lang="zh">(标准手柄)</span><span class="guide-rule"></span>1–2 players <span lang="zh">(玩家)</span></p>
     </section>
   </main>

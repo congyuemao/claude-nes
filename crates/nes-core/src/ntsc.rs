@@ -53,22 +53,59 @@ impl NtscFilter {
     /// line (0..12). Extend the edge colors beyond the active picture with the
     /// carrier still running. Reuse `out` across frames to avoid allocations.
     pub fn render(&self, frame: &[u16], line_phases: &[u8; HEIGHT], out: &mut Vec<u8>) {
+        self.render_fields(frame, line_phases, None, out);
+    }
+
+    /// Decode each line at its own phase and at `other_phases` (the previous
+    /// frame's, from `Ppu::ntsc_previous_line_phases`) and average the two.
+    /// With rendering on, the 2C02 alternates between two carrier phases every
+    /// frame, so its color fringes flip at 30 Hz. A CRT viewer's eye blends
+    /// the pair; on an LCD it reads as shimmer. Both frames of the pair give
+    /// the same blended picture, which stays still.
+    pub fn render_merged(
+        &self,
+        frame: &[u16],
+        line_phases: &[u8; HEIGHT],
+        other_phases: &[u8; HEIGHT],
+        out: &mut Vec<u8>,
+    ) {
+        self.render_fields(frame, line_phases, Some(other_phases), out);
+    }
+
+    fn render_fields(
+        &self,
+        frame: &[u16],
+        line_phases: &[u8; HEIGHT],
+        other_phases: Option<&[u8; HEIGHT]>,
+        out: &mut Vec<u8>,
+    ) {
         assert_eq!(frame.len(), WIDTH * HEIGHT);
         out.resize(OUTPUT_WIDTH * HEIGHT * 4, 0);
-        for ((row, &phase), rgba) in frame
+        for (y, (row, rgba)) in frame
             .chunks_exact(WIDTH)
-            .zip(line_phases)
             .zip(out.chunks_exact_mut(OUTPUT_WIDTH * 4))
+            .enumerate()
         {
+            let mut phase = usize::from(line_phases[y]) % 12;
+            // Both decodes advance in step, so the other field stays a fixed
+            // number of carrier steps away along the whole line.
+            let shift = other_phases.map_or(0, |o| (usize::from(o[y]) + 12 - phase) % 12);
+            let half = |phase: usize, pixel: u16| -> PartialRgb {
+                let a = self.half(phase, pixel);
+                if shift == 0 {
+                    return a;
+                }
+                let b = self.half((phase + shift) % 12, pixel);
+                std::array::from_fn(|c| ((i32::from(a[c]) + i32::from(b[c])) / 2) as i16)
+            };
             // For either output sample the window covers the whole current
             // dot plus the adjacent four samples on its left or right.
-            let mut phase = usize::from(phase) % 12;
-            let mut left = self.half((phase + 8) % 12, row[0]);
-            let mut first = self.half(phase, row[0]);
+            let mut left = half((phase + 8) % 12, row[0]);
+            let mut first = half(phase, row[0]);
             for (x, pair) in rgba.chunks_exact_mut(8).enumerate() {
-                let second = self.half((phase + 4) % 12, row[x]);
+                let second = half((phase + 4) % 12, row[x]);
                 phase = (phase + 8) % 12;
-                let right = self.half(phase, row[(x + 1).min(WIDTH - 1)]);
+                let right = half(phase, row[(x + 1).min(WIDTH - 1)]);
                 for c in 0..3 {
                     let dot = first[c] + second[c];
                     pair[c] = self.gamma[(dot + left[c]).clamp(0, SCALE) as usize];
@@ -91,6 +128,32 @@ impl NtscFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merged_fields_give_both_frames_of_a_pair_the_same_picture() {
+        let frame: Vec<u16> = (0..WIDTH * HEIGHT)
+            .map(|i| ((i * 211 + i / 7) & 511) as u16)
+            .collect();
+        // The two alternating phase patterns of a frame pair with rendering on.
+        let even: [u8; HEIGHT] = std::array::from_fn(|y| (y % 3 * 4) as u8);
+        let odd = even.map(|p| (p + 8) % 12);
+        let filter = NtscFilter::new();
+        let (mut a, mut b, mut single_a, mut single_b) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        filter.render_merged(&frame, &even, &odd, &mut a);
+        filter.render_merged(&frame, &odd, &even, &mut b);
+        filter.render(&frame, &even, &mut single_a);
+        filter.render(&frame, &odd, &mut single_b);
+        assert!(single_a != single_b, "single fields differ (the flicker)");
+        assert!(a == b, "merged frames are identical");
+        // The blend sits between the two fields.
+        for i in (0..a.len()).filter(|i| i % 4 != 3) {
+            let (lo, hi) = (single_a[i].min(single_b[i]), single_a[i].max(single_b[i]));
+            assert!(a[i].saturating_add(1) >= lo && a[i] <= hi.saturating_add(1), "byte {i}");
+        }
+        // Merging a frame with its own phases is the single-field picture.
+        filter.render_merged(&frame, &even, &even, &mut b);
+        assert!(b == single_a);
+    }
 
     #[test]
     fn lookup_matches_a_twelve_sample_decoder_including_both_edges() {

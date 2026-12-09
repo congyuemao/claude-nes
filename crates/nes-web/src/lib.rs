@@ -19,9 +19,10 @@ impl Player {
     fn draw(&mut self) {
         if let Some(nes) = &self.game {
             if let Some(filter) = &self.ntsc {
-                filter.render(
+                filter.render_merged(
                     nes.frame_buffer(),
                     nes.ppu.ntsc_line_phases(),
+                    nes.ppu.ntsc_previous_line_phases(),
                     &mut self.pixels,
                 );
             } else {

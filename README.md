@@ -104,12 +104,17 @@ changed. In the 392-game collection the plain 10-second start-up check went from
   F6 cycles port 2 through controller, Zapper and Arkanoid paddle. Move the mouse to aim or turn, and left-click to fire.
 - **Browser**: play the hosted build at <https://congyuemao.github.io/claude-nes/> (rebuilt from `main` on
   every push), or run `node scripts/build-web.mjs`, then serve `dist/web/` or open `dist/web-single/index.html`.
-  F5 saves and F8 loads one quick slot per ROM in this browser’s IndexedDB.
+  F5 saves and F8 loads one quick slot per ROM in this browser’s IndexedDB. Hold Tab to fast-forward (up to 4x, muted).
+  On phones a touch pad appears under the picture and stays in fullscreen: slide on the D-pad to change
+  direction, touch its corners for diagonals, and press between B and A for both.
   Choose a port 2 device under **Input**. Aim or turn on the game canvas with a mouse or touch. Press to fire.
 
 F9 on desktop or **Display → NTSC filter (CRT 滤镜)** in the browser enables composite video.
 The decoder outputs 512 × 240 samples with 8:7 NES pixel proportions by default. The browser’s
-**8:7 pixels** switch overrides the aspect. Add `--ntsc` to `nes-headless shot` to capture the filter in a PNG.
+**8:7 pixels** switch overrides the aspect. With rendering on, the console's color carrier alternates
+between two phases every frame, so the color fringes flip 30 times a second. A CRT viewer's eye blends
+them; on an LCD they shimmer. Both players therefore show each frame blended with the previous frame's
+phase, which is steady. Add `--ntsc` to `nes-headless shot` to capture the single-frame signal in a PNG.
 
 Quick saves use CNES v3 and include the selected devices and composite scanline phases.
 The player also reads v2 saves. Earlier CNES v1 quick saves require the previous player.
