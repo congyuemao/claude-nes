@@ -30,9 +30,10 @@ summary. Failures are listed, not hidden.
 | **AccuracyCoin** (147 hardware-verified tests) | **147 / 147** | version `a4807f1` (2026-12-03), ROM SHA-1 `e7d784e0...` |
 | **Holy Mapperel** (board tests: banking, WRAM, CHR RAM/ROM, IRQ) | **40 / 40 pass** | every configuration in release v0.02 |
 | **Sound vs. a real console** (volume_tests, 36 tones) | **4.4 % mean level error** against the NES-001 hardware recording | recordings bundled with the test, made with ~2010 emulator versions: FCEUX 9.5 %, Nintendulator 17 % |
-| **Mapper coverage** | **118 iNES mappers** | every board used by the 2,028 licensed and 121 unlicensed cartridge dumps in the BootGod NesCartDB 2017 snapshot (100 %) has an implementation; see limitations |
+| **Mapper coverage** | **120 iNES mappers and the Famicom Disk System** | every board used by the 2,028 licensed and 121 unlicensed cartridge dumps in the BootGod NesCartDB 2017 snapshot (100 %) has an implementation, plus V.R. Technology OneBus (NES 2.0 mapper 256) and Bandai Karaoke Studio (188); see limitations |
+| **The licensed Famicom/NES library** (a public collection of 1,251 titles the project owner downloaded: 1,933 cartridge dumps and 264 Famicom Disk System disks; not in this repository) | **1,921 / 1,933 cartridges and 259 / 264 disks reach a correct-looking screen** | 30 s per cartridge and 2 min per disk with scripted Start/A presses; every final screenshot checked by eye (with three helper agents; everything they flagged re-checked). Disk sides change automatically. Start-up and first screens only, not play-throughs. The failures are listed under limitations |
 | **392 Chinese-translated commercial games** (a public collection the project owner downloaded; not in this repository) | **389 / 392 reach a correct-looking screen** | 30 s per game with scripted Start/A presses, then every screenshot checked by eye. This checks start-up and the first screens, not full play-throughs. The 3 failures are listed under limitations |
-| Expansion audio | VRC6, VRC7 (FM), Sunsoft 5B, Namco 163, MMC5 | |
+| Expansion audio | Famicom Disk System (wavetable with modulation), VRC6, VRC7 (FM), Sunsoft 5B, Namco 163, MMC5 | |
 | Speed | ~4x real time natively (230-280 fps with sound on the author's PC), ~200 fps in a browser (WebAssembly) | full accuracy; real time is 60 fps |
 
 ### Test ROM suite categories
@@ -81,10 +82,31 @@ SUROM outer-bank wiring now applies only to 512 KiB images: sizes between 256 an
 expanded hacks, which expect the physically last bank fixed at `$C000`. None of the accuracy results above
 changed. In the 392-game collection the plain 10-second start-up check went from 372 to 386 games.
 
+The licensed collection turned up more iNES 1.0 headers that cannot describe their boards. Again for
+iNES 1.0 only, and again without changing any accuracy result or any screenshot of the 392 translations:
+Bandai mapper 16 tells an X24C01 from a 24C02 EEPROM by the first byte the game sends, treats the EEPROM's
+data line as open drain, and maps CHR-RAM images to boards 153 or 157 (Datach). VRC2/VRC4 images without a
+submapper keep RAM enabled and take the address-line wiring from the first CHR register write. A mapper 33
+image that writes `$C000-$FFFF` is a TC0690 (mapper 48). MMC1 boards without a battery ignore the MMC1B's
+RAM disable bit, which the MMC1A did not have. Also: 8 KiB-PRG NROM images, the copy-protected CNROM
+(185) behind mapper 3, mapper 88 with the four-screen bit as 154, work RAM on Irem G-101, the Jaleco 140
+latch on mapper 66 images that write `$6000`, the Nantettatte!! Baseball sub-cartridge (a 144 KiB mapper 68
+image), battery RAM of mapper 153 starting as `$FF`, and one database entry (Family Circuit '91 is a Namco
+175). Headers that do not name the TV system are taken as PAL when the file name carries a European-only
+tag such as "(E)" or "(Europe)", as FCEUX does; 214 dumps in the collection have one.
+
 ### Known limitations
 
-- This repository contains no commercial games, and the licensed library has not been played through.
-  The only commercial test is the 392 Chinese translations above. Three of them fail. Two depend on
+- This repository contains no commercial games. The licensed library was started, not played through.
+  Cartridges that do not reach a correct screen: the 3 Vs. System dumps (Ninja Jajamaru-kun, Star Luster,
+  TKO Boxing; not supported), 4 modern re-releases on boards that never existed as Famicom cartridges
+  (Holy Diver, Metal Storm and The Empire Strikes Back on NES 2.0 mapper 268, a Switch "Ninja Jajamaru";
+  their original cartridges all work), Minna no Taabou no Nakayoshi Daisakusen PRG0 (its first frame
+  depends on power-on RAM not being zero; PRG1 works), Family Basic and Playbox Basic (they wait for the
+  keyboard, which is not emulated), and 2 bad dumps. Arkanoid II was only checked with a standard pad, not
+  its paddle. Disks: Baltron crashes, Exciting Billiard goes black after choosing a game, and Doremikko and
+  Time Twist (2 files) wait for a disk change the automatic logic does not make (F7 or **Flip** does).
+- The 392 Chinese translations above: three of them fail. Two depend on
   inaccuracies of older emulators and would fail on a real console too. 超级贪吃蛇 switches the APU frame
   interrupt on through a `$4016,X` controller strobe and needs the MMC3 scanline counter to tick with both
   pattern tables at `$0000`. 龙珠英雄's translation patch enables NMI 14 scanlines into vblank, which fires
