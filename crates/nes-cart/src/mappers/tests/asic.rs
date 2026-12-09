@@ -148,8 +148,6 @@ fn taito_tc_banks_and_delayed_a12_irq() {
         // moves it to $E000 and keeps the header's (horizontal) until then.
         let expect = if id == 33 { Mirroring::Vertical } else { Mirroring::Horizontal };
         assert_eq!(m.base().mirroring, expect);
-        // Writing $C000 makes a mapper 33 image a TC0690 (a mislabeled 48),
-        // so both now count scanlines.
         m.cpu_write(0xc000, 254);
         m.cpu_write(0xc001, 0);
         m.cpu_write(0xc002, 0);
@@ -158,10 +156,24 @@ fn taito_tc_banks_and_delayed_a12_irq() {
         tick(&mut *m, 3);
         assert!(!m.irq());
         m.cpu_clock();
-        assert!(m.irq());
+        // NES 2.0 mapper 33 is a TC0190 whatever it writes.
+        assert_eq!(m.irq(), id == 48);
         m.cpu_write(0xc003, 0);
         assert!(!m.irq());
     }
+}
+#[test]
+fn ines1_mapper_33_writing_tc0690_registers_is_a_tc0690() {
+    let mut ines = info(33, 0, 8, 8);
+    ines.nes2 = false;
+    let mut m = create(&ines).unwrap();
+    m.cpu_write(0xc000, 254);
+    m.cpu_write(0xc001, 0);
+    m.cpu_write(0xc002, 0);
+    edge(&mut *m);
+    edge(&mut *m);
+    tick(&mut *m, 4);
+    assert!(m.irq());
 }
 #[test]
 fn taito_x1_ram_codes_chr_and_prg_decode() {

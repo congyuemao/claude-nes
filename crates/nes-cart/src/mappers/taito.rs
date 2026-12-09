@@ -5,11 +5,13 @@ use crate::{CartBase, Mapper, NtSource, RomInfo};
 pub(super) struct Tc0190 {
     base: CartBase,
     /// A mapper 33 image that writes the IRQ or mirroring registers at
-    /// `$C000-$FFFF` is a TC0690 (mapper 48) with a mislabeled iNES header:
-    /// the TC0190 has nothing there. Not saved; the next such write
-    /// restores it.
+    /// `$C000-$FFFF` is a TC0690 (mapper 48) with a mislabeled iNES 1.0
+    /// header: the TC0190 has nothing there. NES 2.0 headers are taken at
+    /// their word. Not saved; the next such write restores it.
     #[serde(skip)]
     upgraded: bool,
+    #[serde(skip)]
+    ines1: bool,
     edge: A12,
     latch: u8,
     count: u8,
@@ -26,6 +28,7 @@ impl Tc0190 {
         Self {
             base,
             upgraded: false,
+            ines1: !i.nes2,
             edge: Default::default(),
             latch: 0,
             count: 0,
@@ -40,10 +43,15 @@ impl Tc0190 {
     fn tc0690(&self) -> bool {
         self.base.mapper_id == 48 || self.upgraded
     }
+
+    fn keep_wiring(&mut self, live: &mut Self) -> Result<(), String> {
+        self.ines1 = live.ines1;
+        Ok(())
+    }
 }
 
 impl Mapper for Tc0190 {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(keep_wiring);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -65,7 +73,7 @@ impl Mapper for Tc0190 {
             }
             return;
         }
-        if a >= 0xc000 {
+        if a >= 0xc000 && self.ines1 {
             self.upgraded = true;
         }
         match a & 0xe003 {
