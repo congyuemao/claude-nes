@@ -11,6 +11,7 @@ Codex 还做了一轮独立代码审查，问题均已修复。整个项目在 2
 **一夜版已固定为 [v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)，不再改动**：
 试玩地址 <https://congyuemao.github.io/claude-nes/v0.1.0/>，也可以下载 Windows、Mac、Linux 版直接运行。
 GitHub 记录的建仓时间是 2026-12-08 16:48 UTC，发布前的最后一次改动在 10 小时 53 分之后。之后的打磨在 `main` 上继续。
+约 8 小时后发布的 [v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0) 加上了 FDS 磁碟机和下面的正版游戏库成绩：<https://congyuemao.github.io/claude-nes/v0.2.0/>。
 
 ## 成绩单
 

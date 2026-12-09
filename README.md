@@ -15,6 +15,8 @@ your browser and are never uploaded.
 (一夜版，不再改动): play it at <https://congyuemao.github.io/claude-nes/v0.1.0/>, or download it for Windows, macOS
 or Linux. GitHub records the repository's creation at 2026-12-08 16:48 UTC; the last change before the release
 landed 10 h 53 min later. Work on `main` continues after it.
+[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0), about eight hours later, adds the Famicom
+Disk System and the licensed-library results below: <https://congyuemao.github.io/claude-nes/v0.2.0/>.
 
 ## Scorecard / 成绩单
 
