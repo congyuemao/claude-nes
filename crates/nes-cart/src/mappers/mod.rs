@@ -22,6 +22,7 @@ mod gxrom;
 mod irem;
 mod j87;
 mod jaleco;
+mod karaoke;
 mod latches;
 mod maxi15;
 mod mmc1;
@@ -84,7 +85,7 @@ pub const SUPPORTED: &[u16] = &[
     37, 38, 41, 47, 48, 57, 58, 61, 62, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79,
     80, 82, 85, 86, 87, 88, 89, 92, 93, 94, 95, 96, 97, 101, 105, 107, 113, 118, 119, 133, 140,
     141, 144, 145, 146, 147, 148, 149, 150, 152, 153, 154, 156, 157, 158, 159, 168, 177, 179, 180,
-    184, 185, 189, 193, 200, 201, 202, 203, 206, 207, 210, 212, 213, 225, 226, 227, 228, 229, 231,
+    184, 185, 188, 189, 193, 200, 201, 202, 203, 206, 207, 210, 212, 213, 225, 226, 227, 228, 229, 231,
     232, 233, 234, 235, 240, 241, 242, 243, 246, 256,
 ];
 
@@ -153,6 +154,7 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
         141 | 147 | 150 | 243 => Box::new(sachen::Sachen::new(info)),
         168 => Box::new(racermate::Racermate::new(info)),
         185 => Box::new(cnrom::Protected::new(info)),
+        188 => Box::new(karaoke::Karaoke::new(info)),
         193 => Box::new(tc112::new(info)),
         234 => Box::new(maxi15::Maxi15::new(info)),
         246 => Box::new(cne::Cne::new(info)),

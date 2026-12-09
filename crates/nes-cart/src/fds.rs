@@ -25,12 +25,10 @@ const BYTE_CYCLES: u32 = 149;
 const REWIND_CYCLES: u32 = 50_000;
 /// A disk left out this long (about a second) is seen as swapped.
 const SWAP_CYCLES: u32 = 1_800_000;
-/// Automatic swaps: after the drive has been idle this long (77 frames), a
-/// game polling `$4032` in a loop is taken to be waiting for another side.
+/// Automatic swaps: once the game has moved no disk data for this long (77
+/// frames, as in Mesen), a game reading `$4032` is taken to be waiting for
+/// another side. Some games keep the motor running while they wait.
 const IDLE_CYCLES: u32 = 2_300_000;
-/// A waiting loop reads `$4032` thousands of times a frame. A game that
-/// checks the drive once a frame during play stays far below this.
-const WAIT_POLLS: u32 = 1000;
 
 /// An `.fds` image, with or without its 16-byte `FDS\x1a` header, or a raw
 /// side starting with the disk info block.
@@ -120,10 +118,12 @@ pub struct Fds {
     /// Side to insert and the cycles until it is in.
     pending: Option<(usize, u32)>,
     auto_swap: bool,
-    /// Cycles since the drive last moved data; `IDLE_CYCLES` arms a swap.
+    /// Cycles since the CPU last read or wrote disk data; `IDLE_CYCLES`
+    /// arms a swap.
     idle: u32,
-    /// `$4032` reads since then.
-    polls: u32,
+    /// The inserted side has delivered data. Only then can a later wait be
+    /// for another side (the BIOS also polls `$4032` while it boots).
+    read_since_insert: bool,
 
     timer_reload: u16,
     timer: u16,
@@ -171,7 +171,7 @@ impl Fds {
             pending: None,
             auto_swap: true,
             idle: 0,
-            polls: 0,
+            read_since_insert: false,
             timer_reload: 0,
             timer: 0,
             timer_enabled: false,
@@ -205,7 +205,7 @@ impl Fds {
         self.inserted = Some(0);
         self.pending = None;
         self.idle = 0;
-        self.polls = 0;
+        self.read_since_insert = false;
         self.timer_reload = 0;
         self.timer = 0;
         self.timer_enabled = false;
@@ -247,7 +247,7 @@ impl Fds {
                 self.inserted = Some(side);
                 self.pending = None;
                 self.idle = 0;
-                self.polls = 0;
+                        self.read_since_insert = false;
             } else {
                 self.pending = Some((side, cycles - 1));
             }
@@ -260,7 +260,6 @@ impl Fds {
         if !self.motor {
             self.end_of_head = true;
             self.scanning = false;
-            self.idle = self.idle.saturating_add(1);
             return;
         }
         if self.transfer_reset && !self.scanning {
@@ -278,8 +277,6 @@ impl Fds {
             return;
         }
         self.scanning = true;
-        self.idle = 0;
-        self.polls = 0;
         let mut irq = self.disk_irq_enabled;
         let at = side * self.side_len + self.position;
         if self.read_mode {
@@ -340,20 +337,23 @@ impl Fds {
             0x4031 => {
                 self.transferred = false;
                 self.disk_irq = false;
+                self.idle = 0;
+                        self.read_since_insert = true;
                 self.read_data
             }
             0x4032 => {
                 // A game waiting for another side polls here with the drive
-                // idle. Automatic mode ejects the disk; the BIOS header check
-                // after it comes back selects the side.
-                self.polls = self.polls.saturating_add(1);
+                // idle. Automatic mode ejects the disk and inserts the next
+                // side. If the game asks through the BIOS header check, the
+                // hook then picks the right side; games that check the
+                // header themselves reach it by turning through the sides.
                 if self.auto_swap
                     && self.sides > 1
                     && self.pending.is_none()
+                    && self.read_since_insert
                     && self.idle >= IDLE_CYCLES
-                    && self.polls >= WAIT_POLLS
                 {
-                    self.eject_then_insert(self.inserted);
+                    self.eject_then_insert(self.inserted.map(|side| (side + 1) % self.sides));
                 }
                 let out = self.inserted.is_none();
                 (open_bus & 0xf8) | u8::from(out) | u8::from(out || !self.scanning) << 1 | u8::from(out) << 2
@@ -416,7 +416,8 @@ impl Mapper for Fds {
                 }
             }
             0x4024 if self.disk_io => {
-                self.write_data = value;
+                self.idle = 0;
+                        self.write_data = value;
                 self.transferred = false;
                 self.disk_irq = false;
             }
@@ -438,6 +439,7 @@ impl Mapper for Fds {
     }
 
     fn cpu_clock(&mut self) {
+        self.idle = self.idle.saturating_add(1);
         if self.timer_enabled {
             if self.timer == 0 {
                 self.timer_irq = true;
@@ -658,16 +660,25 @@ mod tests {
     }
 
     #[test]
-    fn a_game_spinning_on_the_drive_status_gets_its_disk_swapped_but_a_playing_game_does_not() {
+    fn a_game_waiting_on_the_drive_status_gets_the_next_side_but_a_booting_one_does_not() {
         let mut fds = drive();
-        // Idle drive, one status check per frame: never ejected.
+        // Nothing read yet, one status check per frame: never ejected.
         for _ in 0..200 {
             for _ in 0..29780 {
                 fds.cpu_clock();
             }
             assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
         }
-        // A waiting loop: ejected, then back after a swap's time.
+        // Nothing read from this side yet (as while the BIOS boots): kept.
+        for _ in 0..5000 {
+            assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
+        }
+        // After reading it, a waiting loop: ejected, then back after a swap's time.
+        read_bytes(&mut fds, 2);
+        fds.cpu_write(0x4025, 0x2e);
+        for _ in 0..IDLE_CYCLES {
+            fds.cpu_clock();
+        }
         let mut ejected = false;
         for _ in 0..5000 {
             fds.cpu_clock();
@@ -675,6 +686,12 @@ mod tests {
         }
         assert!(ejected);
         for _ in 0..=SWAP_CYCLES {
+            fds.cpu_clock();
+        }
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
+        assert_eq!(fds.disk_inserted(), Some(1), "the next side");
+        // Nothing read from the new side yet: no further swaps.
+        for _ in 0..IDLE_CYCLES + 5000 {
             fds.cpu_clock();
         }
         assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);

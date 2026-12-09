@@ -308,3 +308,18 @@ fn sachen_8259a_chr_wiring_simple_mode_and_chr_ram_variant() {
     write(&mut *ram, 7, 1);
     assert_eq!(ram.ppu_peek(0x1234), 0x42);
 }
+
+#[test]
+fn karaoke_studio_switches_between_the_base_unit_and_the_song_cartridge() {
+    // 256 KiB: base unit banks 0-7, song cartridge banks 8-15 (8 KiB pages ×2).
+    let mut m = board(188, 0, 16, 0);
+    assert_eq!(prg(&mut *m), [16, 17, 14, 15], "power on: first song bank");
+    m.cpu_write(0x8000, 0x13);
+    assert_eq!(prg(&mut *m), [6, 7, 14, 15], "bit 4: base unit bank 3");
+    m.cpu_write(0xc000, 0x02);
+    assert_eq!(prg(&mut *m), [20, 21, 14, 15], "song cartridge bank 2");
+    assert_eq!(m.cpu_read(0x6000, 0xa0), 3, "microphone idle");
+    // Base unit alone: power on shows its last bank.
+    let mut base = board(188, 0, 8, 0);
+    assert_eq!(prg(&mut *base), [14, 15, 14, 15]);
+}
