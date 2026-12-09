@@ -1,6 +1,6 @@
 //! NES controller-port devices.
 
-use crate::ppu::{Ppu, HEIGHT, WIDTH};
+use crate::ppu::{Ppu, DOTS_PER_LINE, HEIGHT, WIDTH};
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,6 +28,31 @@ pub(crate) enum Peripheral {
 }
 
 impl Peripheral {
+    /// A newly plugged-in `device`, at rest.
+    pub(crate) fn new(device: InputDevice) -> Peripheral {
+        match device {
+            InputDevice::Joypad => Peripheral::Joypad,
+            InputDevice::Zapper => Peripheral::Zapper { aim: None, trigger: false },
+            InputDevice::Vaus => Peripheral::Vaus { position: 128, fire: false, shift: 0xff },
+        }
+    }
+
+    /// Aim and trigger of a Zapper (ignored for other devices).
+    pub(crate) fn aim_zapper(&mut self, to: Option<(u8, u8)>, pulled: bool) {
+        if let Self::Zapper { aim, trigger } = self {
+            *aim = to;
+            *trigger = pulled;
+        }
+    }
+
+    /// Knob and button of an Arkanoid controller (ignored for other devices).
+    pub(crate) fn turn_vaus(&mut self, to: u8, pressed: bool) {
+        if let Self::Vaus { position, fire, .. } = self {
+            *position = to;
+            *fire = pressed;
+        }
+    }
+
     pub(crate) fn device(&self) -> InputDevice {
         match self {
             Self::Joypad => InputDevice::Joypad,
@@ -93,7 +118,7 @@ static BRIGHT: LazyLock<[bool; 512]> = LazyLock::new(|| {
 
 fn sees_light((x, y): (u8, u8), line: u32, output_dot: i32, frame: &[u16]) -> bool {
     const RADIUS: i32 = 3;
-    const DOTS_PER_LINE: i32 = 341;
+    let line_dots = DOTS_PER_LINE as i32;
     let (x, y) = (i32::from(x), i32::from(y));
     let line = line as i32;
     if y >= HEIGHT as i32 || line < y - RADIUS || line > y + RADIUS + 20 {
@@ -102,8 +127,8 @@ fn sees_light((x, y): (u8, u8), line: u32, output_dot: i32, frame: &[u16]) -> bo
     for py in (y - RADIUS).max(0)..=(y + RADIUS).min(HEIGHT as i32 - 1) {
         for px in (x - RADIUS).max(0)..=(x + RADIUS).min(WIDTH as i32 - 1) {
             // Negative ages still contain last frame's pixels.
-            let age = (line - py) * DOTS_PER_LINE + output_dot - (px + 1);
-            if (0..=20 * DOTS_PER_LINE).contains(&age)
+            let age = (line - py) * line_dots + output_dot - (px + 1);
+            if (0..=20 * line_dots).contains(&age)
                 && (px - x).pow(2) + (py - y).pow(2) <= RADIUS * RADIUS
                 && BRIGHT[(frame[py as usize * WIDTH + px as usize] & 0x1ff) as usize]
             {

@@ -4,17 +4,17 @@
 
 use crate::nes::Nes;
 
-pub const FLAG_C: u8 = 0x01;
-pub const FLAG_Z: u8 = 0x02;
-pub const FLAG_I: u8 = 0x04;
-pub const FLAG_D: u8 = 0x08;
-pub const FLAG_B: u8 = 0x10;
-pub const FLAG_U: u8 = 0x20;
-pub const FLAG_V: u8 = 0x40;
-pub const FLAG_N: u8 = 0x80;
+pub(crate) const FLAG_C: u8 = 0x01;
+pub(crate) const FLAG_Z: u8 = 0x02;
+pub(crate) const FLAG_I: u8 = 0x04;
+pub(crate) const FLAG_D: u8 = 0x08;
+pub(crate) const FLAG_B: u8 = 0x10;
+pub(crate) const FLAG_U: u8 = 0x20;
+pub(crate) const FLAG_V: u8 = 0x40;
+pub(crate) const FLAG_N: u8 = 0x80;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode {
+pub(crate) enum Mode {
     Imp,
     Acc,
     Imm,
@@ -29,7 +29,6 @@ pub enum Mode {
     AbsXW,
     AbsY,
     AbsYW,
-    Ind,
     IndX,
     IndY,
     IndYW,
@@ -70,6 +69,15 @@ impl Nes {
     fn read_pc_word(&mut self) -> u16 {
         let lo = self.read_pc() as u16;
         let hi = self.read_pc() as u16;
+        (hi << 8) | lo
+    }
+
+    /// Reads the 16-bit pointer stored at zero-page address `z`; the high byte comes from
+    /// `z + 1` wrapped within page zero.
+    #[inline]
+    fn read_zp_ptr(&mut self, z: u8) -> u16 {
+        let lo = self.read(z as u16) as u16;
+        let hi = self.read(z.wrapping_add(1) as u16) as u16;
         (hi << 8) | lo
     }
 
@@ -114,7 +122,7 @@ impl Nes {
                 self.read(z as u16);
                 z.wrapping_add(self.y) as u16
             }
-            Abs | Ind => self.read_pc_word(),
+            Abs => self.read_pc_word(),
             AbsX | AbsXW => {
                 let base = self.read_pc_word();
                 let idx = self.x;
@@ -128,16 +136,11 @@ impl Nes {
             IndX => {
                 let z = self.read_pc();
                 self.read(z as u16);
-                let z = z.wrapping_add(self.x);
-                let lo = self.read(z as u16) as u16;
-                let hi = self.read(z.wrapping_add(1) as u16) as u16;
-                (hi << 8) | lo
+                self.read_zp_ptr(z.wrapping_add(self.x))
             }
             IndY | IndYW => {
                 let z = self.read_pc();
-                let lo = self.read(z as u16) as u16;
-                let hi = self.read(z.wrapping_add(1) as u16) as u16;
-                let base = (hi << 8) | lo;
+                let base = self.read_zp_ptr(z);
                 let idx = self.y;
                 self.indexed(base, idx, mode == IndYW)
             }
@@ -174,19 +177,17 @@ impl Nes {
 
     /// Read-modify-write: read, dummy write of the original value, write of the result.
     #[inline]
-    fn rmw(&mut self, mode: Mode, f: impl FnOnce(&mut Nes, u8) -> u8) -> u8 {
+    fn rmw(&mut self, mode: Mode, f: impl FnOnce(&mut Nes, u8) -> u8) {
         if mode == Acc {
             self.dummy_read();
-            let r = f(self, self.a);
-            self.a = r;
-            return r;
+            self.a = f(self, self.a);
+            return;
         }
         let addr = self.fetch_operand(mode);
         let v = self.read(addr);
         self.write(addr, v);
         let r = f(self, v);
         self.write(addr, r);
-        r
     }
 
     // ------------------------------------------------------------------ ALU
@@ -238,6 +239,18 @@ impl Nes {
         self.set_zn(r);
         r
     }
+    #[inline]
+    fn inc_v(&mut self, v: u8) -> u8 {
+        let r = v.wrapping_add(1);
+        self.set_zn(r);
+        r
+    }
+    #[inline]
+    fn dec_v(&mut self, v: u8) -> u8 {
+        let r = v.wrapping_sub(1);
+        self.set_zn(r);
+        r
+    }
 
     // ------------------------------------------------------------------ control flow
 
@@ -266,21 +279,7 @@ impl Nes {
 
     fn brk(&mut self) {
         self.read_pc(); // padding byte, PC incremented
-        let pc = self.pc;
-        self.push((pc >> 8) as u8);
-        self.push(pc as u8);
-        let flags = self.p | FLAG_B | FLAG_U;
-        let vector = if self.need_nmi {
-            self.need_nmi = false;
-            0xFFFA
-        } else {
-            0xFFFE
-        };
-        self.push(flags);
-        self.p |= FLAG_I;
-        let lo = self.read(vector) as u16;
-        let hi = self.read(vector + 1) as u16;
-        self.pc = (hi << 8) | lo;
+        self.enter_handler(FLAG_B);
         // The first instruction of the handler always runs before an NMI is taken.
         self.prev_need_nmi = false;
     }
@@ -289,6 +288,13 @@ impl Nes {
     pub(crate) fn interrupt(&mut self) {
         self.dummy_read();
         self.dummy_read();
+        self.enter_handler(0);
+    }
+
+    /// Last five cycles shared by BRK, IRQ and NMI: push PC and the flags (with B set to
+    /// `b_flag`), set I and load PC from the vector. The vector is chosen only after both
+    /// PC bytes are pushed, so an NMI arriving by then hijacks a BRK or IRQ.
+    fn enter_handler(&mut self, b_flag: u8) {
         let pc = self.pc;
         self.push((pc >> 8) as u8);
         self.push(pc as u8);
@@ -298,7 +304,7 @@ impl Nes {
         } else {
             0xFFFE
         };
-        self.push((self.p | FLAG_U) & !FLAG_B);
+        self.push((self.p & !FLAG_B) | FLAG_U | b_flag);
         self.p |= FLAG_I;
         let lo = self.read(vector) as u16;
         let hi = self.read(vector + 1) as u16;
@@ -355,9 +361,7 @@ impl Nes {
             AbsYW => (self.read_pc_word(), self.y),
             IndYW => {
                 let z = self.read_pc();
-                let lo = self.read(z as u16) as u16;
-                let hi = self.read(z.wrapping_add(1) as u16) as u16;
-                ((hi << 8) | lo, self.y)
+                (self.read_zp_ptr(z), self.y)
             }
             _ => unreachable!(),
         };
@@ -591,140 +595,18 @@ impl Nes {
             0x2C => self.op_bit(Abs),
 
             // ---------------------------------------------------------------- inc / dec
-            0xE6 => {
-                self.rmw(Zp, |c, v| {
-                    let r = v.wrapping_add(1);
-                    c.set_zn(r);
-                    r
-                });
-            }
-            0xF6 => {
-                self.rmw(ZpX, |c, v| {
-                    let r = v.wrapping_add(1);
-                    c.set_zn(r);
-                    r
-                });
-            }
-            0xEE => {
-                self.rmw(Abs, |c, v| {
-                    let r = v.wrapping_add(1);
-                    c.set_zn(r);
-                    r
-                });
-            }
-            0xFE => {
-                self.rmw(AbsXW, |c, v| {
-                    let r = v.wrapping_add(1);
-                    c.set_zn(r);
-                    r
-                });
-            }
-            0xC6 => {
-                self.rmw(Zp, |c, v| {
-                    let r = v.wrapping_sub(1);
-                    c.set_zn(r);
-                    r
-                });
-            }
-            0xD6 => {
-                self.rmw(ZpX, |c, v| {
-                    let r = v.wrapping_sub(1);
-                    c.set_zn(r);
-                    r
-                });
-            }
-            0xCE => {
-                self.rmw(Abs, |c, v| {
-                    let r = v.wrapping_sub(1);
-                    c.set_zn(r);
-                    r
-                });
-            }
-            0xDE => {
-                self.rmw(AbsXW, |c, v| {
-                    let r = v.wrapping_sub(1);
-                    c.set_zn(r);
-                    r
-                });
-            }
-            0xE8 => self.implied(|c| {
-                c.x = c.x.wrapping_add(1);
-                c.set_zn(c.x)
-            }),
-            0xC8 => self.implied(|c| {
-                c.y = c.y.wrapping_add(1);
-                c.set_zn(c.y)
-            }),
-            0xCA => self.implied(|c| {
-                c.x = c.x.wrapping_sub(1);
-                c.set_zn(c.x)
-            }),
-            0x88 => self.implied(|c| {
-                c.y = c.y.wrapping_sub(1);
-                c.set_zn(c.y)
-            }),
+            0xE6 | 0xF6 | 0xEE | 0xFE => self.rmw(rmw_mode(opcode), Nes::inc_v),
+            0xC6 | 0xD6 | 0xCE | 0xDE => self.rmw(rmw_mode(opcode), Nes::dec_v),
+            0xE8 => self.implied(|c| c.x = c.inc_v(c.x)),
+            0xC8 => self.implied(|c| c.y = c.inc_v(c.y)),
+            0xCA => self.implied(|c| c.x = c.dec_v(c.x)),
+            0x88 => self.implied(|c| c.y = c.dec_v(c.y)),
 
             // ---------------------------------------------------------------- shifts
-            0x0A => {
-                self.rmw(Acc, |c, v| c.asl_v(v));
-            }
-            0x06 => {
-                self.rmw(Zp, |c, v| c.asl_v(v));
-            }
-            0x16 => {
-                self.rmw(ZpX, |c, v| c.asl_v(v));
-            }
-            0x0E => {
-                self.rmw(Abs, |c, v| c.asl_v(v));
-            }
-            0x1E => {
-                self.rmw(AbsXW, |c, v| c.asl_v(v));
-            }
-            0x4A => {
-                self.rmw(Acc, |c, v| c.lsr_v(v));
-            }
-            0x46 => {
-                self.rmw(Zp, |c, v| c.lsr_v(v));
-            }
-            0x56 => {
-                self.rmw(ZpX, |c, v| c.lsr_v(v));
-            }
-            0x4E => {
-                self.rmw(Abs, |c, v| c.lsr_v(v));
-            }
-            0x5E => {
-                self.rmw(AbsXW, |c, v| c.lsr_v(v));
-            }
-            0x2A => {
-                self.rmw(Acc, |c, v| c.rol_v(v));
-            }
-            0x26 => {
-                self.rmw(Zp, |c, v| c.rol_v(v));
-            }
-            0x36 => {
-                self.rmw(ZpX, |c, v| c.rol_v(v));
-            }
-            0x2E => {
-                self.rmw(Abs, |c, v| c.rol_v(v));
-            }
-            0x3E => {
-                self.rmw(AbsXW, |c, v| c.rol_v(v));
-            }
-            0x6A => {
-                self.rmw(Acc, |c, v| c.ror_v(v));
-            }
-            0x66 => {
-                self.rmw(Zp, |c, v| c.ror_v(v));
-            }
-            0x76 => {
-                self.rmw(ZpX, |c, v| c.ror_v(v));
-            }
-            0x6E => {
-                self.rmw(Abs, |c, v| c.ror_v(v));
-            }
-            0x7E => {
-                self.rmw(AbsXW, |c, v| c.ror_v(v));
-            }
+            0x0A | 0x06 | 0x16 | 0x0E | 0x1E => self.rmw(rmw_mode(opcode), Nes::asl_v),
+            0x4A | 0x46 | 0x56 | 0x4E | 0x5E => self.rmw(rmw_mode(opcode), Nes::lsr_v),
+            0x2A | 0x26 | 0x36 | 0x2E | 0x3E => self.rmw(rmw_mode(opcode), Nes::rol_v),
+            0x6A | 0x66 | 0x76 | 0x6E | 0x7E => self.rmw(rmw_mode(opcode), Nes::ror_v),
 
             // ---------------------------------------------------------------- jumps / branches
             0x4C => {
@@ -780,62 +662,44 @@ impl Nes {
             0x8F => self.store(Abs, self.a & self.x),
             0x83 => self.store(IndX, self.a & self.x),
             // SLO = ASL + ORA
-            0x07 | 0x17 | 0x0F | 0x1F | 0x1B | 0x03 | 0x13 => {
-                let m = rmw_mode(opcode);
-                self.rmw(m, |c, v| {
-                    let r = c.asl_v(v);
-                    c.a |= r;
-                    c.set_zn(c.a);
-                    r
-                });
-            }
+            0x07 | 0x17 | 0x0F | 0x1F | 0x1B | 0x03 | 0x13 => self.rmw(rmw_mode(opcode), |c, v| {
+                let r = c.asl_v(v);
+                c.a |= r;
+                c.set_zn(c.a);
+                r
+            }),
             // RLA = ROL + AND
-            0x27 | 0x37 | 0x2F | 0x3F | 0x3B | 0x23 | 0x33 => {
-                let m = rmw_mode(opcode);
-                self.rmw(m, |c, v| {
-                    let r = c.rol_v(v);
-                    c.a &= r;
-                    c.set_zn(c.a);
-                    r
-                });
-            }
+            0x27 | 0x37 | 0x2F | 0x3F | 0x3B | 0x23 | 0x33 => self.rmw(rmw_mode(opcode), |c, v| {
+                let r = c.rol_v(v);
+                c.a &= r;
+                c.set_zn(c.a);
+                r
+            }),
             // SRE = LSR + EOR
-            0x47 | 0x57 | 0x4F | 0x5F | 0x5B | 0x43 | 0x53 => {
-                let m = rmw_mode(opcode);
-                self.rmw(m, |c, v| {
-                    let r = c.lsr_v(v);
-                    c.a ^= r;
-                    c.set_zn(c.a);
-                    r
-                });
-            }
+            0x47 | 0x57 | 0x4F | 0x5F | 0x5B | 0x43 | 0x53 => self.rmw(rmw_mode(opcode), |c, v| {
+                let r = c.lsr_v(v);
+                c.a ^= r;
+                c.set_zn(c.a);
+                r
+            }),
             // RRA = ROR + ADC
-            0x67 | 0x77 | 0x6F | 0x7F | 0x7B | 0x63 | 0x73 => {
-                let m = rmw_mode(opcode);
-                self.rmw(m, |c, v| {
-                    let r = c.ror_v(v);
-                    c.adc_value(r);
-                    r
-                });
-            }
+            0x67 | 0x77 | 0x6F | 0x7F | 0x7B | 0x63 | 0x73 => self.rmw(rmw_mode(opcode), |c, v| {
+                let r = c.ror_v(v);
+                c.adc_value(r);
+                r
+            }),
             // DCP = DEC + CMP
-            0xC7 | 0xD7 | 0xCF | 0xDF | 0xDB | 0xC3 | 0xD3 => {
-                let m = rmw_mode(opcode);
-                self.rmw(m, |c, v| {
-                    let r = v.wrapping_sub(1);
-                    c.compare(c.a, r);
-                    r
-                });
-            }
+            0xC7 | 0xD7 | 0xCF | 0xDF | 0xDB | 0xC3 | 0xD3 => self.rmw(rmw_mode(opcode), |c, v| {
+                let r = c.dec_v(v);
+                c.compare(c.a, r);
+                r
+            }),
             // ISC = INC + SBC
-            0xE7 | 0xF7 | 0xEF | 0xFF | 0xFB | 0xE3 | 0xF3 => {
-                let m = rmw_mode(opcode);
-                self.rmw(m, |c, v| {
-                    let r = v.wrapping_add(1);
-                    c.adc_value(!r);
-                    r
-                });
-            }
+            0xE7 | 0xF7 | 0xEF | 0xFF | 0xFB | 0xE3 | 0xF3 => self.rmw(rmw_mode(opcode), |c, v| {
+                let r = c.inc_v(v);
+                c.adc_value(!r);
+                r
+            }),
             // ANC
             0x0B | 0x2B => {
                 let v = self.load(Imm);
@@ -904,14 +768,16 @@ impl Nes {
     }
 }
 
-/// Addressing mode of the unofficial read-modify-write opcode groups (SLO, RLA, SRE, RRA,
-/// DCP, ISC), which share the same column layout.
+/// Addressing mode of a read-modify-write opcode, from its column (low five bits). The
+/// official ones (ASL, ROL, LSR, ROR, INC, DEC) use columns 0A/06/16/0E/1E; the unofficial
+/// groups (SLO, RLA, SRE, RRA, DCP, ISC) use 07/17/0F/1F plus 1B/03/13.
 fn rmw_mode(opcode: u8) -> Mode {
     match opcode & 0x1F {
-        0x07 => Zp,
-        0x17 => ZpX,
-        0x0F => Abs,
-        0x1F => AbsXW,
+        0x0A => Acc,
+        0x06 | 0x07 => Zp,
+        0x16 | 0x17 => ZpX,
+        0x0E | 0x0F => Abs,
+        0x1E | 0x1F => AbsXW,
         0x1B => AbsYW,
         0x03 => IndX,
         0x13 => IndYW,

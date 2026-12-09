@@ -6,47 +6,23 @@
 //! lines are sampled at the end of each cycle (so the 6502 "poll on the second-to-last
 //! cycle" behavior falls out naturally).
 
-use bincode::Options;
+mod dma;
+mod state;
+
 use nes_cart::{Mapper, RomInfo, Timing};
 
 use crate::apu::{Apu, AudioResampler};
 use crate::controller::{Controller, InputDevice, Peripheral};
 use crate::ppu::Ppu;
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Region {
-    Ntsc,
-    Pal,
-    Dendy,
-}
+pub use crate::apu::Region;
 
-impl Region {
-    pub fn from_timing(t: Timing) -> Region {
-        match t {
-            Timing::Pal => Region::Pal,
-            Timing::Dendy => Region::Dendy,
-            _ => Region::Ntsc,
-        }
-    }
-    pub fn cpu_hz(self) -> f64 {
-        match self {
-            Region::Ntsc => crate::apu::NTSC_CPU_HZ,
-            Region::Pal => crate::apu::PAL_CPU_HZ,
-            Region::Dendy => crate::apu::DENDY_CPU_HZ,
-        }
-    }
-    pub fn frame_rate(self) -> f64 {
-        match self {
-            Region::Ntsc => 60.098_813_897_4,
-            Region::Pal | Region::Dendy => 50.006_978,
-        }
-    }
-    pub(crate) fn apu_region(self) -> crate::apu::Region {
-        match self {
-            Region::Ntsc => crate::apu::Region::Ntsc,
-            Region::Pal => crate::apu::Region::Pal,
-            Region::Dendy => crate::apu::Region::Dendy,
-        }
+/// The console a header asks for. A multi-region game runs as NTSC.
+fn region_for(timing: Timing) -> Region {
+    match timing {
+        Timing::Pal => Region::Pal,
+        Timing::Dendy => Region::Dendy,
+        _ => Region::Ntsc,
     }
 }
 
@@ -75,7 +51,6 @@ macro_rules! define_console {
             // The header named the TV system (NES 2.0, or the iNES PAL bit).
             header_region: bool,
             resampler: Option<AudioResampler>,
-            audio_buf: Vec<f32>,
         }
 
         #[derive(serde::Serialize)]
@@ -99,11 +74,11 @@ macro_rules! define_console {
 define_console! {
     // ---- CPU registers
     pub a: u8,
-    pub x: u8,
-    pub y: u8,
-    pub sp: u8,
+    pub(crate) x: u8,
+    pub(crate) y: u8,
+    pub(crate) sp: u8,
     pub pc: u16,
-    pub p: u8,
+    pub(crate) p: u8,
 
     // ---- interrupt state
     pub(crate) prev_nmi_line: bool,
@@ -123,7 +98,7 @@ define_console! {
     pub(crate) sprite_dma_offset: u8,
 
     // ---- timing
-    pub master_clock: i64,
+    pub(crate) master_clock: i64,
     /// CPU cycles since power-on.
     pub cycle_count: u64,
     start_clocks: i64,
@@ -131,110 +106,22 @@ define_console! {
     ppu_offset: i64,
 
     // ---- devices
-    pub ram: Vec<u8>,
-    pub open_bus: u8,
+    pub(crate) ram: Vec<u8>,
+    pub(crate) open_bus: u8,
     internal_bus: u8,
     pub ppu: Ppu,
     pub apu: Apu,
-    pub controllers: [Controller; 2],
+    pub(crate) controllers: [Controller; 2],
     peripherals: [Peripheral; 2],
     pending_strobe: Option<u8>,
     last_ctrl_read: [u64; 2],
     last_ctrl_value: [u8; 2],
     pub region: Region,
     pub mapper_id: u16,
-    pub submapper: u8,
-}
-
-const STATE_VERSION: u32 = 3;
-
-fn checksum(bytes: &[u8]) -> u32 {
-    let mut crc = nes_cart::rom::Crc32::new();
-    crc.update(bytes);
-    crc.finish()
+    pub(crate) submapper: u8,
 }
 
 impl Nes {
-    /// CNES, little-endian version and ROM CRC, followed by a bincode payload
-    /// (machine, mapper bytes, optional audio history), the framebuffer's NTSC
-    /// line phases, and CRC32 of the preceding payload.
-    pub fn save_state(&self) -> Vec<u8> {
-        let mut data = Vec::new();
-        data.extend_from_slice(b"CNES");
-        data.extend_from_slice(&STATE_VERSION.to_le_bytes());
-        data.extend_from_slice(&self.rom_crc32.to_le_bytes());
-        let mapper = self.cart.save_state();
-        let audio = self.resampler.as_ref().map(AudioResampler::history);
-        bincode::serialize_into(&mut data, &(self.machine_ref(), mapper, audio))
-            .expect("serialize NES");
-        data.extend_from_slice(self.ppu.ntsc_line_phases());
-        data.extend_from_slice(&checksum(&data[12..]).to_le_bytes());
-        data
-    }
-
-    pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
-        if data.len() < 12 || &data[..4] != b"CNES" {
-            return Err("Invalid CNES save-state header".into());
-        }
-        let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
-        if version != 2 && version != STATE_VERSION {
-            return Err(format!(
-                "Unsupported save-state version {version} (expected {STATE_VERSION})"
-            ));
-        }
-        let crc = u32::from_le_bytes(data[8..12].try_into().unwrap());
-        if crc != self.rom_crc32 {
-            return Err(format!(
-                "State belongs to a different ROM ({crc:08X}, expected {:08X})",
-                self.rom_crc32
-            ));
-        }
-        let body = &data[12..];
-        let end = body.len().checked_sub(4).ok_or("Truncated save state")?;
-        let (payload, trailer) = body.split_at(end);
-        if trailer != checksum(payload).to_le_bytes() {
-            return Err("Save-state checksum mismatch or truncated payload".into());
-        }
-
-        let (payload, phases) = if version == 2 {
-            (payload, None)
-        } else {
-            let end = payload.len().checked_sub(crate::HEIGHT).ok_or("Truncated NTSC line phases")?;
-            let (machine, phases) = payload.split_at(end);
-            if phases.iter().any(|&phase| phase >= 12) {
-                return Err("Invalid NTSC line phase".into());
-            }
-            (machine, Some(phases))
-        };
-        let (mut machine, mapper, audio): (MachineState, &[u8], Option<crate::apu::AudioHistory>) =
-            bincode::DefaultOptions::new()
-                .with_fixint_encoding()
-                .with_limit(payload.len() as u64)
-                .deserialize(payload)
-                .map_err(|e| format!("Invalid save-state payload: {e}"))?;
-        if machine.mapper_id != self.mapper_id
-            || machine.submapper != self.submapper
-            || machine.ram.len() != 0x800
-            || machine.ppu.frame_buffer().len() != crate::WIDTH * crate::HEIGHT
-        {
-            return Err("Incompatible console memory or mapper configuration".into());
-        }
-        if let Some(phases) = phases {
-            machine.ppu.line_phases.copy_from_slice(phases);
-        } else {
-            machine.ppu.recover_v2_line_phases();
-        }
-        machine.ppu.guess_previous_line_phases();
-        // The mapper also decodes into a temporary. Nothing after this call can fail.
-        self.cart.load_state(mapper)?;
-        if let Some(r) = &mut self.resampler {
-            r.restore_history(machine.region.cpu_hz(), audio);
-        }
-        self.audio_buf.clear();
-        self.install_machine(machine);
-        Ok(())
-    }
-
     pub fn rom_crc32(&self) -> u32 {
         self.rom_crc32
     }
@@ -277,6 +164,17 @@ impl Nes {
         self.cart.insert_disk(side)
     }
 
+    /// Turn to the next FDS side (after the last, back to the first) and
+    /// return it, or `None` for a cartridge.
+    pub fn flip_disk(&mut self) -> Option<usize> {
+        let sides = self.disk_sides();
+        let next = self.disk_inserted().map_or(0, |side| (side + 1) % sides.max(1));
+        (sides > 0).then(|| {
+            self.insert_disk(Some(next));
+            next
+        })
+    }
+
     /// Swap FDS sides automatically when a game asks for another (default on).
     pub fn set_auto_disk(&mut self, on: bool) {
         self.cart.set_auto_disk(on)
@@ -290,7 +188,7 @@ impl Nes {
     }
 
     pub fn new(info: &RomInfo, cart: Box<dyn Mapper>) -> Nes {
-        let region = Region::from_timing(info.timing);
+        let region = region_for(info.timing);
         let mut nes = Nes {
             a: 0,
             x: 0,
@@ -319,7 +217,7 @@ impl Nes {
             open_bus: 0,
             internal_bus: 0,
             ppu: Ppu::new(region),
-            apu: Apu::new(region.apu_region()),
+            apu: Apu::new(region),
             controllers: [Controller::default(), Controller::default()],
             peripherals: Default::default(),
             pending_strobe: None,
@@ -333,7 +231,6 @@ impl Nes {
             cart,
             rom_crc32: info.crc32,
             resampler: None,
-            audio_buf: Vec::new(),
         };
         nes.set_region(region);
         nes.power_on();
@@ -350,7 +247,7 @@ impl Nes {
         self.start_clocks = s;
         self.end_clocks = e;
         self.ppu.set_region(region);
-        self.apu.set_region(region.apu_region());
+        self.apu.set_region(region);
         if let Some(r) = &mut self.resampler {
             r.set_input_rate(region.cpu_hz());
         }
@@ -441,18 +338,14 @@ impl Nes {
         self.run_irq = (self.apu.irq() || self.cart.irq()) && (self.p & crate::cpu::FLAG_I) == 0;
     }
 
-    fn start_dmc_dma(&mut self) {
-        self.dmc_dma_running = true;
-        self.need_dummy_read = true;
-        self.need_halt = true;
-    }
-
     // ================================================================== CPU-visible access
 
     /// One CPU read cycle (with DMA hijacking and full device clocking).
     #[inline]
     pub(crate) fn read(&mut self, addr: u16) -> u8 {
-        self.process_pending_dma(addr);
+        if self.need_halt || self.apu.dmc_halt_pulse() {
+            self.run_dma(addr);
+        }
         self.start_cycle(true);
         let v = self.bus_read(addr);
         self.end_cycle(true);
@@ -558,91 +451,6 @@ impl Nes {
         }
     }
 
-    // ================================================================== DMA
-
-    /// OAM / DMC DMA, executed when the CPU is about to perform a read cycle.
-    /// Mirrors the behavior documented on nesdev ("DMA") and implemented by Mesen.
-    fn process_pending_dma(&mut self, read_addr: u16) {
-        if !self.need_halt && !self.apu.dmc_halt_pulse() {
-            return;
-        }
-        let enable_internal_reg_reads = (read_addr & 0xFFE0) == 0x4000;
-        let ntsc_input = self.region != Region::Pal;
-        // Halt cycle: the CPU's read is repeated and discarded.
-        self.start_cycle(true);
-        if ntsc_input {
-            self.bus_read(read_addr);
-        }
-        self.end_cycle(true);
-        self.need_halt = false;
-
-        let mut sprite_dma_counter: u16 = 0;
-        let mut sprite_read_addr: u8 = 0;
-        let mut read_value: u8 = 0;
-
-        while self.dmc_dma_running || self.sprite_dma_transfer {
-            let get_cycle = (self.cycle_count & 1) == 1;
-            if get_cycle {
-                if self.dmc_dma_running && !self.need_halt && !self.need_dummy_read {
-                    self.dma_process_cycle();
-                    let a = self.apu.dmc_dma_address();
-                    read_value = self.dma_read(a, enable_internal_reg_reads);
-                    self.end_cycle(true);
-                    self.dmc_dma_running = false;
-                    self.apu.dmc_dma_complete(read_value);
-                } else if self.sprite_dma_transfer {
-                    self.dma_process_cycle();
-                    let a = (self.sprite_dma_offset as u16) << 8 | sprite_read_addr as u16;
-                    read_value = self.dma_read(a, enable_internal_reg_reads);
-                    self.end_cycle(true);
-                    sprite_read_addr = sprite_read_addr.wrapping_add(1);
-                    sprite_dma_counter += 1;
-                } else {
-                    // DMC DMA waiting for its halt/dummy cycle; nothing else to do.
-                    self.dma_process_cycle();
-                    if ntsc_input {
-                        self.bus_read(read_addr);
-                    }
-                    self.end_cycle(true);
-                }
-            } else if self.sprite_dma_transfer && (sprite_dma_counter & 1) == 1 {
-                // OAM DMA write cycle.
-                self.dma_process_cycle();
-                self.bus_write(0x2004, read_value);
-                self.end_cycle(true);
-                sprite_dma_counter += 1;
-                if sprite_dma_counter == 0x200 {
-                    self.sprite_dma_transfer = false;
-                }
-            } else {
-                // Alignment cycle.
-                self.dma_process_cycle();
-                if ntsc_input {
-                    self.bus_read(read_addr);
-                }
-                self.end_cycle(true);
-            }
-        }
-    }
-
-    #[inline]
-    fn dma_process_cycle(&mut self) {
-        // OAM DMA cycles double as the DMC DMA's halt / dummy cycles.
-        if self.need_halt {
-            self.need_halt = false;
-        } else if self.need_dummy_read {
-            self.need_dummy_read = false;
-        }
-        self.start_cycle(true);
-    }
-
-    fn dma_read(&mut self, addr: u16, enable_internal_reg_reads: bool) -> u8 {
-        let internal = 0x4000 | (addr & 0x1F);
-        let controller = matches!(internal, 0x4016 | 0x4017);
-        let select = enable_internal_reg_reads && !(controller && self.region == Region::Pal);
-        self.read_bus(addr, if select { internal } else { 0 })
-    }
-
     // ================================================================== running
 
     pub fn cpu_state(&self) -> CpuState {
@@ -703,28 +511,18 @@ impl Nes {
         if self.device(port) == device {
             return;
         }
-        self.peripherals[port] = match device {
-            InputDevice::Joypad => Peripheral::Joypad,
-            InputDevice::Zapper => Peripheral::Zapper { aim: None, trigger: false },
-            InputDevice::Vaus => Peripheral::Vaus { position: 128, fire: false, shift: 0xff },
-        };
+        self.peripherals[port] = Peripheral::new(device);
         self.last_ctrl_read[port] = self.cycle_count.wrapping_sub(2);
     }
 
     /// Aim in native 256x240 pixels, or off-screen with `None`.
     pub fn set_zapper(&mut self, port: usize, aim: Option<(u8, u8)>, trigger: bool) {
-        if let Peripheral::Zapper { aim: xy, trigger: pulled } = &mut self.peripherals[port & 1] {
-            *xy = aim;
-            *pulled = trigger;
-        }
+        self.peripherals[port & 1].aim_zapper(aim, trigger);
     }
 
     /// Position increases to the right. The NES paddle sends its complement, MSB first.
     pub fn set_vaus(&mut self, port: usize, position: u8, fire: bool) {
-        if let Peripheral::Vaus { position: knob, fire: pressed, .. } = &mut self.peripherals[port & 1] {
-            *knob = position;
-            *pressed = fire;
-        }
+        self.peripherals[port & 1].turn_vaus(position, fire);
     }
 
     // ================================================================== audio
@@ -736,9 +534,8 @@ impl Nes {
     /// Move generated audio samples (mono f32) into `out`.
     pub fn take_audio(&mut self, out: &mut Vec<f32>) {
         if let Some(r) = &mut self.resampler {
-            r.drain(&mut self.audio_buf);
+            r.drain(out);
         }
-        out.append(&mut self.audio_buf);
     }
 
     // ================================================================== battery

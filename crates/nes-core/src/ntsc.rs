@@ -13,9 +13,14 @@ const SCALE: i16 = 4096;
 /// at table construction. Clipping and gamma must wait until after summation.
 type PartialRgb = [i16; 3];
 
+/// Half a PPU dot of every 9-bit pixel at every start phase.
+type HalfTable = [[PartialRgb; 512]; 12];
+
 pub struct NtscFilter {
-    // Indexed by start phase and 9-bit pixel. One entry is half a PPU dot.
-    halves: Vec<PartialRgb>,
+    // blends[shift][phase][pixel]: the half dot decoded at `phase`, averaged
+    // with the same half decoded `shift` carrier steps later (the other field
+    // of a merged pair). Shift 0 is the plain, single-field decode.
+    blends: Vec<Box<HalfTable>>,
     gamma: Box<[u8]>,
 }
 
@@ -27,26 +32,29 @@ impl Default for NtscFilter {
 
 impl NtscFilter {
     pub fn new() -> Self {
-        let mut halves = Vec::with_capacity(12 * 512);
-        for start in 0..12 {
-            for pixel in 0..512 {
-                let (mut y, mut i, mut q) = (0.0, 0.0, 0.0);
-                for offset in 0..4 {
-                    let phase = (start + offset) % 12;
-                    let v = palette::composite_sample(pixel, phase);
-                    let angle = std::f32::consts::PI / 6.0 * phase as f32;
-                    y += v;
-                    i += v * angle.cos();
-                    q += v * angle.sin();
-                }
-                halves
-                    .push(palette::yiq_to_rgb(y, i, q).map(|v| (v * SCALE as f32).round() as i16));
+        let mut halves: Box<HalfTable> = Box::new([[[0; 3]; 512]; 12]);
+        for (start, row) in halves.iter_mut().enumerate() {
+            for (pixel, half) in row.iter_mut().enumerate() {
+                let phases = (0..4).map(|offset| (start as i32 + offset) % 12);
+                *half = palette::demodulate(pixel as u32, phases).map(|v| (v * SCALE as f32).round() as i16);
             }
         }
+        let blends = (0..12)
+            .map(|shift| {
+                let mut table: Box<HalfTable> = Box::new([[[0; 3]; 512]; 12]);
+                for (phase, row) in table.iter_mut().enumerate() {
+                    let (a, b) = (&halves[phase], &halves[(phase + shift) % 12]);
+                    for (pixel, half) in row.iter_mut().enumerate() {
+                        *half = std::array::from_fn(|c| ((i32::from(a[pixel][c]) + i32::from(b[pixel][c])) / 2) as i16);
+                    }
+                }
+                table
+            })
+            .collect();
         let gamma = (0..=SCALE)
             .map(|v| palette::to_byte(v as f32 / SCALE as f32))
             .collect();
-        Self { halves, gamma }
+        Self { blends, gamma }
     }
 
     /// Decode a 256 × 240 frame using the phase of the first sample on each
@@ -90,14 +98,8 @@ impl NtscFilter {
             // Both decodes advance in step, so the other field stays a fixed
             // number of carrier steps away along the whole line.
             let shift = other_phases.map_or(0, |o| (usize::from(o[y]) + 12 - phase) % 12);
-            let half = |phase: usize, pixel: u16| -> PartialRgb {
-                let a = self.half(phase, pixel);
-                if shift == 0 {
-                    return a;
-                }
-                let b = self.half((phase + shift) % 12, pixel);
-                std::array::from_fn(|c| ((i32::from(a[c]) + i32::from(b[c])) / 2) as i16)
-            };
+            let table: &HalfTable = &self.blends[shift];
+            let half = |phase: usize, pixel: u16| table[phase][usize::from(pixel & 0x1ff)];
             // For either output sample the window covers the whole current
             // dot plus the adjacent four samples on its left or right.
             let mut left = half((phase + 8) % 12, row[0]);
@@ -117,11 +119,6 @@ impl NtscFilter {
                 first = right;
             }
         }
-    }
-
-    #[inline]
-    fn half(&self, phase: usize, pixel: u16) -> PartialRgb {
-        self.halves[phase * 512 + usize::from(pixel & 0x1ff)]
     }
 }
 

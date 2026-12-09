@@ -49,16 +49,23 @@ pub(crate) fn to_byte(f: f32) -> u8 {
     (gamma * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-fn color(pixel: u32) -> u32 {
+/// Synchronous YIQ demodulation of `pixel`'s signal summed over the carrier
+/// `phases`, then the linear RGB matrix (gamma comes later, after any sums).
+pub(crate) fn demodulate(pixel: u32, phases: impl IntoIterator<Item = i32>) -> [f32; 3] {
     let (mut y, mut i, mut q) = (0.0f32, 0.0f32, 0.0f32);
-    for p in 0..12 {
+    for p in phases {
         let v = composite_sample(pixel, p);
         let angle = std::f32::consts::PI / 6.0 * p as f32;
         y += v;
         i += v * angle.cos();
         q += v * angle.sin();
     }
-    let [r, g, b] = yiq_to_rgb(y, i, q).map(to_byte);
+    yiq_to_rgb(y, i, q)
+}
+
+/// One whole carrier cycle: the color a pixel shows on a flat field.
+fn color(pixel: u32) -> u32 {
+    let [r, g, b] = demodulate(pixel, 0..12).map(to_byte);
     u32::from_be_bytes([0, r, g, b])
 }
 

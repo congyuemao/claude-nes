@@ -1,0 +1,97 @@
+//! Save states: CNES, little-endian version and ROM CRC, followed by a bincode
+//! payload (machine, mapper bytes, optional audio history), the framebuffer's
+//! NTSC line phases, and CRC32 of the preceding payload.
+//!
+//! Version 2 (before the line phases were saved) still loads: the phases are
+//! then reconstructed from the PPU's state.
+
+use bincode::Options;
+
+use super::{MachineState, Nes};
+use crate::apu::{AudioHistory, AudioResampler};
+
+const STATE_VERSION: u32 = 3;
+
+fn checksum(bytes: &[u8]) -> u32 {
+    let mut crc = nes_cart::rom::Crc32::new();
+    crc.update(bytes);
+    crc.finish()
+}
+
+impl Nes {
+    pub fn save_state(&self) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"CNES");
+        data.extend_from_slice(&STATE_VERSION.to_le_bytes());
+        data.extend_from_slice(&self.rom_crc32.to_le_bytes());
+        let mapper = self.cart.save_state();
+        let audio = self.resampler.as_ref().map(AudioResampler::history);
+        bincode::serialize_into(&mut data, &(self.machine_ref(), mapper, audio))
+            .expect("serialize NES");
+        data.extend_from_slice(self.ppu.ntsc_line_phases());
+        data.extend_from_slice(&checksum(&data[12..]).to_le_bytes());
+        data
+    }
+
+    pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.len() < 12 || &data[..4] != b"CNES" {
+            return Err("Invalid CNES save-state header".into());
+        }
+        let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
+        if version != 2 && version != STATE_VERSION {
+            return Err(format!(
+                "Unsupported save-state version {version} (expected {STATE_VERSION})"
+            ));
+        }
+        let crc = u32::from_le_bytes(data[8..12].try_into().unwrap());
+        if crc != self.rom_crc32 {
+            return Err(format!(
+                "State belongs to a different ROM ({crc:08X}, expected {:08X})",
+                self.rom_crc32
+            ));
+        }
+        let body = &data[12..];
+        let end = body.len().checked_sub(4).ok_or("Truncated save state")?;
+        let (payload, trailer) = body.split_at(end);
+        if trailer != checksum(payload).to_le_bytes() {
+            return Err("Save-state checksum mismatch or truncated payload".into());
+        }
+
+        let (payload, phases) = if version == 2 {
+            (payload, None)
+        } else {
+            let end = payload.len().checked_sub(crate::HEIGHT).ok_or("Truncated NTSC line phases")?;
+            let (machine, phases) = payload.split_at(end);
+            if phases.iter().any(|&phase| phase >= 12) {
+                return Err("Invalid NTSC line phase".into());
+            }
+            (machine, Some(phases))
+        };
+        let (mut machine, mapper, audio): (MachineState, &[u8], Option<AudioHistory>) =
+            bincode::DefaultOptions::new()
+                .with_fixint_encoding()
+                .with_limit(payload.len() as u64)
+                .deserialize(payload)
+                .map_err(|e| format!("Invalid save-state payload: {e}"))?;
+        if machine.mapper_id != self.mapper_id
+            || machine.submapper != self.submapper
+            || machine.ram.len() != 0x800
+            || machine.ppu.frame_buffer().len() != crate::WIDTH * crate::HEIGHT
+        {
+            return Err("Incompatible console memory or mapper configuration".into());
+        }
+        if let Some(phases) = phases {
+            machine.ppu.line_phases.copy_from_slice(phases);
+        } else {
+            machine.ppu.recover_v2_line_phases();
+        }
+        machine.ppu.guess_previous_line_phases();
+        // The mapper also decodes into a temporary. Nothing after this call can fail.
+        self.cart.load_state(mapper)?;
+        if let Some(r) = &mut self.resampler {
+            r.restore_history(machine.region.cpu_hz(), audio);
+        }
+        self.install_machine(machine);
+        Ok(())
+    }
+}
