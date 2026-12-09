@@ -11,7 +11,7 @@ use nes_core::Nes;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  nes-headless statetest <rom> <frames>\n  nes-headless nestest <nestest.nes> <nestest.log>\n  nes-headless run <rom> [--frames N] [--png out.png]\n  nes-headless shot <rom> <frames> <out.png> [--ntsc] [--input SCRIPT]\n  nes-headless suite <suite.txt> [--json out.json] [--md out.md]\n  nes-headless scan <dir> [--frames N] [--json out.json]"
+        "usage:\n  nes-headless statetest <rom> <frames>\n  nes-headless nestest <nestest.nes> <nestest.log>\n  nes-headless run <rom> [--frames N] [--png out.png]\n  nes-headless shot <rom> <frames> <out.png> [--ntsc] [--input SCRIPT]\n  nes-headless suite <suite.txt> [--json out.json] [--md out.md]\n  nes-headless scan <dir> [--frames N] [--input SCRIPT] [--shots DIR] [--json out.json]"
     );
     ExitCode::from(2)
 }
@@ -172,11 +172,53 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        "scan" if args.len() >= 2 => runner::scan_dir(
-            std::path::Path::new(&args[1]),
-            flag_value(&args, "--frames").and_then(|s| s.parse().ok()).unwrap_or(600),
-            flag_value(&args, "--json").as_deref(),
-        ),
+        "trace" if args.len() >= 3 => {
+            // Debug aid: run a ROM and print the last instructions before a CPU jam
+            // or the end of the run, with the opcode bytes and registers.
+            let data = std::fs::read(&args[1]).expect("read rom");
+            let mut nes = Nes::from_rom(&data).expect("load");
+            let frames: u64 = args[2].parse().unwrap_or(60);
+            let keep: usize = flag_value(&args, "--last").and_then(|s| s.parse().ok()).unwrap_or(64);
+            let script = flag_value(&args, "--input").map(|s| runner::parse_input(&s)).unwrap_or_default();
+            runner::prepare_devices(&mut nes, &script);
+            let mut ring = std::collections::VecDeque::with_capacity(keep);
+            let start = nes.ppu.frame_count;
+            let mut applied = u64::MAX;
+            while nes.ppu.frame_count - start < frames && !nes.jammed {
+                let f = nes.ppu.frame_count - start;
+                if f != applied {
+                    runner::apply_input(&mut nes, &script, f as u32);
+                    applied = f;
+                }
+                let s = nes.cpu_state();
+                let ops = [nes.peek(s.pc), nes.peek(s.pc.wrapping_add(1)), nes.peek(s.pc.wrapping_add(2))];
+                if ring.len() == keep {
+                    ring.pop_front();
+                }
+                ring.push_back((s, ops));
+                nes.step();
+            }
+            for (s, o) in ring {
+                println!(
+                    "{:04X}  {:02X} {:02X} {:02X}  A:{:02X} X:{:02X} Y:{:02X} P:{:02X} SP:{:02X} CYC:{}",
+                    s.pc, o[0], o[1], o[2], s.a, s.x, s.y, s.p, s.sp, s.cycles
+                );
+            }
+            println!("jammed={} frames={}", nes.jammed, nes.ppu.frame_count - start);
+            ExitCode::SUCCESS
+        }
+        "scan" if args.len() >= 2 => {
+            let (json, input, shots) = (flag_value(&args, "--json"), flag_value(&args, "--input"), flag_value(&args, "--shots"));
+            runner::scan_dir(
+                std::path::Path::new(&args[1]),
+                &runner::ScanOptions {
+                    frames: flag_value(&args, "--frames").and_then(|s| s.parse().ok()).unwrap_or(600),
+                    json: json.as_deref(),
+                    input: input.as_deref(),
+                    shots: shots.as_deref(),
+                },
+            )
+        }
         _ => usage(),
     }
 }

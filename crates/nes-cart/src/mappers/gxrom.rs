@@ -11,10 +11,19 @@ pub(super) fn new(info: &RomInfo) -> Discrete {
         });
         cart.base.prg_ram_enabled = false;
         cart
-    } else {
+    } else if info.nes2 {
         Discrete::new(info, "GxROM", |base, addr, value| {
             if addr >= 0x8000 {
                 banks(base, base.bus_conflict(addr, value));
+            }
+        })
+    } else {
+        // iNES 1.0 images skip the bus conflict, as FCEUX does: translations made
+        // on such emulators write bank numbers that the ROM byte would mask.
+        // Licensed games avoid conflicts, so they behave the same either way.
+        Discrete::new(info, "GxROM", |base, addr, value| {
+            if addr >= 0x8000 {
+                banks(base, value);
             }
         })
     }

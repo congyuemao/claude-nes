@@ -357,3 +357,67 @@ fn dxrom_masks_bank_lines_and_ignores_mmc3_controls() {
     bank(&mut *fixed, 6, 3);
     assert_eq!(prg(&mut *fixed), [0, 1, 2, 3]);
 }
+
+/// An iNES 1.0 (not NES 2.0) mapper 4 image with CHR RAM and a battery.
+fn ines1_mmc3(prg_16k: u8) -> Box<dyn Mapper> {
+    let mut img = image(4, 0, prg_16k, 0);
+    img[6] |= 2;
+    img[7] &= 0xf0;
+    img[8..16].fill(0);
+    create(&parse(&img).unwrap()).unwrap()
+}
+
+#[test]
+fn ines1_mmc3_gets_the_chinese_translation_compatibility_behaviour() {
+    let mut m = ines1_mmc3(64); // 1 MiB PRG
+    // $A001 is ignored: the RAM stays on and writable after "disable" and "protect".
+    m.cpu_write(0xa001, 0x40);
+    m.cpu_write(0x6000, 0x5a);
+    assert_eq!(m.cpu_read(0x6000, 0), 0x5a);
+    // 4 KiB of extra RAM at $5000-$5FFF, outside the battery-backed 8 KiB.
+    m.cpu_write(0x5c42, 0xa5);
+    assert_eq!(m.cpu_read(0x5c42, 0), 0xa5);
+    assert_eq!(m.battery_ram().map(<[u8]>::len), Some(0x2000));
+    // Bit 2 of $5000 moves the switchable banks to the upper 512 KiB; the fixed ones stay last.
+    bank(&mut *m, 6, 3);
+    bank(&mut *m, 7, 5);
+    assert_eq!(prg(&mut *m), [3, 5, 126, 127]);
+    m.cpu_write(0x5000, 4);
+    assert_eq!(prg(&mut *m), [67, 69, 126, 127]);
+    // Full 8-bit bank numbers also reach the upper half.
+    m.cpu_write(0x5000, 0);
+    bank(&mut *m, 6, 0x50);
+    assert_eq!(prg(&mut *m)[0], 0x50);
+    // The extra RAM and the register survive a save state.
+    m.cpu_write(0x5000, 4);
+    let state = m.save_state();
+    m.cpu_write(0x5c42, 0);
+    m.cpu_write(0x5000, 0);
+    m.load_state(&state).unwrap();
+    assert_eq!((m.cpu_read(0x5c42, 0), prg(&mut *m)[1]), (0xa5, 69));
+}
+
+#[test]
+fn ines1_mmc3_compatibility_leaves_512k_and_smaller_banking_alone() {
+    let mut m = ines1_mmc3(32); // 512 KiB PRG
+    bank(&mut *m, 6, 0x45); // the real chip ignores the top two bits
+    m.cpu_write(0x5000, 4);
+    assert_eq!(prg(&mut *m), [5, 1, 62, 63]);
+}
+
+#[test]
+fn nes2_mmc3_keeps_the_real_chips_ram_protection_and_open_bus() {
+    let mut img = image(4, 0, 64, 0);
+    img[10] = 7; // 8 KiB PRG RAM
+    let mut m = create(&parse(&img).unwrap()).unwrap();
+    m.cpu_write(0xa001, 0x80);
+    m.cpu_write(0x6000, 0x5a);
+    assert_eq!(m.cpu_read(0x6000, 0xee), 0x5a);
+    m.cpu_write(0xa001, 0x00);
+    assert_eq!(m.cpu_read(0x6000, 0xee), 0xee);
+    m.cpu_write(0x5c42, 0xa5);
+    assert_eq!(m.cpu_read(0x5c42, 0xee), 0xee);
+    bank(&mut *m, 6, 3);
+    m.cpu_write(0x5000, 4);
+    assert_eq!(prg(&mut *m)[0], 3);
+}

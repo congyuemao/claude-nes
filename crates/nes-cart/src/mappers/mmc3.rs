@@ -80,7 +80,20 @@ pub(super) struct Mmc3 {
     chr_ram: Vec<u8>,
     mmc6_protect: u8,
     irq: ScanlineIrq,
+    /// iNES 1.0 mapper 4 images get the compatibility behaviour that Chinese
+    /// translations and hacks expect: the $A001 RAM enable and write-protect bits
+    /// are ignored, as FCEUX does; 4 KiB of extra RAM answers at $5000-$5FFF
+    /// (stored after the 8 KiB at $6000, outside the battery-backed part); and
+    /// bit 2 of a write to $5000 selects the upper 512 KiB for the two
+    /// switchable PRG banks (kept in `outer`), which the 1 MiB RPG translations use.
+    /// NES 2.0 images keep the real chip's behaviour. Derived from the header,
+    /// so it is not part of save states.
+    #[serde(skip)]
+    ram_always_on: bool,
 }
+
+/// Size of the compatibility RAM at $5000-$5FFF (see `Mmc3::ram_always_on`).
+const EXTRA_RAM: usize = 0x1000;
 
 impl Mmc3 {
     const POWER_ON_BANKS: [u8; 8] = [0, 2, 4, 5, 6, 7, 0, 1];
@@ -98,7 +111,11 @@ impl Mmc3 {
             (76 | 88 | 95 | 154 | 206, _) => Board::Dxrom,
             _ => Board::Mmc3,
         };
+        let ram_always_on = info.mapper == 4 && board == Board::Mmc3 && !info.nes2;
         let mut base = CartBase::new(info);
+        if ram_always_on {
+            base.prg_ram.resize(0x2000 + EXTRA_RAM, 0);
+        }
         if board == Board::Mmc6 {
             if let Some(trainer) = &info.trainer {
                 base.prg_ram[..0x200].copy_from_slice(trainer);
@@ -107,6 +124,7 @@ impl Mmc3 {
         }
         base.prg_ram_enabled = match board {
             Board::Dxrom => info.battery || (info.nes2 && info.total_prg_ram() != 0),
+            Board::Mmc3 => ram_always_on,
             _ => false,
         };
         let mut cart = Self {
@@ -122,6 +140,7 @@ impl Mmc3 {
                 Vec::new()
             },
             mmc6_protect: 0,
+            ram_always_on,
             irq: ScanlineIrq {
                 // MMC3A (NEC) and MMC6 share the "old" IRQ behaviour (mmc3_test 6-MMC6).
                 nec: info.mapper == 4 && matches!(info.submapper, 1 | 4),
@@ -151,9 +170,10 @@ impl Mmc3 {
                 Board::NesQj => (isize::from(self.outer & 1) << 4, 15),
                 _ => (0, -1),
             };
+            let upper = if self.ram_always_on && self.outer & 4 != 0 { 64 } else { 0 };
             for (slot, bank) in [
-                (swap, r[6] as isize),
-                (1, r[7] as isize),
+                (swap, r[6] as isize | upper),
+                (1, r[7] as isize | upper),
                 (swap ^ 2, -2),
                 (3, -1),
             ] {
@@ -218,6 +238,9 @@ impl Mmc3 {
         let index = (self.select & 7) as usize;
         let mask = match (self.board, index) {
             (Board::Dxrom, 6 | 7) => 0x0f,
+            // Boards with more than 512 KiB of PRG (Chinese MMC3 clones, as
+            // FCEUX and Mesen emulate them) decode all 8 bank bits.
+            (Board::Mmc3, 6 | 7) if self.base.prg_rom.len() > 0x80000 => 0xff,
             (Board::Dxrom, _) | (_, 6 | 7) => 0x3f,
             _ => 0xff,
         };
@@ -230,10 +253,19 @@ impl Mmc3 {
             if self.select & 0x20 != 0 {
                 self.mmc6_protect = value;
             }
-        } else {
+        } else if !self.ram_always_on {
             self.base.prg_ram_enabled = value & 0x80 != 0;
             self.base.prg_ram_writable = value & 0x40 == 0;
         }
+    }
+
+    fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
+        self.ram_always_on = live.ram_always_on;
+        if self.ram_always_on {
+            self.base.prg_ram_enabled = true;
+            self.base.prg_ram_writable = true;
+        }
+        Ok(())
     }
 
     fn mmc6_permissions(&self, addr: u16) -> u8 {
@@ -242,6 +274,9 @@ impl Mmc3 {
     }
 
     fn read_cpu(&self, addr: u16, open_bus: u8) -> u8 {
+        if self.ram_always_on && (0x5000..0x6000).contains(&addr) {
+            return self.base.prg_ram[0x2000 + (addr as usize & 0xfff)];
+        }
         if matches!(self.base.mapper_id, 37 | 47 | 189) && addr < 0x8000 {
             return open_bus;
         }
@@ -280,7 +315,22 @@ impl Mmc3 {
 }
 
 impl Mapper for Mmc3 {
-    crate::mapper::impl_mapper_state!();
+    fn save_state(&self) -> Vec<u8> {
+        crate::mapper::encode(self, &self.base)
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        let (mut saved, chr_ram): (Self, _) = crate::mapper::decode(data)?;
+        // Quick saves made before the $5000 RAM existed lack its 4 KiB.
+        if self.ram_always_on && saved.base.prg_ram.len() + EXTRA_RAM == self.base.prg_ram.len() {
+            saved.base.prg_ram.resize(self.base.prg_ram.len(), 0);
+        }
+        saved.base.check_memory(&self.base, &chr_ram)?;
+        saved.restore_resources(self)?;
+        saved.base.attach_memory(&mut self.base, chr_ram);
+        *self = saved;
+        Ok(())
+    }
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -336,6 +386,13 @@ impl Mapper for Mmc3 {
             0x6000..=0x7fff if self.board == Board::Mmc6 => {
                 if addr >= 0x7000 && self.mmc6_permissions(addr) == 3 {
                     self.base.prg_ram[addr as usize & 0x3ff] = value;
+                }
+            }
+            0x5000..=0x5fff if self.ram_always_on => {
+                self.base.prg_ram[0x2000 + (addr as usize & 0xfff)] = value;
+                if addr == 0x5000 {
+                    self.outer = value;
+                    self.sync_banks();
                 }
             }
             0x6000..=0x7fff => self.base.write_prg_ram(addr, value),
@@ -422,7 +479,7 @@ impl Mapper for Mmc3 {
         };
         self.mmc6_protect = 0;
         if self.board != Board::Dxrom {
-            self.base.prg_ram_enabled = false;
+            self.base.prg_ram_enabled = self.ram_always_on;
             self.base.prg_ram_writable = true;
         }
         self.base.set_mirroring(self.base.header_mirroring);

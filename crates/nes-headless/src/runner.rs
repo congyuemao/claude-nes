@@ -573,7 +573,7 @@ pub fn save_png(nes: &Nes, path: &str) -> std::io::Result<()> {
 
 /// One scripted input change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Input {
+pub enum Input {
     /// Standard controller 1 buttons.
     Pad(u8),
     /// Arkanoid (Vaus) controller: port, knob position, fire button.
@@ -583,7 +583,7 @@ enum Input {
 /// Input script: "frame=VALUE;frame=VALUE". VALUE is either controller-1
 /// buttons from A B S(elect) T(start) U D L R, or "K<port>:<knob>[F]" for an
 /// Arkanoid controller (knob 0-255, F = fire held).
-fn parse_input(script: &str) -> Vec<(u32, Input)> {
+pub fn parse_input(script: &str) -> Vec<(u32, Input)> {
     let mut v = Vec::new();
     for part in script.split(';') {
         let mut it = part.splitn(2, '=');
@@ -622,7 +622,7 @@ fn parse_input(script: &str) -> Vec<(u32, Input)> {
 }
 
 /// Plug in the Arkanoid controller on every port the script turns its knob on.
-fn prepare_devices(nes: &mut Nes, script: &[(u32, Input)]) {
+pub fn prepare_devices(nes: &mut Nes, script: &[(u32, Input)]) {
     for &(_, i) in script {
         if let Input::Knob(port, ..) = i {
             nes.set_device(port, nes_core::InputDevice::Vaus);
@@ -631,7 +631,7 @@ fn prepare_devices(nes: &mut Nes, script: &[(u32, Input)]) {
 }
 
 /// Apply the latest scripted state of each device at `frame`.
-fn apply_input(nes: &mut Nes, script: &[(u32, Input)], frame: u32) {
+pub fn apply_input(nes: &mut Nes, script: &[(u32, Input)], frame: u32) {
     let latest = |pick: &dyn Fn(Input) -> bool| script.iter().rev().find(|(sf, i)| *sf <= frame && pick(*i)).map(|x| x.1);
     if let Some(Input::Pad(b)) = latest(&|i| matches!(i, Input::Pad(_))) {
         nes.set_buttons(0, b);
@@ -837,95 +837,150 @@ pub fn run_suite(suite: &Path, json: Option<&str>, md: Option<&str>, filter: Opt
 
 // ====================================================================== ROM scans
 
-pub fn scan_dir(dir: &Path, frames: u32, json: Option<&str>) -> ExitCode {
+/// Options for `scan`.
+pub struct ScanOptions<'a> {
+    pub frames: u32,
+    pub json: Option<&'a str>,
+    /// Input script applied to every ROM, e.g. tapping Start to get past title screens.
+    pub input: Option<&'a str>,
+    /// Directory for a PNG of each ROM's last frame, named by its index in the listing.
+    pub shots: Option<&'a str>,
+}
+
+struct ScanRow {
+    name: String,
+    mapper: i32,
+    verdict: &'static str,
+    detail: String,
+}
+
+/// Runs every ROM under `dir` (any file with a .nes extension or an iNES
+/// header), several at a time, and reports which ones start and draw a picture.
+pub fn scan_dir(dir: &Path, opts: &ScanOptions) -> ExitCode {
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, Mutex};
     let mut files = Vec::new();
     collect_roms(dir, &mut files);
     files.sort();
+    let script = opts.input.map(parse_input).unwrap_or_default();
+    if let Some(d) = opts.shots {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(files.len().max(1));
+    let next = AtomicUsize::new(0);
+    let rows: Vec<Mutex<Option<ScanRow>>> = files.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= files.len() {
+                    break;
+                }
+                let row = scan_one(dir, &files[i], i, &script, opts);
+                *rows[i].lock().unwrap() = Some(row);
+            });
+        }
+    });
     let mut lines = Vec::new();
     let (mut ok, mut unsupported, mut bad) = (0, 0, 0);
-    for f in &files {
-        let data = match std::fs::read(f) {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-        let header = nes_cart::parse_rom(&data);
-        let mapper = header.as_ref().map(|h| h.mapper as i32).unwrap_or(-1);
-        let verdict;
-        let mut detail = String::new();
-        match Nes::from_rom(&data) {
-            Err(e) => {
-                if e.contains("unsupported mapper") {
-                    unsupported += 1;
-                    verdict = "unsupported";
-                } else {
-                    bad += 1;
-                    verdict = "bad-rom";
-                }
-                detail = e;
-            }
-            Ok(mut nes) => {
-                let mut changes = 0;
-                let mut prev: Vec<u16> = Vec::new();
-                for i in 0..frames {
-                    nes.run_frame();
-                    if nes.jammed {
-                        break;
-                    }
-                    if i % 30 == 0 {
-                        let cur = nes.frame_buffer().to_vec();
-                        if cur != prev {
-                            changes += 1;
-                        }
-                        prev = cur;
-                    }
-                }
-                let colors = {
-                    let mut seen = [false; 512];
-                    let mut n = 0;
-                    for &c in nes.frame_buffer() {
-                        if !seen[c as usize & 0x1FF] {
-                            seen[c as usize & 0x1FF] = true;
-                            n += 1;
-                        }
-                    }
-                    n
-                };
-                verdict = if nes.jammed {
-                    "cpu-jam"
-                } else if colors <= 1 {
-                    "blank-screen"
-                } else {
-                    ok += 1;
-                    "runs"
-                };
-                detail = format!("colors={colors} screen_changes={changes} pc={:04X}", nes.pc);
-            }
+    for (i, row) in rows.into_iter().enumerate() {
+        let Some(r) = row.into_inner().unwrap() else { continue };
+        match r.verdict {
+            "runs" => ok += 1,
+            "unsupported" => unsupported += 1,
+            "bad-rom" => bad += 1,
+            _ => {}
         }
-        let name = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
-        println!("{verdict:<12} mapper={mapper:<4} {name}  {detail}");
+        println!("{i:03} {:<12} mapper={:<4} {}  {}", r.verdict, r.mapper, r.name, r.detail);
         lines.push(format!(
-            "    {{\"rom\": \"{}\", \"mapper\": {mapper}, \"verdict\": \"{verdict}\", \"detail\": \"{}\"}}",
-            json_escape(&name),
-            json_escape(&detail)
+            "    {{\"index\": {i}, \"rom\": \"{}\", \"mapper\": {}, \"verdict\": \"{}\", \"detail\": \"{}\"}}",
+            json_escape(&r.name),
+            r.mapper,
+            r.verdict,
+            json_escape(&r.detail)
         ));
     }
-    println!("\n{} ROMs: {ok} run, {unsupported} unsupported mapper, {bad} bad image, {} other problems", files.len(), files.len() - ok - unsupported - bad);
-    if let Some(j) = json {
+    println!(
+        "\n{} ROMs: {ok} run, {unsupported} unsupported mapper, {bad} bad image, {} other problems",
+        files.len(),
+        files.len() - ok - unsupported - bad
+    );
+    if let Some(j) = opts.json {
         let s = format!("{{\n  \"roms\": [\n{}\n  ]\n}}\n", lines.join(",\n"));
         let _ = std::fs::write(j, s);
     }
     ExitCode::SUCCESS
 }
 
+fn scan_one(dir: &Path, f: &Path, index: usize, script: &[(u32, Input)], opts: &ScanOptions) -> ScanRow {
+    let name = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
+    let data = match std::fs::read(f) {
+        Ok(d) => d,
+        Err(e) => return ScanRow { name, mapper: -1, verdict: "bad-rom", detail: e.to_string() },
+    };
+    let mapper = nes_cart::parse_rom(&data).map(|h| h.mapper as i32).unwrap_or(-1);
+    let mut nes = match Nes::from_rom(&data) {
+        Ok(n) => n,
+        Err(e) => {
+            let verdict = if e.contains("unsupported mapper") { "unsupported" } else { "bad-rom" };
+            return ScanRow { name, mapper, verdict, detail: e };
+        }
+    };
+    prepare_devices(&mut nes, script);
+    let mut changes = 0;
+    let mut prev: Vec<u16> = Vec::new();
+    for i in 0..opts.frames {
+        apply_input(&mut nes, script, i);
+        nes.run_frame();
+        if nes.jammed {
+            break;
+        }
+        if i % 30 == 0 {
+            let cur = nes.frame_buffer().to_vec();
+            if cur != prev {
+                changes += 1;
+            }
+            prev = cur;
+        }
+    }
+    let mut seen = [false; 512];
+    let mut colors = 0;
+    for &c in nes.frame_buffer() {
+        if !seen[c as usize & 0x1FF] {
+            seen[c as usize & 0x1FF] = true;
+            colors += 1;
+        }
+    }
+    let verdict = if nes.jammed {
+        "cpu-jam"
+    } else if colors <= 1 {
+        "blank-screen"
+    } else {
+        "runs"
+    };
+    if let Some(d) = opts.shots {
+        let _ = save_png(&nes, &format!("{d}/{index:03}.png"));
+    }
+    ScanRow { name, mapper, verdict, detail: format!("colors={colors} screen_changes={changes} pc={:04X}", nes.pc) }
+}
+
 fn collect_roms(dir: &Path, out: &mut Vec<PathBuf>) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for e in rd.flatten() {
             let p = e.path();
+            if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+                continue;
+            }
             if p.is_dir() {
                 collect_roms(&p, out);
-            } else if p.extension().map(|x| x.eq_ignore_ascii_case("nes")).unwrap_or(false) {
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("nes")) || has_ines_magic(&p) {
                 out.push(p);
             }
         }
     }
+}
+
+fn has_ines_magic(p: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && &magic == b"NES\x1a"
 }
