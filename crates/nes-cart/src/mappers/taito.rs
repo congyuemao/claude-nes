@@ -4,6 +4,12 @@ use crate::{CartBase, Mapper, NtSource, RomInfo};
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Tc0190 {
     base: CartBase,
+    /// A mapper 33 image that writes the IRQ or mirroring registers at
+    /// `$C000-$FFFF` is a TC0690 (mapper 48) with a mislabeled iNES header:
+    /// the TC0190 has nothing there. Not saved; the next such write
+    /// restores it.
+    #[serde(skip)]
+    upgraded: bool,
     edge: A12,
     latch: u8,
     count: u8,
@@ -19,6 +25,7 @@ impl Tc0190 {
         base.prg_ram_enabled = i.nes2 || i.battery;
         Self {
             base,
+            upgraded: false,
             edge: Default::default(),
             latch: 0,
             count: 0,
@@ -29,6 +36,12 @@ impl Tc0190 {
         }
     }
 }
+impl Tc0190 {
+    fn tc0690(&self) -> bool {
+        self.base.mapper_id == 48 || self.upgraded
+    }
+}
+
 impl Mapper for Tc0190 {
     crate::mapper::impl_mapper_state!();
 
@@ -39,10 +52,10 @@ impl Mapper for Tc0190 {
         &mut self.base
     }
     fn name(&self) -> &'static str {
-        if self.base.mapper_id == 33 {
-            "Taito TC0190"
-        } else {
+        if self.tc0690() {
             "Taito TC0690"
+        } else {
+            "Taito TC0190"
         }
     }
     fn cpu_write(&mut self, a: u16, v: u8) {
@@ -52,16 +65,19 @@ impl Mapper for Tc0190 {
             }
             return;
         }
+        if a >= 0xc000 {
+            self.upgraded = true;
+        }
         match a & 0xe003 {
             0x8000 | 0x8001 => {
                 self.base.set_prg_8k((a & 1) as usize, (v & 63) as isize);
-                if self.base.mapper_id == 33 && a & 1 == 0 {
+                if !self.tc0690() && a & 1 == 0 {
                     self.base.set_mirroring(hv_mirroring(v >> 6));
                 }
             }
             0x8002 | 0x8003 => self.base.set_chr_2k((a & 1) as usize, v as isize),
             0xa000..=0xa003 => self.base.set_chr_1k(4 + (a & 3) as usize, v as isize),
-            _ if self.base.mapper_id == 33 => {}
+            _ if !self.tc0690() => {}
             0xc000 => self.latch = !v,
             0xc001 => {
                 self.reload = true;
@@ -88,7 +104,7 @@ impl Mapper for Tc0190 {
         }
     }
     fn ppu_bus_address(&mut self, a: u16) {
-        if self.base.mapper_id == 48 && self.edge.address(a, 3) {
+        if self.tc0690() && self.edge.address(a, 3) {
             self.count = if self.reload || self.count == 0 {
                 self.latch
             } else {

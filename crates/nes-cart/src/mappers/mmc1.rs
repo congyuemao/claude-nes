@@ -50,6 +50,12 @@ pub(super) struct Mmc1 {
     chr_controls_cpu: bool,
     snrom: bool,
     event: Option<EventTimer>,
+    /// The MMC1B's `$E000` bit 4 switches PRG RAM off, to protect battery
+    /// saves; the earlier MMC1A has no such switch, and some of its games
+    /// write the bit set. iNES 1.0 cannot name the revision, so there the
+    /// switch is honoured only on boards with a battery.
+    #[serde(skip)]
+    ram_switch: bool,
 }
 
 impl Mmc1 {
@@ -77,6 +83,7 @@ impl Mmc1 {
             chr_controls_cpu,
             snrom,
             event: event.then(EventTimer::default),
+            ram_switch: info.nes2 || info.battery,
         };
         board.sync();
         board
@@ -117,7 +124,13 @@ impl Mmc1 {
             (pins >> 3) & 1 // SOROM
         };
         self.base.set_prg_ram_8k(ram_bank as usize);
-        self.base.prg_ram_enabled = self.prg & 0x10 == 0 && !(self.snrom && pins & 0x10 != 0);
+        let switch_off = self.prg & 0x10 != 0 && self.ram_switch;
+        self.base.prg_ram_enabled = !switch_off && !(self.snrom && pins & 0x10 != 0);
+    }
+
+    fn keep_wiring(&mut self, live: &mut Self) -> Result<(), String> {
+        self.ram_switch = live.ram_switch;
+        Ok(())
     }
 
     fn map_prg(&mut self, first: u8, mask: u8, last: isize) {
@@ -151,7 +164,7 @@ impl Mmc1 {
 }
 
 impl Mapper for Mmc1 {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(keep_wiring);
 
     fn base(&self) -> &CartBase {
         &self.base
