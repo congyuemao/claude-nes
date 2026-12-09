@@ -70,6 +70,8 @@ macro_rules! define_console {
             $( $(#[$attr])* $vis $field: $ty, )*
             pub cart: Box<dyn Mapper>,
             rom_crc32: u32,
+            // The cart's BIOS hook address (FDS disk header check).
+            bios_hook: Option<u16>,
             resampler: Option<AudioResampler>,
             audio_buf: Vec<f32>,
         }
@@ -241,6 +243,40 @@ impl Nes {
         Ok(Nes::new(&info, mapper))
     }
 
+    /// Build a Famicom with the Disk System: `image` is an `.fds` file,
+    /// `bios` the 8 KiB RAM adapter BIOS (disksys.rom).
+    pub fn from_disk(image: &[u8], bios: &[u8]) -> Result<Nes, String> {
+        let (info, mapper) = nes_cart::fds::load(image, bios)?;
+        Ok(Nes::new(&info, mapper))
+    }
+
+    /// FDS sides (0 for a cartridge).
+    pub fn disk_sides(&self) -> usize {
+        self.cart.disk_sides()
+    }
+
+    /// The FDS side in the drive (or on its way in).
+    pub fn disk_inserted(&self) -> Option<usize> {
+        self.cart.disk_inserted()
+    }
+
+    /// Eject the disk and insert `side` (`None`: leave it out).
+    pub fn insert_disk(&mut self, side: Option<usize>) {
+        self.cart.insert_disk(side)
+    }
+
+    /// Swap FDS sides automatically when a game asks for another (default on).
+    pub fn set_auto_disk(&mut self, on: bool) {
+        self.cart.set_auto_disk(on)
+    }
+
+    fn run_bios_hook(&mut self) {
+        // The FDS BIOS check takes a pointer to the expected header in $00/$01.
+        let at = u16::from_le_bytes([self.ram[0], self.ram[1]]);
+        let request = std::array::from_fn(|i| self.peek(at.wrapping_add(i as u16)));
+        self.cart.bios_hook(&request);
+    }
+
     pub fn new(info: &RomInfo, cart: Box<dyn Mapper>) -> Nes {
         let region = Region::from_timing(info.timing);
         let mut nes = Nes {
@@ -280,6 +316,7 @@ impl Nes {
             region,
             mapper_id: info.mapper,
             submapper: info.submapper,
+            bios_hook: cart.bios_hook_address(),
             cart,
             rom_crc32: info.crc32,
             resampler: None,
@@ -471,7 +508,9 @@ impl Nes {
             0x0000..=0x1FFF => self.ram[(addr & 0x7FF) as usize] = value,
             0x2000..=0x3FFF => {
                 self.cart.snoop_cpu_write(addr, value);
-                self.ppu.write_register(addr, value, &mut *self.cart);
+                if !self.cart.owns_ppu_address(addr) {
+                    self.ppu.write_register(addr, value, &mut *self.cart);
+                }
             }
             0x4014 => {
                 self.cart.snoop_cpu_write(addr, value);
@@ -603,6 +642,9 @@ impl Nes {
             self.start_cycle(true);
             self.end_cycle(true);
             return;
+        }
+        if self.bios_hook == Some(self.pc) {
+            self.run_bios_hook();
         }
         let opcode = self.read_pc();
         self.execute(opcode);

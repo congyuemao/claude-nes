@@ -147,8 +147,8 @@
       const end = start + packed;
       if (end > bytes.length) throw Error("Incomplete ZIP payload (文件不完整)");
       const name = decode.decode(bytes.subarray(at + 30, at + 30 + nameLen));
-      if (/\.nes$/i.test(name) && !/(^|\/)__MACOSX\/|(^|\/)\._/.test(name)) {
-        if (rom) throw Error("Choose a ZIP with exactly one .nes file (仅限单个游戏)");
+      if (/\.(nes|fds)$/i.test(name) && !/(^|\/)__MACOSX\/|(^|\/)\._/.test(name)) {
+        if (rom) throw Error("Choose a ZIP with exactly one game file (仅限单个游戏)");
         if (flags & 1) throw Error("Encrypted ZIP (加密压缩包)");
         if (method !== 0 && method !== 8) throw Error("ZIP must use Store or Deflate (压缩格式不支持)");
         if (length > maxRom) throw Error("ROM exceeds 64 MiB (卡带过大)");
@@ -158,7 +158,7 @@
       if (flags & 8) at += (end + 4 <= bytes.length && u32(end) === 0x08074b50) ? 16 : 12;
       if (at > bytes.length) throw Error("Truncated ZIP descriptor (文件不完整)");
     }
-    if (!rom) throw Error("No .nes file in this ZIP (未找到游戏)");
+    if (!rom) throw Error("No .nes or .fds file in this ZIP (未找到游戏)");
     let data = rom.data;
     if (rom.method === 8) {
       const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
@@ -183,7 +183,7 @@
   }
   async function readCartridge(file) {
     const zipped = /\.zip$/i.test(file.name);
-    if (!zipped && !/\.nes$/i.test(file.name)) throw Error("Choose a .nes or .zip file (请选择游戏文件)");
+    if (!zipped && !/\.(nes|fds)$/i.test(file.name)) throw Error("Choose a .nes, .fds or .zip file (请选择游戏文件)");
     if (file.size > (zipped ? 2 * maxRom : maxRom)) throw Error("File too large (文件过大)");
     const bytes = new Uint8Array(await file.arrayBuffer());
     return zipped ? unzip(bytes) : { name: file.name, data: bytes };
@@ -289,11 +289,12 @@
   function getDatabase() {
     if (!database) {
       database = new Promise((resolve, reject) => {
-        const request = indexedDB.open("claude-nes", 2);
+        const request = indexedDB.open("claude-nes", 3);
         request.onupgradeneeded = () => {
           const db = request.result;
-          if (!db.objectStoreNames.contains("sram")) db.createObjectStore("sram");
-          db.createObjectStore("states");
+          for (const name of ["sram", "states", "bios"]) {
+            if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
+          }
         };
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
@@ -575,7 +576,8 @@
     $("open").disabled = $("drop-hint").disabled = $("builtin").disabled = $("builtin-side").disabled =
       !wasm || busy || statePending;
     $("save-state").disabled = $("load-state").disabled = !game || busy || statePending;
-    $("reset").disabled = $("pause").disabled = !game || busy;
+    $("reset").disabled = $("pause").disabled = $("disk").disabled = !game || busy;
+    showDisk();
     $("pause").lastElementChild.textContent = paused ? "Resume (继续)" : "Pause (暂停)";
     $("pause").firstElementChild.textContent = paused ? "▷" : "Ⅱ";
   }
@@ -622,6 +624,7 @@
       }
       if (now - fpsStart >= 1000) {
         $("fps").textContent = (frames * 1000 / (now - fpsStart)).toFixed(1) + " FPS";
+        showDisk();
         fpsStart = now;
         frames = 0;
       }
@@ -644,16 +647,25 @@
     try {
       const { name, data } = await readCartridge(file);
       await persist();
-      if (withBytes(data, wasm.load_rom) !== 0) {
+      const result = withBytes(data, wasm.load_rom);
+      if (result === 2) {
+        // A disk image and no BIOS yet: ask for it, then open this file again.
+        diskWaiting = file;
+        $("bios-prompt").hidden = false;
+        return;
+      }
+      if (result !== 0) {
         throw lastError();
       }
+      diskWaiting = null;
+      $("bios-prompt").hidden = true;
       $("state-note").textContent = "";
       game = { crc: wasm.rom_crc32() >>> 0 };
       selectDevice();
       paused = false;
       frameMs = 1e6 / wasm.frame_rate_milli();
       $("rom-name").textContent = $("rom-name").title = name;
-      $("mapper").textContent = "Mapper " + wasm.mapper_id();
+      $("mapper").textContent = wasm.disk_sides() ? "FDS · " + wasm.disk_sides() + (wasm.disk_sides() > 1 ? " sides" : " side") : "Mapper " + wasm.mapper_id();
       $("monitor").classList.add("loaded");
       $("idle").hidden = true;
       $("touch").hidden = false;
@@ -665,6 +677,52 @@
     finally { busy = false; clockReset(); status(); }
   }
   $("open").onclick = $("drop-hint").onclick = () => $("file").click();
+
+  // Famicom Disk System: the BIOS is the player's own file, kept in IndexedDB.
+  let diskWaiting = null;
+  async function storedBios() {
+    try {
+      const db = await getDatabase();
+      return await new Promise((resolve, reject) => {
+        const req = db.transaction("bios").objectStore("bios").get("disksys");
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    } catch { return undefined; }
+  }
+  $("bios-pick").onclick = () => $("bios-file").click();
+  $("bios-file").onchange = async () => {
+    const file = $("bios-file").files[0];
+    $("bios-file").value = "";
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (withBytes(bytes, wasm.set_fds_bios) !== 0) {
+      error("Not an FDS BIOS (不是磁碟机 BIOS)", "The disk system BIOS is exactly 8192 bytes (应为 8192 字节)");
+      return;
+    }
+    try {
+      const db = await getDatabase();
+      db.transaction("bios", "readwrite").objectStore("bios").put(bytes, "disksys");
+    } catch {}
+    $("bios-prompt").hidden = true;
+    if (diskWaiting) openFile(diskWaiting);
+  };
+  function sideName(side) {
+    return side < 0 ? "—" : (Math.floor(side / 2) + 1) + (side % 2 ? "B" : "A");
+  }
+  function showDisk() {
+    const sides = game ? wasm.disk_sides() : 0;
+    $("disk").hidden = !sides;
+    if (sides) $("disk-side").textContent = sideName(wasm.disk_inserted());
+  }
+  $("disk").onclick = () => {
+    const sides = wasm.disk_sides();
+    if (!sides) return;
+    const side = wasm.disk_inserted();
+    wasm.insert_disk(side < 0 ? 0 : (side + 1) % sides);
+    showDisk();
+    focusScreen();
+  };
   // The built-in cartridge: Star Basket, an original game made for this player (games/star-basket).
   async function builtinCartridge() {
     const embedded = $("builtin-rom");
@@ -702,7 +760,7 @@
     dragDepth = 0;
     $("drop-cover").hidden = true;
     unlockAudio();
-    if (e.dataTransfer.files.length > 1) error("One cartridge at a time (请选择一个游戏)", "Choose a .nes or .zip file (请选择游戏文件)");
+    if (e.dataTransfer.files.length > 1) error("One cartridge at a time (请选择一个游戏)", "Choose a .nes, .fds or .zip file (请选择游戏文件)");
     else openFile(e.dataTransfer.files[0]);
   });
 
@@ -719,6 +777,8 @@
     }
     const { instance } = await WebAssembly.instantiate(bytes, {});
     wasm = instance.exports;
+    const bios = await storedBios();
+    if (bios instanceof Uint8Array) withBytes(bios, wasm.set_fds_bios);
     applyFilter();
     if (speaker) wasm.audio_init(audio.sampleRate);
     status();

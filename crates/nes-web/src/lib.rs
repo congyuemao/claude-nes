@@ -13,6 +13,7 @@ struct Player {
     state: Vec<u8>,
     sample_rate: u32,
     error: String,
+    fds_bios: Vec<u8>,
 }
 
 impl Player {
@@ -42,6 +43,7 @@ thread_local! {
         state: Vec::new(),
         sample_rate: 0,
         error: String::new(),
+        fds_bios: Vec::new(),
     });
 }
 
@@ -99,10 +101,17 @@ pub unsafe extern "C" fn load_rom(data: *const u8, len: usize) -> i32 {
         unsafe { slice::from_raw_parts(data, len) }
     };
     PLAYER.with_borrow_mut(|p| {
-        let loaded = check_rom_size(bytes).and_then(|_| nes_cart::load(bytes));
+        let loaded = if nes_core::is_disk_image(bytes) {
+            if p.fds_bios.is_empty() {
+                p.error = "FDS BIOS required".into();
+                return 2;
+            }
+            Nes::from_disk(bytes, &p.fds_bios)
+        } else {
+            check_rom_size(bytes).and_then(|_| nes_cart::load(bytes)).map(|(info, cart)| Nes::new(&info, cart))
+        };
         match loaded {
-            Ok((info, cart)) => {
-                let mut nes = Nes::new(&info, cart);
+            Ok(mut nes) => {
                 if p.sample_rate > 0 {
                     nes.enable_audio(p.sample_rate);
                 }
@@ -119,6 +128,43 @@ pub unsafe extern "C" fn load_rom(data: *const u8, len: usize) -> i32 {
             }
         }
     })
+}
+
+/// Keep the Famicom Disk System BIOS for `load_rom` (returns 0, or 1 if it
+/// is not 8 KiB). `load_rom` returns 2 for a disk image without it.
+///
+/// # Safety
+/// `data` must address `len` readable bytes from a live host allocation.
+#[no_mangle]
+pub unsafe extern "C" fn set_fds_bios(data: *const u8, len: usize) -> i32 {
+    if data.is_null() || len != 0x2000 {
+        return 1;
+    }
+    let bytes = unsafe { slice::from_raw_parts(data, len) };
+    PLAYER.with_borrow_mut(|p| p.fds_bios = bytes.to_vec());
+    0
+}
+
+/// FDS sides of the loaded disk (0 for a cartridge).
+#[no_mangle]
+pub extern "C" fn disk_sides() -> u32 {
+    PLAYER.with_borrow(|p| p.game.as_ref().map_or(0, |nes| nes.disk_sides() as u32))
+}
+
+/// The side in the drive (or on its way in), or -1.
+#[no_mangle]
+pub extern "C" fn disk_inserted() -> i32 {
+    PLAYER.with_borrow(|p| p.game.as_ref().and_then(Nes::disk_inserted).map_or(-1, |s| s as i32))
+}
+
+/// Eject the disk and insert `side` (negative: leave it out).
+#[no_mangle]
+pub extern "C" fn insert_disk(side: i32) {
+    PLAYER.with_borrow_mut(|p| {
+        if let Some(nes) = &mut p.game {
+            nes.insert_disk(usize::try_from(side).ok());
+        }
+    });
 }
 
 #[no_mangle]

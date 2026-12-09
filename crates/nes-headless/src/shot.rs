@@ -1,4 +1,4 @@
-use nes_core::{InputDevice, Nes};
+use nes_core::InputDevice;
 use std::path::Path;
 
 enum Change {
@@ -40,7 +40,7 @@ pub fn ntsc_screenshot(
     input: Option<&str>,
 ) -> Result<(), String> {
     let data = std::fs::read(rom).map_err(|e| e.to_string())?;
-    let mut nes = Nes::from_rom(&data)?;
+    let mut nes = crate::runner::load_console(&data, rom)?;
     let mut events = Vec::new();
     for event in input.unwrap_or_default().split(';') {
         let (frame, value) = event.split_once('=').unwrap_or((event, ""));

@@ -119,11 +119,17 @@ impl Session {
 
     pub fn title(&self, fps: f64) -> String {
         match &self.game {
+            Some(game) if game.nes.disk_sides() > 0 => format!(
+                "claude-nes — {} — {} — {:.1} fps",
+                game.name,
+                game.nes.disk_inserted().map_or("no disk".to_owned(), nes_core::disk_side_name),
+                fps
+            ),
             Some(game) => format!(
                 "claude-nes — {} — mapper {} — {:.1} fps",
                 game.name, game.nes.mapper_id, fps
             ),
-            None => "claude-nes — Drop a .nes file here".to_owned(),
+            None => "claude-nes — Drop a .nes or .fds file here".to_owned(),
         }
     }
 }

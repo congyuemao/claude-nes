@@ -15,6 +15,11 @@ enum Phase {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Eeprom {
     small: bool,
+    /// iNES 1.0 mapper 16 cannot say which chip the board has. Decide at
+    /// the first transfer: a 24C02 is addressed as 1010xxxR (`$A0/$A1`),
+    /// an X24C01 game starts with its 7-bit address and R/W instead.
+    #[serde(skip)]
+    detect: bool,
     phase: Phase,
     next: Phase,
     scl: bool,
@@ -31,6 +36,7 @@ impl Eeprom {
     fn new(small: bool) -> Self {
         Self {
             small,
+            detect: false,
             phase: Phase::Idle,
             next: Phase::Idle,
             scl: true,
@@ -47,6 +53,9 @@ impl Eeprom {
     fn byte_received(&mut self) -> Phase {
         match self.phase {
             Phase::Device => {
+                if std::mem::take(&mut self.detect) {
+                    self.small = self.byte & 0xfe != 0xa0;
+                }
                 if self.small {
                     self.address = self.byte >> 1;
                 } else if self.byte & 0xfe != 0xa0 {
@@ -75,6 +84,10 @@ impl Eeprom {
         }
     }
     fn lines(&mut self, scl: bool, sda: bool, mem: &mut [u8]) {
+        // SDA is open drain: the line is low while either side pulls it.
+        // A master that releases it during the slave's acknowledge does not
+        // make a stop condition.
+        let sda = sda && !self.drive_low;
         if self.scl && scl && sda != self.sda {
             if sda {
                 for (i, byte) in self.page.iter_mut().enumerate() {
@@ -160,6 +173,16 @@ impl Bandai {
             (16, 1) => 159,
             (16, 2) => 157,
             (16, 3) => 153,
+            // iNES 1.0 headers call every Bandai board 16. Only two have CHR
+            // RAM: the 512 KiB board with SRAM (153, Famicom Jump II) and the
+            // Datach Joint ROM System (157), whose CHR registers drive EEPROMs.
+            (16, 0) if !info.nes2 && info.chr_rom.is_empty() => {
+                if info.prg_rom.len() >= 0x80000 {
+                    153
+                } else {
+                    157
+                }
+            }
             _ => info.mapper,
         };
         let fcg = board == 16 && info.submapper == 4;
@@ -201,7 +224,7 @@ impl Bandai {
             count: 0,
             enabled: false,
             pending: false,
-            eeprom: chip.then(|| Eeprom::new(small)),
+            eeprom: chip.then(|| Eeprom { detect: both && !info.nes2, ..Eeprom::new(small) }),
             extra: extra.then(|| Eeprom::new(true)),
             pins: 0x60,
             barcode_high: false,

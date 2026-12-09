@@ -278,3 +278,56 @@ fn jaleco_speech_boards_decode_mask_rom_and_stop_at_end_marker() {
         assert_eq!(m.audio_output(), 0.);
     }
 }
+
+#[test]
+fn onebus_banks_through_its_own_and_mmc3_registers_and_never_fires_on_a_zero_reload() {
+    let rise = |m: &mut dyn Mapper| {
+        m.ppu_bus_address(0);
+        tick(m, 5);
+        m.ppu_bus_address(0x1000);
+    };
+    let mut m = board(256, 0, 16, 32);
+    assert_eq!(prg(&mut *m), [0, 0, 30, 31]);
+    // MMC3 writes land in the SoC registers: R6/R7 are $4107/$4108.
+    m.cpu_write(0x8000, 6);
+    m.cpu_write(0x8001, 5);
+    m.cpu_write(0x8000, 7);
+    m.cpu_write(0x8001, 9);
+    assert_eq!(prg(&mut *m), [5, 9, 30, 31]);
+    m.cpu_write(0x4107, 3);
+    assert_eq!(prg(&mut *m)[0], 3);
+    // Bank mode 1 keeps five low bits; $410A supplies the outer 256 KiB half.
+    m.cpu_write(0x410b, 1);
+    m.cpu_write(0x410a, 0x20);
+    assert_eq!(prg(&mut *m), [3 | 0x20, 9 | 0x20, 0x3e, 0x3f].map(|b| b & 31));
+    // $410B bit 6 makes $4109 select the third bank. $8000 bit 6 swaps.
+    m.cpu_write(0x410b, 0x40);
+    m.cpu_write(0x410a, 0);
+    m.cpu_write(0x4109, 12);
+    m.cpu_write(0x8000, 0x40);
+    assert_eq!(prg(&mut *m), [12, 9, 3, 31]);
+    // CHR: $2016/$2017 are the 2 KiB banks, $2012-$2015 the 1 KiB banks.
+    for (addr, value) in [(0x2016, 8), (0x2017, 20), (0x2012, 40), (0x2013, 41), (0x2014, 42), (0x2015, 43)] {
+        assert!(m.owns_ppu_address(addr));
+        m.snoop_cpu_write(addr, value);
+    }
+    assert!(!m.owns_ppu_address(0x2000) && !m.owns_ppu_address(0x2020));
+    assert_eq!(chr(&mut *m), [8, 9, 20, 21, 40, 41, 42, 43]);
+    // IRQ: a zero latch never fires; counting down from 2 does.
+    m.cpu_write(0xc000, 0);
+    m.cpu_write(0xc001, 0);
+    m.cpu_write(0xe001, 0);
+    for _ in 0..10 {
+        rise(&mut *m);
+    }
+    assert!(!m.irq());
+    m.cpu_write(0x4101, 2);
+    m.cpu_write(0x4102, 0);
+    rise(&mut *m); // reload 2
+    rise(&mut *m); // 1
+    assert!(!m.irq());
+    rise(&mut *m); // 0
+    assert!(m.irq());
+    m.cpu_write(0x4103, 0);
+    assert!(!m.irq());
+}

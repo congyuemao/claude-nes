@@ -15,9 +15,12 @@ pub struct Game {
 impl Game {
     pub fn load(path: &Path) -> Result<Self, String> {
         let rom = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let (info, mapper) =
-            nes_cart::load(&rom).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut nes = Nes::new(&info, mapper);
+        let mut nes = if nes_core::is_disk_image(&rom) {
+            Nes::from_disk(&rom, &find_fds_bios(path)?)
+        } else {
+            nes_cart::load(&rom).map(|(info, mapper)| Nes::new(&info, mapper))
+        }
+        .map_err(|e| format!("{}: {e}", path.display()))?;
         let save_path = path.with_added_extension("sav");
         let mut last_save = None;
         if nes.battery_ram().is_some() {
@@ -26,7 +29,10 @@ impl Game {
                     nes.load_battery_ram(&bytes);
                     last_save = nes.battery_ram().map(<[u8]>::to_vec);
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                // Write a save only once the game changes the initial contents.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    last_save = nes.battery_ram().map(<[u8]>::to_vec);
+                }
                 Err(e) => return Err(format!("{}: {e}", save_path.display())),
             }
         }
@@ -65,6 +71,20 @@ impl Game {
         }
         Ok(())
     }
+}
+
+/// The 8 KiB Famicom Disk System BIOS, from `$NES_FDS_BIOS` or a
+/// `disksys.rom` next to the game (or in a folder above it) or this program.
+fn find_fds_bios(game: &Path) -> Result<Vec<u8>, String> {
+    let mut candidates: Vec<PathBuf> = std::env::var_os("NES_FDS_BIOS").map(Into::into).into_iter().collect();
+    candidates.extend(game.ancestors().skip(1).take(4).map(|dir| dir.join("disksys.rom")));
+    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+        candidates.push(dir.join("disksys.rom"));
+    }
+    candidates.iter().find_map(|p| fs::read(p).ok()).ok_or_else(|| {
+        "This Famicom Disk System game needs the FDS BIOS. Put disksys.rom next to the game or next to claude-nes."
+            .to_owned()
+    })
 }
 
 // Keep the previous save intact if writing or replacing it fails. The sibling

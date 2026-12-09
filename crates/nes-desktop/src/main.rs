@@ -218,6 +218,7 @@ fn event_loop(
                     | Scancode::_4
                     | Scancode::F5
                     | Scancode::F6
+                    | Scancode::F7
                     | Scancode::F8 => {
                         let Some(game) = &mut session.game else {
                             continue;
@@ -235,6 +236,14 @@ fn event_loop(
                                 game.nes.set_device(1, device);
                                 Ok(format!("Port 2: {name}"))
                             }
+                            Scancode::F7 => match game.nes.disk_sides() {
+                                0 => Err("not a Famicom Disk System game".to_owned()),
+                                sides => {
+                                    let next = game.nes.disk_inserted().map_or(0, |s| (s + 1) % sides);
+                                    game.nes.insert_disk(Some(next));
+                                    Ok(format!("Inserting {}", nes_core::disk_side_name(next)))
+                                }
+                            },
                             Scancode::F8 => game.load_state(slot).map(|()| {
                                 session.restart_clock();
                                 redraw = true;
@@ -264,7 +273,7 @@ fn event_loop(
                         redraw = true;
                     }
                     Scancode::O if input::ctrl(keymod) => {
-                        println!("Drop a .nes file onto the window to open it.")
+                        println!("Drop a .nes or .fds file onto the window to open it.")
                     }
                     Scancode::F11 => screen.toggle_fullscreen()?,
                     Scancode::Return if input::alt(keymod) => screen.toggle_fullscreen()?,

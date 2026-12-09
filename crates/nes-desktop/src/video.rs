@@ -131,7 +131,7 @@ impl<'a> Screen<'a> {
                     .map_err(|e| e.to_string())?;
             }
         } else {
-            self.center_text("Drop a .nes file here", 108.0, Color::WHITE)?;
+            self.center_text("Drop a .nes or .fds file here", 108.0, Color::WHITE)?;
             self.center_text("F1 for controls", 128.0, Color::RGB(152, 168, 184))?;
         }
         if !self.canvas.present() {

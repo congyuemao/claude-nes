@@ -91,7 +91,7 @@ changed. In the 392-game collection the plain 10-second start-up check went from
   at once on hardware while the patch's own bank is mapped in. The third, 吞食天地2 (640 KiB), shows its
   Chinese text but draws stray tiles. Otherwise mapper support is verified by unit tests, test ROMs and
   freely distributable homebrew and demos.
-- Famicom Disk System, Vs. System and PlayChoice-10 are not supported yet.
+- Vs. System and PlayChoice-10 are not supported yet.
 - `Stars SE` (2000 demo) hangs: its ripped music driver executes `CLI` while the APU frame IRQ is
   pending and its IRQ handler never acknowledges it. Any emulator that implements frame IRQs does the same.
 
@@ -102,6 +102,12 @@ changed. In the 392-game collection the plain 10-second start-up check went from
   Arrows = D-pad, X = A, Z = B, Enter = Start, Shift = Select, P = pause, Ctrl+R = reset, Tab = fast-forward.
   Number keys 1–4 select a save slot (default 1). F5 saves and F8 loads `<rom>.state<N>` next to the ROM.
   F6 cycles port 2 through controller, Zapper and Arkanoid paddle. Move the mouse to aim or turn, and left-click to fire.
+- **Famicom Disk System** (`.fds`): the disk system's BIOS is Nintendo's and is not included. Put your own
+  `disksys.rom` (8 KiB) next to the game or next to `claude-nes`; the browser asks for it once and keeps it.
+  Sides change by themselves when a game asks for another one (the BIOS header check picks the side, and a
+  game waiting for a swap gets its disk ejected and reinserted). F7 on desktop or **Disk · Flip** in the
+  browser turns the disk over by hand. Games save by writing to the disk, kept as `<game>.fds.sav`
+  (desktop) or in the browser.
 - **Browser**: play the hosted build at <https://congyuemao.github.io/claude-nes/> (rebuilt from `main` on
   every push), or run `node scripts/build-web.mjs`, then serve `dist/web/` or open `dist/web-single/index.html`.
   F5 saves and F8 loads one quick slot per ROM in this browser’s IndexedDB. Hold Tab to fast-forward (up to 4x, muted).

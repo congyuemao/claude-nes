@@ -84,7 +84,7 @@ fn main() -> ExitCode {
         "audio" if args.len() >= 3 => {
             // Record audio (48 kHz mono) and print RMS per 100 ms window; optional WAV dump.
             let data = std::fs::read(&args[1]).expect("read rom");
-            let mut nes = Nes::from_rom(&data).expect("load");
+            let mut nes = runner::load_console(&data, std::path::Path::new(&args[1])).expect("load");
             let frames: u32 = args[2].parse().unwrap_or(600);
             nes.enable_audio(48_000);
             let mut samples = Vec::new();
@@ -144,7 +144,7 @@ fn main() -> ExitCode {
         }
         "info" if args.len() >= 3 => {
             let data = std::fs::read(&args[1]).expect("read rom");
-            let mut nes = Nes::from_rom(&data).expect("load");
+            let mut nes = runner::load_console(&data, std::path::Path::new(&args[1])).expect("load");
             let frames: u32 = args[2].parse().unwrap_or(60);
             if let Some(n) = flag_value(&args, "--trace").and_then(|s| s.parse::<u32>().ok()) {
                 let mut last = Vec::new();
@@ -176,7 +176,7 @@ fn main() -> ExitCode {
             // Debug aid: run a ROM and print the last instructions before a CPU jam
             // or the end of the run, with the opcode bytes and registers.
             let data = std::fs::read(&args[1]).expect("read rom");
-            let mut nes = Nes::from_rom(&data).expect("load");
+            let mut nes = runner::load_console(&data, std::path::Path::new(&args[1])).expect("load");
             let frames: u64 = args[2].parse().unwrap_or(60);
             let keep: usize = flag_value(&args, "--last").and_then(|s| s.parse().ok()).unwrap_or(64);
             let script = flag_value(&args, "--input").map(|s| runner::parse_input(&s)).unwrap_or_default();

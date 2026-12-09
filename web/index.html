@@ -28,7 +28,7 @@
             <canvas width="64" height="54" id="cartridge-art" aria-hidden="true"></canvas>
             <h2>Insert a cartridge</h2><p lang="zh">载入游戏卡带</p>
             <button id="builtin" class="builtin" disabled>▶ Play <b>Star Basket</b><span lang="zh">试玩原创游戏《接星星》</span></button>
-            <button id="drop-hint" disabled>Drop a .nes or .zip here <span lang="zh">(拖入文件)</span></button>
+            <button id="drop-hint" disabled>Drop a .nes, .fds or .zip here <span lang="zh">(拖入文件)</span></button>
           </div>
         </div>
         <div class="statusline"><span id="rom-name" title="Cartridge (卡带)">No cartridge (无卡带)</span>
@@ -41,13 +41,15 @@
       </section>
       <aside class="panel" aria-label="Player settings (设置)">
         <section><h2>Console <small lang="zh">控制台</small></h2>
-          <input id="file" type="file" accept=".nes,.zip" hidden>
+          <input id="file" type="file" accept=".nes,.fds,.zip" hidden>
+          <input id="bios-file" type="file" accept=".rom,.bin" hidden>
           <button id="open" class="primary" disabled><i class="open-icon" aria-hidden="true">↥</i>Open ROM <span lang="zh">(打开游戏)</span></button>
           <button id="builtin-side" class="wide" disabled>★ Star Basket <span lang="zh">(接星星)</span></button>
           <div class="transport"><button id="pause" disabled><b aria-hidden="true">Ⅱ</b><span>Pause (暂停)</span></button>
             <button id="reset" disabled><b aria-hidden="true">↺</b>Reset (重置)</button></div>
           <div class="transport"><button id="save-state" title="F5" disabled>Save state (存档)</button>
             <button id="load-state" title="F8" disabled>Load state (读档)</button></div>
+          <button id="disk" class="wide" hidden title="Famicom Disk System: turn the disk over (sides also change automatically)">Disk <span id="disk-side">1A</span> · Flip <span lang="zh">(换面)</span></button>
           <p id="state-note" class="note" role="status"></p>
         </section>
         <section class="input-panel"><h2>Input <small lang="zh">输入</small></h2>
@@ -72,6 +74,10 @@
       </aside>
     </div>
 
+    <div id="bios-prompt" class="notice" role="alert" hidden><div><strong>Famicom Disk System game <span lang="zh">(磁碟机游戏)</span></strong>
+      <p>It needs the disk system's BIOS, a file usually named <code>disksys.rom</code> (8 KB). Choose it once; it stays in this browser and is never uploaded.
+      <span lang="zh">需要磁碟机的 BIOS 文件（通常叫 disksys.rom，8 KB）。选择一次即可，只保存在本浏览器里，不会上传。</span></p></div>
+      <button id="bios-pick" class="wide">Choose BIOS <span lang="zh">(选择 BIOS)</span></button></div>
     <div id="error" class="notice" role="alert" hidden><div><strong id="error-title"></strong><p id="error-text"></p></div><button id="dismiss" aria-label="Dismiss (关闭)">×</button></div>
     <p id="save-note" class="note" role="status" hidden></p>
 

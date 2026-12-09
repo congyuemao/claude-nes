@@ -44,6 +44,13 @@ pub trait Mapper: Send {
     /// CPU write to `$2000-$401F` (observe only).
     fn snoop_cpu_write(&mut self, _addr: u16, _value: u8) {}
 
+    /// True for a `$2000-$3FFF` address that this board's console decodes as
+    /// its own register instead of a PPU mirror (V.R. Technology OneBus
+    /// `$2010-$201F`). The board receives the write via `snoop_cpu_write`.
+    fn owns_ppu_address(&self, _addr: u16) -> bool {
+        false
+    }
+
     /// Drive the Datach optical scanner's digital output. A host can supply
     /// the timed light/dark waveform of a swipe between CPU cycles.
     fn set_barcode_sensor(&mut self, _high: bool) {}
@@ -114,6 +121,32 @@ pub trait Mapper: Send {
             b.prg_ram[..n].copy_from_slice(&data[..n]);
         }
     }
+
+    /// Famicom Disk System sides in the drive's disk (0 for cartridges).
+    fn disk_sides(&self) -> usize {
+        0
+    }
+
+    /// The side in the drive, or the one being inserted.
+    fn disk_inserted(&self) -> Option<usize> {
+        None
+    }
+
+    /// Eject the disk; insert `side` after the time a real swap takes.
+    fn insert_disk(&mut self, _side: Option<usize>) {}
+
+    /// Let the drive swap sides when a game asks for another one.
+    fn set_auto_disk(&mut self, _on: bool) {}
+
+    /// A BIOS routine the console reports through `bios_hook` just before
+    /// executing it (the FDS disk header check).
+    fn bios_hook_address(&self) -> Option<u16> {
+        None
+    }
+
+    /// The FDS BIOS is about to compare the inserted side's header with the
+    /// 10 bytes of `request` (`$FF` = any).
+    fn bios_hook(&mut self, _request: &[u8; 10]) {}
 
     /// Serialize all board registers and writable memory.
     fn save_state(&self) -> Vec<u8>;

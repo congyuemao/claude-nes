@@ -24,6 +24,7 @@ KEYS / 按键
   Save / Load     F5 / F8   (slot 1-4: number keys 数字键选存档位)
   Port 2 device   F6        (controller, Zapper light gun, Arkanoid paddle 手柄/光枪/打砖块旋钮)
   CRT filter      F9
+  Disk side 换面   F7        (Famicom Disk System; sides also change automatically 也会自动换面)
   Gamepads 手柄    standard gamepads work for players 1 and 2
 
 UNSIGNED BINARIES / 未签名
@@ -36,5 +37,9 @@ UNSIGNED BINARIES / 未签名
 
 No commercial games are included. Use your own cartridge dumps.
 不含任何商业游戏，请使用你自己的卡带镜像。
+
+Famicom Disk System (.fds) games need the disk system BIOS, which is not included:
+put your own disksys.rom (8 KB) next to claude-nes or next to the game.
+磁碟机（.fds）游戏需要磁碟机 BIOS（不随附）：把你自己的 disksys.rom（8 KB）放在 claude-nes 或游戏旁边。
 
 License: MIT (see LICENSE).

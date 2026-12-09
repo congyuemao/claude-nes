@@ -645,7 +645,7 @@ pub fn apply_input(nes: &mut Nes, script: &[(u32, Input)], frame: u32) {
 
 pub fn screenshot(rom: &Path, frames: u32, out: &str, input: Option<&str>) -> Result<(), String> {
     let data = std::fs::read(rom).map_err(|e| e.to_string())?;
-    let mut nes = Nes::from_rom(&data)?;
+    let mut nes = load_console(&data, rom)?;
     let script = input.map(parse_input).unwrap_or_default();
     prepare_devices(&mut nes, &script);
     for f in 0..frames {
@@ -917,8 +917,8 @@ fn scan_one(dir: &Path, f: &Path, index: usize, script: &[(u32, Input)], opts: &
         Ok(d) => d,
         Err(e) => return ScanRow { name, mapper: -1, verdict: "bad-rom", detail: e.to_string() },
     };
-    let mapper = nes_cart::parse_rom(&data).map(|h| h.mapper as i32).unwrap_or(-1);
-    let mut nes = match Nes::from_rom(&data) {
+    let mapper = if nes_core::is_disk_image(&data) { 20 } else { nes_cart::parse_rom(&data).map(|h| h.mapper as i32).unwrap_or(-1) };
+    let mut nes = match load_console(&data, f) {
         Ok(n) => n,
         Err(e) => {
             let verdict = if e.contains("unsupported mapper") { "unsupported" } else { "bad-rom" };
@@ -979,8 +979,28 @@ fn collect_roms(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// iNES and NES 2.0 ROMs, and Famicom Disk System images.
 fn has_ines_magic(p: &Path) -> bool {
     use std::io::Read;
-    let mut magic = [0u8; 4];
-    std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && &magic == b"NES\x1a"
+    let mut head = [0u8; 16];
+    std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+        && (&head[..4] == b"NES\x1a" || nes_core::is_disk_image(&head))
+}
+
+/// Load a cartridge, or an FDS disk with the BIOS from `$NES_FDS_BIOS` or a
+/// `disksys.rom` next to the image (or in a folder above it) or this program.
+pub fn load_console(data: &[u8], rom: &Path) -> Result<Nes, String> {
+    if !nes_core::is_disk_image(data) {
+        return Nes::from_rom(data);
+    }
+    let mut candidates: Vec<std::path::PathBuf> = std::env::var_os("NES_FDS_BIOS").map(Into::into).into_iter().collect();
+    candidates.extend(rom.ancestors().skip(1).take(4).map(|dir| dir.join("disksys.rom")));
+    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+        candidates.push(dir.join("disksys.rom"));
+    }
+    let bios = candidates
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())
+        .ok_or("Famicom Disk System image: put the FDS BIOS (disksys.rom) next to it or set NES_FDS_BIOS")?;
+    Nes::from_disk(data, &bios)
 }

@@ -56,6 +56,11 @@ impl VrcIrq {
 pub(super) struct Vrc24 {
     base: CartBase,
     pins: (u16, u16),
+    /// Submapper 0 leaves the wiring open: both candidates until the first
+    /// CHR register write whose low address bits match only one of them.
+    /// Not saved: a state keeps the resolved `pins`.
+    #[serde(skip)]
+    candidates: Option<((u16, u16), (u16, u16))>,
     vrc2: bool,
     microwire: bool,
     latch: u8,
@@ -78,15 +83,25 @@ impl Vrc24 {
             2 => second,
             _ => first,
         };
+        // Unspecified boards (submapper 0) may be a VRC2 with its one-bit
+        // $6000 latch, a VRC2 with battery RAM that has no enable bit, or a
+        // VRC4 with RAM it enables at $9002 — iNES 1.0 cannot say which, nor
+        // whether RAM without a battery is fitted. Plain, always-enabled RAM
+        // serves all three: the latch reads back the same low bit.
+        let unknown = info.submapper == 0 && info.mapper != 22;
         let vrc2 = info.mapper == 22 || info.submapper == 3;
-        let has_ram = info.battery || (info.nes2 && info.total_prg_ram() != 0);
-        let microwire = !has_ram && (vrc2 || (info.submapper == 0 && info.mapper != 21));
+        let has_ram = unknown || info.battery || (info.nes2 && info.total_prg_ram() != 0);
+        let microwire = !has_ram && vrc2;
         let mut base = CartBase::new(info);
-        base.prg_ram_enabled = vrc2 && has_ram;
+        if unknown && base.prg_ram.len() < 0x2000 {
+            base.prg_ram.resize(0x2000, 0);
+        }
+        base.prg_ram_enabled = (vrc2 && has_ram) || unknown;
         base.set_prg_16k(1, -1);
         Self {
             base,
             pins,
+            candidates: (unknown && info.mapper != 22).then_some((first, second)),
             vrc2,
             microwire,
             latch: 0,
@@ -96,6 +111,11 @@ impl Vrc24 {
             irq: VrcIrq::default(),
         }
     }
+    /// Boards of unknown kind keep their RAM enabled (see `new`).
+    fn unknown_ram(&self) -> bool {
+        self.base.submapper == 0 && self.base.mapper_id != 22
+    }
+
     fn read(&self, addr: u16, bus: u8) -> u8 {
         if self.microwire && (0x6000..0x7000).contains(&addr) {
             (bus & !1) | self.latch
@@ -130,6 +150,13 @@ impl Mapper for Vrc24 {
         self.read(addr, 0)
     }
     fn cpu_write(&mut self, addr: u16, value: u8) {
+        if let (Some((a, b)), 0xb000..=0xefff) = (self.candidates, addr) {
+            let (on_a, on_b) = (addr & (a.0 | a.1) != 0, addr & (b.0 | b.1) != 0);
+            if on_a != on_b {
+                self.pins = if on_a { a } else { b };
+                self.candidates = None;
+            }
+        }
         let port = usize::from(addr & self.pins.0 != 0) + 2 * usize::from(addr & self.pins.1 != 0);
         match addr >> 12 {
             6 if self.microwire => self.latch = value & 1,
@@ -144,7 +171,7 @@ impl Mapper for Vrc24 {
             9 if port == 0 => self.base.set_mirroring(mirroring(value)),
             9 if port == 2 => {
                 self.swap = (value & 2) as usize;
-                self.base.prg_ram_enabled = value & 1 != 0 && !self.microwire;
+                self.base.prg_ram_enabled = value & 1 != 0 && !self.microwire || self.unknown_ram();
                 self.base.set_prg_8k(self.swap, self.prg as isize);
                 self.base.set_prg_8k(self.swap ^ 2, -2);
             }

@@ -32,6 +32,7 @@ mod mmc5_audio;
 mod multicarts;
 mod namco163;
 mod nina;
+mod onebus;
 pub mod nrom;
 mod pattern_latches;
 mod racermate;
@@ -84,7 +85,7 @@ pub const SUPPORTED: &[u16] = &[
     80, 82, 85, 86, 87, 88, 89, 92, 93, 94, 95, 96, 97, 101, 105, 107, 113, 118, 119, 133, 140,
     141, 144, 145, 146, 147, 148, 149, 150, 152, 153, 154, 156, 157, 158, 159, 168, 177, 179, 180,
     184, 185, 189, 193, 200, 201, 202, 203, 206, 207, 210, 212, 213, 225, 226, 227, 228, 229, 231,
-    232, 233, 234, 235, 240, 241, 242, 243, 246,
+    232, 233, 234, 235, 240, 241, 242, 243, 246, 256,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +156,7 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
         193 => Box::new(tc112::new(info)),
         234 => Box::new(maxi15::Maxi15::new(info)),
         246 => Box::new(cne::Cne::new(info)),
+        256 if info.submapper == 0 => Box::new(onebus::OneBus::new(info)),
         _ => {
             return Err(CartError::UnsupportedMapper {
                 mapper: info.mapper,
