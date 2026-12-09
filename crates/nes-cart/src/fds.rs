@@ -23,12 +23,25 @@ const BLOCK_GAP: usize = 976 / 8;
 const BYTE_CYCLES: u32 = 149;
 /// From the head's return to the outer edge until data passes under it.
 const REWIND_CYCLES: u32 = 50_000;
-/// A disk left out this long (about a second) is seen as swapped.
+/// A disk turned over by hand is out of the drive this long (about a second).
 const SWAP_CYCLES: u32 = 1_800_000;
-/// Automatic swaps: once the game has moved no disk data for this long (77
-/// frames, as in Mesen), a game reading `$4032` is taken to be waiting for
-/// another side. Some games keep the motor running while they wait.
-const IDLE_CYCLES: u32 = 2_300_000;
+const FRAME_CYCLES: u32 = 29_780;
+
+// Automatic disk changes, as in Mesen2 (Core/NES/Mappers/FDS/Fds.cpp), in
+// frames. The head reaching the end of a side means the BIOS searched it for
+// a file that is not there, so the game may want another side. If the game
+// then keeps checking `$4032`, the disk comes out and side A goes back in;
+// the BIOS header check then inserts the side the game asks for.
+const ARM_FRAMES: u32 = 77;
+const EMPTY_FRAMES: u32 = 77;
+/// If the header check has not run this long after side A went back in,
+/// try again (re-armed with `RETRY_FRAMES`).
+const RESTART_FRAMES: u32 = 200;
+const RETRY_FRAMES: u32 = 34;
+/// More than this many `$4032` reads, each within `CHECK_GAP` frames of the
+/// previous one.
+const SUCCESSIVE_CHECKS: u32 = 20;
+const CHECK_GAP: u32 = 100;
 
 /// An `.fds` image, with or without its 16-byte `FDS\x1a` header, or a raw
 /// side starting with the disk info block.
@@ -118,12 +131,18 @@ pub struct Fds {
     /// Side to insert and the cycles until it is in.
     pending: Option<(usize, u32)>,
     auto_swap: bool,
-    /// Cycles since the CPU last read or wrote disk data; `IDLE_CYCLES`
-    /// arms a swap.
-    idle: u32,
-    /// The inserted side has delivered data. Only then can a later wait be
-    /// for another side (the BIOS also polls `$4032` while it boots).
-    read_since_insert: bool,
+    /// Set when several sides match a header check (unlicensed disks).
+    auto_disabled: bool,
+    frame: u32,
+    frame_clock: u32,
+    /// Frames until a polling game can have its disk ejected.
+    eject_in: Option<u32>,
+    /// Frames until side A goes back into the emptied drive.
+    insert_in: Option<u32>,
+    /// Frames left for the header check after that.
+    restart_in: Option<u32>,
+    last_check: u32,
+    checks: u32,
 
     timer_reload: u16,
     timer: u16,
@@ -170,8 +189,14 @@ impl Fds {
             inserted: Some(0),
             pending: None,
             auto_swap: true,
-            idle: 0,
-            read_since_insert: false,
+            auto_disabled: false,
+            frame: 0,
+            frame_clock: 0,
+            eject_in: None,
+            insert_in: None,
+            restart_in: None,
+            last_check: 0,
+            checks: 0,
             timer_reload: 0,
             timer: 0,
             timer_enabled: false,
@@ -204,8 +229,12 @@ impl Fds {
     fn power_on(&mut self) {
         self.inserted = Some(0);
         self.pending = None;
-        self.idle = 0;
-        self.read_since_insert = false;
+        self.auto_disabled = false;
+        self.eject_in = None;
+        self.insert_in = None;
+        self.restart_in = None;
+        self.last_check = 0;
+        self.checks = 0;
         self.timer_reload = 0;
         self.timer = 0;
         self.timer_enabled = false;
@@ -246,8 +275,6 @@ impl Fds {
             if cycles == 0 {
                 self.inserted = Some(side);
                 self.pending = None;
-                self.idle = 0;
-                        self.read_since_insert = false;
             } else {
                 self.pending = Some((side, cycles - 1));
             }
@@ -277,6 +304,8 @@ impl Fds {
             return;
         }
         self.scanning = true;
+        self.eject_in = None;
+        self.insert_in = None;
         let mut irq = self.disk_irq_enabled;
         let at = side * self.side_len + self.position;
         if self.read_mode {
@@ -303,17 +332,40 @@ impl Fds {
             if !self.ready {
                 data = 0;
             }
-            // The write head trails the read position by two bytes.
-            if self.position >= 2 {
-                self.disk[at - 2] = data;
-            }
+            self.disk[at] = data;
             self.gap_ended = false;
         }
         self.position += 1;
         if self.position >= self.side_len {
             self.motor = false;
+            // The disk copier "Kosodate Gokko" expects an IRQ here (Mesen).
+            self.disk_irq |= self.disk_irq_enabled;
+            self.eject_in = Some(ARM_FRAMES);
         } else {
             self.delay = BYTE_CYCLES;
+        }
+    }
+
+    fn count_frame(&mut self) {
+        if !self.auto_swap || self.auto_disabled {
+            return;
+        }
+        if let Some(n @ 1..) = self.eject_in {
+            self.eject_in = Some(n - 1);
+        } else if let Some(n @ 1..) = self.insert_in {
+            self.insert_in = Some(n - 1);
+            if n == 1 {
+                if self.inserted.is_none() && self.pending.is_none() {
+                    self.inserted = Some(0);
+                }
+                self.restart_in = Some(RESTART_FRAMES);
+            }
+        } else if let Some(n @ 1..) = self.restart_in {
+            self.restart_in = Some(n - 1);
+            if n == 1 {
+                self.eject_in = Some(RETRY_FRAMES);
+                self.insert_in = None;
+            }
         }
     }
 
@@ -337,23 +389,19 @@ impl Fds {
             0x4031 => {
                 self.transferred = false;
                 self.disk_irq = false;
-                self.idle = 0;
-                        self.read_since_insert = true;
                 self.read_data
             }
             0x4032 => {
-                // A game waiting for another side polls here with the drive
-                // idle. Automatic mode ejects the disk and inserts the next
-                // side. If the game asks through the BIOS header check, the
-                // hook then picks the right side; games that check the
-                // header themselves reach it by turning through the sides.
-                if self.auto_swap
-                    && self.sides > 1
-                    && self.pending.is_none()
-                    && self.read_since_insert
-                    && self.idle >= IDLE_CYCLES
-                {
-                    self.eject_then_insert(self.inserted.map(|side| (side + 1) % self.sides));
+                if self.auto_swap && !self.auto_disabled && self.sides > 1 {
+                    self.checks = if self.frame - self.last_check < CHECK_GAP { self.checks + 1 } else { 0 };
+                    self.last_check = self.frame;
+                    if self.checks > SUCCESSIVE_CHECKS && self.eject_in == Some(0) && self.insert_in.is_none() {
+                        self.last_check = 0;
+                        self.checks = 0;
+                        self.insert_in = Some(EMPTY_FRAMES);
+                        self.inserted = None;
+                        self.pending = None;
+                    }
                 }
                 let out = self.inserted.is_none();
                 (open_bus & 0xf8) | u8::from(out) | u8::from(out || !self.scanning) << 1 | u8::from(out) << 2
@@ -416,7 +464,6 @@ impl Mapper for Fds {
                 }
             }
             0x4024 if self.disk_io => {
-                self.idle = 0;
                         self.write_data = value;
                 self.transferred = false;
                 self.disk_irq = false;
@@ -439,7 +486,12 @@ impl Mapper for Fds {
     }
 
     fn cpu_clock(&mut self) {
-        self.idle = self.idle.saturating_add(1);
+        self.frame_clock += 1;
+        if self.frame_clock >= FRAME_CYCLES {
+            self.frame_clock = 0;
+            self.frame = self.frame.wrapping_add(1);
+            self.count_frame();
+        }
         if self.timer_enabled {
             if self.timer == 0 {
                 self.timer_irq = true;
@@ -499,16 +551,24 @@ impl Mapper for Fds {
     }
 
     fn bios_hook(&mut self, request: &[u8; 10]) {
-        if !self.auto_swap || self.inserted.is_none() {
+        if !self.auto_swap || self.auto_disabled {
             return;
         }
-        let mut matches = (0..self.sides).filter(|&side| {
-            self.header(side).iter().zip(request).all(|(&have, &want)| want == 0xff || have == want)
-        });
-        // Several matches (some unlicensed disks reuse headers): leave it.
-        if let (Some(side), None) = (matches.next(), matches.next()) {
-            self.inserted = Some(side);
+        let matching: Vec<usize> = (0..self.sides)
+            .filter(|&side| self.header(side).iter().zip(request).all(|(&have, &want)| want == 0xff || have == want))
+            .collect();
+        match matching[..] {
+            [side] => {
+                self.inserted = Some(side);
+                self.pending = None;
+            }
+            // Several matches (some unlicensed disks reuse headers): stop.
+            [_, _, ..] => self.auto_disabled = true,
+            [] => {}
         }
+        // No further changes until the disk has actually been read.
+        self.insert_in = None;
+        self.restart_in = None;
     }
 
     crate::mapper::impl_mapper_state!();
@@ -659,49 +719,52 @@ mod tests {
         assert_eq!(fds.disk_inserted(), Some(0));
     }
 
+    fn frames(fds: &mut Fds, n: u32) {
+        for _ in 0..n * FRAME_CYCLES {
+            fds.cpu_clock();
+        }
+    }
+
     #[test]
-    fn a_game_waiting_on_the_drive_status_gets_the_next_side_but_a_booting_one_does_not() {
+    fn after_a_fruitless_search_a_polling_game_gets_side_a_back_and_the_bios_check_picks_its_side() {
         let mut fds = drive();
-        // Nothing read yet, one status check per frame: never ejected.
+        // A game checking the drive every frame during play keeps its disk.
         for _ in 0..200 {
-            for _ in 0..29780 {
-                fds.cpu_clock();
+            frames(&mut fds, 1);
+            assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
+        }
+        // The BIOS searches the whole side: the head reaches its end.
+        read_bytes(&mut fds, 1);
+        while fds.motor {
+            fds.cpu_clock();
+        }
+        // 77 frames later, steady checks eject the disk...
+        frames(&mut fds, ARM_FRAMES);
+        let mut ejected_after = None;
+        for check in 0..30 {
+            frames(&mut fds, 1);
+            if fds.cpu_read(0x4032, 0) & 1 != 0 {
+                ejected_after = Some(check);
+                break;
             }
-            assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
         }
-        // Nothing read from this side yet (as while the BIOS boots): kept.
-        for _ in 0..5000 {
-            assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
-        }
-        // After reading it, a waiting loop: ejected, then back after a swap's time.
-        read_bytes(&mut fds, 2);
-        fds.cpu_write(0x4025, 0x2e);
-        for _ in 0..IDLE_CYCLES {
-            fds.cpu_clock();
-        }
-        let mut ejected = false;
-        for _ in 0..5000 {
-            fds.cpu_clock();
-            ejected |= fds.cpu_read(0x4032, 0) & 1 != 0;
-        }
-        assert!(ejected);
-        for _ in 0..=SWAP_CYCLES {
-            fds.cpu_clock();
-        }
-        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
-        assert_eq!(fds.disk_inserted(), Some(1), "the next side");
-        // Nothing read from the new side yet: no further swaps.
-        for _ in 0..IDLE_CYCLES + 5000 {
-            fds.cpu_clock();
-        }
-        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
-        // Single-sided disks are never swapped.
+        assert_eq!(ejected_after, Some(SUCCESSIVE_CHECKS + 1), "a first check, then more than 20");
+        // ...side A goes back in 77 frames later...
+        frames(&mut fds, EMPTY_FRAMES);
+        assert_eq!(fds.disk_inserted(), Some(0));
+        // ...and the BIOS header check asking for side B inserts it.
+        fds.bios_hook(&[0x01, b'T', b'S', b'T', b' ', 0xff, 1, 0xff, 0xff, 0xff]);
+        assert_eq!(fds.disk_inserted(), Some(1));
+        // Single-sided disks are never ejected.
         let mut one = drive();
         one.sides = 1;
-        for _ in 0..IDLE_CYCLES {
+        read_bytes(&mut one, 1);
+        while one.motor {
             one.cpu_clock();
         }
-        for _ in 0..5000 {
+        frames(&mut one, ARM_FRAMES);
+        for _ in 0..60 {
+            frames(&mut one, 1);
             assert_eq!(one.cpu_read(0x4032, 0) & 1, 0);
         }
     }
