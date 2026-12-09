@@ -195,13 +195,15 @@ fn main() -> ExitCode {
                 if ring.len() == keep {
                     ring.pop_front();
                 }
-                ring.push_back((s, ops));
+                ring.push_back((s, ops, nes.apu.irq(), nes.cart.irq(), nes.ppu.scanline, nes.ppu.dot));
                 nes.step();
             }
-            for (s, o) in ring {
+            for (s, o, apu_irq, cart_irq, line, dot) in ring {
                 println!(
-                    "{:04X}  {:02X} {:02X} {:02X}  A:{:02X} X:{:02X} Y:{:02X} P:{:02X} SP:{:02X} CYC:{}",
-                    s.pc, o[0], o[1], o[2], s.a, s.x, s.y, s.p, s.sp, s.cycles
+                    "{:04X}  {:02X} {:02X} {:02X}  A:{:02X} X:{:02X} Y:{:02X} P:{:02X} SP:{:02X} CYC:{} PPU:{},{} IRQ:{}{}",
+                    s.pc, o[0], o[1], o[2], s.a, s.x, s.y, s.p, s.sp, s.cycles, line, dot,
+                    if apu_irq { "A" } else { "-" },
+                    if cart_irq { "C" } else { "-" }
                 );
             }
             println!("jammed={} frames={}", nes.jammed, nes.ppu.frame_count - start);

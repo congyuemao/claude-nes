@@ -16,10 +16,18 @@ pub(super) fn new(info: &RomInfo) -> Discrete {
         cart.base.prg_ram.resize(0x2000, 0);
         cart.base.prg_ram_enabled = true;
         cart
-    } else {
+    } else if info.nes2 {
         Discrete::new(info, "BNROM", |base, addr, value| {
             if addr >= 0x8000 {
                 base.set_prg_32k(base.bus_conflict(addr, value) as isize);
+            }
+        })
+    } else {
+        // iNES 1.0 images skip the bus conflict, as FCEUX does. Oversized Chinese
+        // releases (1 MiB) write bank numbers over code that would mask them.
+        Discrete::new(info, "BNROM", |base, addr, value| {
+            if addr >= 0x8000 {
+                base.set_prg_32k(value as isize);
             }
         })
     }

@@ -144,6 +144,20 @@ fn gxrom_and_jaleco140_decode_their_respective_latches() {
 }
 
 #[test]
+fn bnrom_bus_conflict_applies_to_nes2_images_only() {
+    // Page 0 holds zeros at $8000, so a conflicting write selects bank 0.
+    let mut nes2 = board(34, 0, 8, 0);
+    nes2.cpu_write(0x8000, 3);
+    assert_eq!(prg(&mut *nes2)[0], 0);
+    let mut img = image(34, 0, 8, 0);
+    img[7] &= 0xf0;
+    img[8..16].fill(0);
+    let mut ines1 = create(&parse(&img).unwrap()).unwrap();
+    ines1.cpu_write(0x8000, 3);
+    assert_eq!(prg(&mut *ines1), [12, 13, 14, 15]);
+}
+
+#[test]
 fn gxrom_bus_conflict_applies_to_nes2_images_only() {
     // Page 0's bytes are 0 except its last, so a write there is masked to 0.
     let mut nes2 = board(66, 0, 8, 4);

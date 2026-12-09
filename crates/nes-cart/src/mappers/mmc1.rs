@@ -31,6 +31,12 @@ impl EventTimer {
     }
 }
 
+/// SUROM/SXROM select the upper 256 KiB with CHR bit 4. Only 512 KiB images use
+/// that wiring: sizes between 256 and 512 KiB exist only as expanded hacks
+/// (e.g. 256 + 32 KiB translations), which expect the physically last 16 KiB
+/// bank fixed at $C000.
+const SUROM_PRG: usize = 0x80000;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Mmc1 {
     base: CartBase,
@@ -59,7 +65,7 @@ impl Mmc1 {
             && base.prg_rom.len() <= 0x40000
             && info.submapper != 5;
         let chr_controls_cpu =
-            event || snrom || base.prg_ram.len() > 0x2000 || base.prg_rom.len() > 0x40000;
+            event || snrom || base.prg_ram.len() > 0x2000 || base.prg_rom.len() >= SUROM_PRG;
         let mut board = Self {
             base,
             shift: 0x10,
@@ -90,7 +96,7 @@ impl Mmc1 {
             }
             return;
         }
-        let outer = if self.base.prg_rom.len() > 0x40000 {
+        let outer = if self.base.prg_rom.len() >= SUROM_PRG {
             pins & 0x10
         } else {
             0
@@ -98,7 +104,7 @@ impl Mmc1 {
         if self.base.submapper == 5 {
             self.base.set_prg_32k(0);
         } else {
-            let last = if self.base.prg_rom.len() > 0x40000 {
+            let last = if self.base.prg_rom.len() >= SUROM_PRG {
                 (outer | 15) as isize
             } else {
                 -1

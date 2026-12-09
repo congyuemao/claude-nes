@@ -421,3 +421,21 @@ fn nes2_mmc3_keeps_the_real_chips_ram_protection_and_open_bus() {
     m.cpu_write(0x5000, 4);
     assert_eq!(prg(&mut *m)[0], 3);
 }
+
+#[test]
+fn ines1_mmc3_with_a_512k_plus_128k_image_mirrors_the_small_chip_upward() {
+    let mut m = ines1_mmc3(40); // 640 KiB = 80 pages
+    bank(&mut *m, 6, 0x40);
+    bank(&mut *m, 7, 0x7c);
+    assert_eq!(prg(&mut *m), [64, 76, 78, 79]);
+    bank(&mut *m, 6, 0x3f);
+    assert_eq!(prg(&mut *m)[0], 63);
+}
+
+#[test]
+fn mmc1_images_between_256k_and_512k_fix_the_physically_last_bank() {
+    let mut m = board(1, 0, 18, 0); // 288 KiB: a 256 KiB game plus 32 KiB added by a hack
+    assert_eq!(prg(&mut *m), [0, 1, 34, 35]);
+    let mut surom = board(1, 0, 32, 0); // 512 KiB SUROM keeps its outer-bank wiring
+    assert_eq!(prg(&mut *surom), [0, 1, 30, 31]);
+}

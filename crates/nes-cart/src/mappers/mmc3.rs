@@ -170,14 +170,19 @@ impl Mmc3 {
                 Board::NesQj => (isize::from(self.outer & 1) << 4, 15),
                 _ => (0, -1),
             };
-            let upper = if self.ram_always_on && self.outer & 4 != 0 { 64 } else { 0 };
+            let upper = if self.ram_always_on && self.base.prg_rom.len() >= 0x100000 && self.outer & 4 != 0 {
+                64
+            } else {
+                0
+            };
             for (slot, bank) in [
                 (swap, r[6] as isize | upper),
                 (1, r[7] as isize | upper),
                 (swap ^ 2, -2),
                 (3, -1),
             ] {
-                self.base.set_prg_8k(slot, block | (bank & mask));
+                let bank = block | (bank & mask);
+                self.base.set_prg_8k(slot, self.two_chip_prg_bank(bank));
             }
         }
 
@@ -257,6 +262,24 @@ impl Mmc3 {
             self.base.prg_ram_enabled = value & 0x80 != 0;
             self.base.prg_ram_writable = value & 0x40 == 0;
         }
+    }
+
+    /// Images whose PRG size is not a power of two (e.g. 640 KiB = 512 + 128 KiB
+    /// translations) are a large chip followed by a smaller one: the small chip
+    /// answers, mirrored, for every bank in the upper half of the doubled range.
+    /// Only iNES 1.0 mapper 4 images get this decode; others wrap at the image size.
+    fn two_chip_prg_bank(&self, bank: isize) -> isize {
+        let total = self.base.prg_banks_8k();
+        if !self.ram_always_on || total.is_power_of_two() {
+            return bank;
+        }
+        let large = 1usize << (usize::BITS - 1 - total.leading_zeros());
+        let small = total - large;
+        if !small.is_power_of_two() {
+            return bank;
+        }
+        let b = (bank as usize) & (2 * large - 1);
+        (if b < large { b } else { large + (b - large) % small }) as isize
     }
 
     fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
