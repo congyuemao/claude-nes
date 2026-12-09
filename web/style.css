@@ -67,6 +67,10 @@ h1 span { display: inline-block; margin-left: 14px; font-size: .85rem; letter-sp
 .idle p { color: #adbb9e; font-size: .83rem; letter-spacing: .12em; margin-top: 3px }
 #drop-hint { color: #b6c2ab; background: transparent; border: 0; font: 12px var(--mono); margin-top: 20px; padding: 8px }
 #drop-hint:hover { color: var(--accent) }
+.builtin { margin-top: 18px; padding: 9px 20px; background: #f3c74a; color: #1d1606; border-color: #ffe08a; font-weight: 650; font-size: .95rem; border-radius: 6px }
+.builtin:enabled:hover { background: #ffd866 }
+.builtin span { display: block; font-size: .78rem; font-weight: 500; margin-top: 2px }
+button.wide { width: 100%; min-height: 38px; margin-top: 8px; font-size: .85rem }
 .statusline { gap: 16px; min-height: 42px; color: var(--muted); font: 11px var(--mono); padding-inline: 4px }
 #rom-name { margin-right: auto; text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
 #mapper, #fps { flex: none }
@@ -136,6 +140,7 @@ footer a span { color: var(--accent) }
   .monitor:fullscreen .glass { height: auto; flex: 1 }
   #cartridge-art { width: 128px; margin-bottom: 5px }
   #drop-hint { margin-top: 6px }
+  .builtin { margin-top: 8px }
   .panel { padding: 0 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px }
   .panel section { padding: 14px 0 }
   .panel section:first-child { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px }

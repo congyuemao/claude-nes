@@ -30,6 +30,11 @@ jobs:
         if: always()
         continue-on-error: true
         run: ./target/release/nes-headless suite tests/tasvideos.txt --json tasvideos.json --md tasvideos.md
+      - name: Star Basket (rebuild the built-in game from source, replay its demo and a scripted game)
+        if: always()
+        run: |
+          python3 games/star-basket/build.py --check
+          ./target/release/nes-headless suite tests/games.txt
       - name: Publish results to the job summary
         if: always()
         run: |

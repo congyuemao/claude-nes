@@ -7,8 +7,9 @@ with OpenAI **Codex** as a helper and independent reviewer. Built in one night (
 
 [![tests](https://github.com/congyuemao/claude-nes/actions/workflows/ci.yml/badge.svg)](https://github.com/congyuemao/claude-nes/actions/workflows/ci.yml)
 
-**Play in your browser / 在线试玩: <https://congyuemao.github.io/claude-nes/>**. Open or drop your own `.nes`
-or `.zip` file. It runs entirely in your browser and is never uploaded. No games are included.
+**Play in your browser / 在线试玩: <https://congyuemao.github.io/claude-nes/>**. Click **Play Star Basket**
+for the built-in original game, or open or drop your own `.nes` or `.zip` file. Your files run entirely in
+your browser and are never uploaded.
 
 ## Scorecard / 成绩单
 
@@ -89,6 +90,19 @@ The decoder outputs 512 × 240 samples with 8:7 NES pixel proportions by default
 Quick saves use CNES v3 and include the selected devices and composite scanline phases.
 The player also reads v2 saves. Earlier CNES v1 quick saves require the previous player.
 
+## Built-in game: Star Basket (接星星)
+
+So that the web player has something to play without your own files, Claude also wrote an original NES game
+for it from scratch: [games/star-basket](games/star-basket). Catch the falling stars in your basket, dodge the
+meteors and climb nine levels. It has a title screen with a hand-drawn Chinese title, its own song and sound
+effects, a high score kept in battery-backed RAM, pause, and an arcade-style demo in which an autopilot plays.
+
+Everything in it was made for this repository: the 6502 assembly program, the tile art and font, the screen
+layouts, the song, and the small two-pass 6502 assembler that builds it. Rebuilding needs only Python
+(`python games/star-basket/build.py`). CI rebuilds it, checks that the result matches the committed ROM byte
+for byte, and replays the demo and a scripted game against frame checksums (`tests/games.txt`). These checks
+are not counted in the accuracy scorecard.
+
 ## Layout
 
 | crate | purpose |
@@ -99,6 +113,8 @@ The player also reads v2 saves. Earlier CNES v1 quick saves require the previous
 | `nes-headless` | test-ROM runner, nestest comparison, AccuracyCoin runner, screenshots, ROM scanner |
 | `nes-desktop` | SDL3 desktop player |
 | `nes-web` | WebAssembly player (no wasm-bindgen; plain C ABI) |
+
+`games/star-basket` holds the built-in game, its art and music generator, and its assembler.
 
 ## Reproduce
 
@@ -112,6 +128,9 @@ cargo build --release -p nes-headless
 cargo test --release -p nes-core --test input_roms -- --ignored
 ./target/release/nes-headless statetest test-roms/homebrew/nova.nes 120
 ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv
+# The built-in game: rebuild from source and compare, then replay its checks.
+python games/star-basket/build.py --check
+./target/release/nes-headless suite tests/games.txt
 ```
 
 ## How it was built
@@ -123,6 +142,7 @@ controllers and the NTSC filter, fixed the APU/DMA AccuracyCoin items, and perfo
 review whose findings were fixed. Every change was gated on the test ROMs above. See the commit history
 for the full timeline.
 
-Test ROMs are third-party works and are not included in this repository.
+Test ROMs are third-party works and are not included in this repository. The only ROM in it is
+`games/star-basket/star-basket.nes`, which is original and built from the source next to it.
 
 License: MIT.

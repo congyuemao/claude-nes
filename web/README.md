@@ -8,7 +8,7 @@ node scripts/build-web.mjs
 
 Open `dist/web-single/index.html` directly for offline play, or serve `dist/web/` with a static server. For example, run `python -m http.server 8000 --directory dist/web` and open `http://localhost:8000`. Use HTTPS or localhost for hosted audio. The build uses the Cargo target directory reported by `cargo metadata`. It needs no JS packages or Wasm binding generator.
 
-Choose **Open ROM** or drop a `.nes` file anywhere. A ZIP can contain one ROM, stored or Deflate-compressed, up to 64 MiB uncompressed. Click the screen to give it keyboard focus. Use arrows or WASD to move, X/Z or K/J for A/B, Enter for Start and either Shift for Select. P pauses or resumes and Ctrl+R resets. Standard gamepads support two players. Touch controls appear on a touchscreen after loading a cartridge.
+Choose **Play Star Basket** for the built-in original game (`games/star-basket`), or choose **Open ROM** or drop a `.nes` file anywhere. A ZIP can contain one ROM, stored or Deflate-compressed, up to 64 MiB uncompressed. Click the screen to give it keyboard focus. Use arrows or WASD to move, X/Z or K/J for A/B, Enter for Start and either Shift for Select. P pauses or resumes and Ctrl+R resets. Standard gamepads support two players. Touch controls appear on a touchscreen after loading a cartridge.
 
 F5 or **Save state (存档)** saves a quick state. F8 or **Load state (读档)** restores it, including the displayed frame. Each ROM has its own slot in this origin’s IndexedDB.
 

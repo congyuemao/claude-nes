@@ -5,8 +5,8 @@
 桌面版和网页版、即时存档、光枪和打砖块旋钮手柄、NTSC 电视滤镜由 OpenAI Codex 作为助手编写，
 Codex 还做了一轮独立代码审查，问题均已修复。整个项目在 2026-12-09 一夜之间完成。
 
-**在线试玩：<https://congyuemao.github.io/claude-nes/>**　打开或拖入你自己的 `.nes` / `.zip` 游戏文件即可。
-游戏只在你的浏览器里运行，文件不会上传；网页里不附带任何游戏。
+**在线试玩：<https://congyuemao.github.io/claude-nes/>**　点 **Play Star Basket** 直接玩内置的原创游戏《接星星》，
+或者打开、拖入你自己的 `.nes` / `.zip` 游戏文件。你的文件只在你的浏览器里运行，不会上传。
 
 ## 成绩单
 
@@ -74,6 +74,18 @@ NES 2.0 文件头可以直接标明（子类型 4 / 1）。
   支持拖入 .nes / .zip、键盘、手柄和手机触屏按键，电池存档保存在浏览器本地。F5 / F8 可存取即时存档，每个 ROM 在 IndexedDB 中有一个存档槽。
   “输入”里可以给 2 号接口选光枪或旋钮，“显示”里可以打开 NTSC 滤镜（CRT 滤镜）。
 
+## 内置游戏《接星星》（Star Basket）
+
+为了让网页版不用自带游戏文件也能直接玩，Claude 还从零写了一款原创红白机游戏：[games/star-basket](../games/star-basket)。
+玩法是用篮子接住天上掉下的星星、躲开陨石，一共九关，越往后掉得越快。游戏有标题画面（中文标题“接星星”是手绘的像素字）、
+自己作曲的背景音乐和音效、断电不丢的最高分记录（电池存档）、暂停，以及街机式的演示模式：
+在标题画面不按键等十几秒，会由自动驾驶程序代玩一局。
+
+里面的一切都是为这个仓库新做的：6502 汇编写的游戏程序、像素画和字体、画面布局、乐曲，
+以及把它编译成 ROM 的小型 6502 汇编器。重新构建只需要 Python（`python games/star-basket/build.py`）。
+GitHub Actions 每次都会从源码重新构建，核对结果与仓库里的 ROM 逐字节一致，
+再用画面校验和回放演示模式和一局脚本操作（`tests/games.txt`）。这些检查不计入精度成绩单。
+
 ## 复现
 
 ```sh
@@ -83,6 +95,10 @@ cargo build --release -p nes-headless
 ./target/release/nes-headless suite tests/suite.txt
 ./target/release/nes-headless suite tests/tasvideos.txt
 ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv
+# 内置游戏：从源码重新构建并核对，再回放它的检查
+python games/star-basket/build.py --check
+./target/release/nes-headless suite tests/games.txt
 ```
 
-测试 ROM 和游戏 ROM 的版权归各自作者所有，本仓库不包含任何 ROM。
+测试 ROM 和游戏 ROM 的版权归各自作者所有，本仓库不包含任何第三方 ROM。
+仓库里唯一的 ROM 是 `games/star-basket/star-basket.nes`，它是原创的，由旁边的源码构建。

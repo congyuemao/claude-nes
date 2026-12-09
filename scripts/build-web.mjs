@@ -14,6 +14,7 @@ const modulePath = path.join(metadata.target_directory, target, "web", "nes_web.
 const source = path.join(root, "web");
 const multi = path.join(root, "dist", "web");
 const single = path.join(root, "dist", "web-single");
+const builtinRom = await readFile(path.join(root, "games", "star-basket", "star-basket.nes"));
 const [html, css, js, wasm] = await Promise.all([
   readFile(path.join(source, "index.html"), "utf8"),
   readFile(path.join(source, "style.css"), "utf8"),
@@ -28,6 +29,7 @@ function inline(html, tag, content) {
 let bundled = inline(html, '<link rel="stylesheet" href="style.css">', "<style>\n" + css + "\n</style>");
 bundled = inline(bundled, '<script src="app.js" defer></script>', [
   '<script type="application/octet-stream" id="nes-wasm">' + wasm.toString("base64") + "</script>",
+  '<script type="application/octet-stream" id="builtin-rom">' + builtinRom.toString("base64") + "</script>",
   "<script>\n" + js.replace(/<\/script/gi, "<\\/script") + "\n</script>"
 ].join("\n"));
 
@@ -36,8 +38,9 @@ const files = ["index.html", "app.js", "style.css", "speaker-worklet.js"];
 await Promise.all([
   ...files.map(name => copyFile(path.join(source, name), path.join(multi, name))),
   writeFile(path.join(multi, "nes_web.wasm"), wasm),
+  writeFile(path.join(multi, "star-basket.nes"), builtinRom),
   writeFile(path.join(single, "index.html"), bundled)
 ]);
-for (const file of [...files, "nes_web.wasm"].map(n => path.join(multi, n)).concat(path.join(single, "index.html"))) {
+for (const file of [...files, "nes_web.wasm", "star-basket.nes"].map(n => path.join(multi, n)).concat(path.join(single, "index.html"))) {
   console.log(path.relative(root, file), (await stat(file)).size, "bytes");
 }

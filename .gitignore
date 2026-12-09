@@ -7,3 +7,4 @@ target/
 out-*
 /.claude/
 dist/
+games/star-basket/build/

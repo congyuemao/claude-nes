@@ -532,7 +532,8 @@
     const labels = { loading: "Loading (载入中)", idle: "Standby (待机)", paused: "Paused (暂停)", playing: "Playing (运行中)" };
     $("state").textContent = labels[mode];
     $("state").dataset.mode = mode;
-    $("open").disabled = $("drop-hint").disabled = !wasm || busy || statePending;
+    $("open").disabled = $("drop-hint").disabled = $("builtin").disabled = $("builtin-side").disabled =
+      !wasm || busy || statePending;
     $("save-state").disabled = $("load-state").disabled = !game || busy || statePending;
     $("reset").disabled = $("pause").disabled = !game || busy;
     $("pause").lastElementChild.textContent = paused ? "Resume (继续)" : "Pause (暂停)";
@@ -622,6 +623,22 @@
     finally { busy = false; clockReset(); status(); }
   }
   $("open").onclick = $("drop-hint").onclick = () => $("file").click();
+  // The built-in cartridge: Star Basket, an original game made for this player (games/star-basket).
+  async function builtinCartridge() {
+    const embedded = $("builtin-rom");
+    let bytes;
+    if (embedded) bytes = Uint8Array.from(atob(embedded.textContent.trim()), c => c.charCodeAt(0));
+    else {
+      const response = await fetch("star-basket.nes");
+      if (!response.ok) throw Error("star-basket.nes · HTTP " + response.status);
+      bytes = new Uint8Array(await response.arrayBuffer());
+    }
+    return new File([bytes], "Star Basket (接星星).nes");
+  }
+  $("builtin").onclick = $("builtin-side").onclick = () => {
+    if (busy || statePending || !wasm) return;
+    builtinCartridge().then(openFile, e => error("Couldn’t open the built-in game (无法载入内置游戏)", e));
+  };
   $("file").onchange = () => {
     const file = $("file").files[0];
     $("file").value = "";

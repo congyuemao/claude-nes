@@ -27,6 +27,7 @@
           <div class="idle" id="idle">
             <canvas width="64" height="54" id="cartridge-art" aria-hidden="true"></canvas>
             <h2>Insert a cartridge</h2><p lang="zh">载入游戏卡带</p>
+            <button id="builtin" class="builtin" disabled>▶ Play <b>Star Basket</b><span lang="zh">试玩原创游戏《接星星》</span></button>
             <button id="drop-hint" disabled>Drop a .nes or .zip here <span lang="zh">(拖入文件)</span></button>
           </div>
         </div>
@@ -42,6 +43,7 @@
         <section><h2>Console <small lang="zh">控制台</small></h2>
           <input id="file" type="file" accept=".nes,.zip" hidden>
           <button id="open" class="primary" disabled><i class="open-icon" aria-hidden="true">↥</i>Open ROM <span lang="zh">(打开游戏)</span></button>
+          <button id="builtin-side" class="wide" disabled>★ Star Basket <span lang="zh">(接星星)</span></button>
           <div class="transport"><button id="pause" disabled><b aria-hidden="true">Ⅱ</b><span>Pause (暂停)</span></button>
             <button id="reset" disabled><b aria-hidden="true">↺</b>Reset (重置)</button></div>
           <div class="transport"><button id="save-state" title="F5" disabled>Save state (存档)</button>
