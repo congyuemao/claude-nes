@@ -56,6 +56,7 @@ A cycle-accurate NES emulator written from scratch by AI in one night · **[Engl
 | **2026-12-08 16:48 UTC** | GitHub 记录的建仓时间。 |
 | **10 小时 53 分后** | **[v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)** 发布前的最后一次改动，作为“一夜版”固定下来，不再改动（[试玩](https://congyuemao.github.io/claude-nes/v0.1.0/)）。 |
 | **再过约 8 小时** | **[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0)**：加上 FDS 磁碟机和正版游戏库成绩（[试玩](https://congyuemao.github.io/claude-nes/v0.2.0/)）。 |
+| **再过约 15 小时** | **[v0.3.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.3.0)**：整理代码、方便以后维护，成绩不变，快了约 3%（[试玩](https://congyuemao.github.io/claude-nes/v0.3.0/)）。 |
 | **之后** | 在 `main` 上继续打磨。每个发布版都保留自己的试玩地址。 |
 
 架构设计和 CPU、PPU、总线时序、测试框架、按真机录音校准声音由 **Claude**（Anthropic）完成；APU、大部分卡带芯片、

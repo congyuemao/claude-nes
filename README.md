@@ -61,6 +61,7 @@ Thousands of test ROMs grade it, and any game shows at a glance whether it works
 | **2026-12-08 16:48 UTC** | GitHub records the repository's creation. |
 | **+10 h 53 min** | Last change before **[v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)**, frozen as the one-night version ([play it](https://congyuemao.github.io/claude-nes/v0.1.0/)). |
 | **+about 8 h more** | **[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0)**: the Famicom Disk System and the licensed-library results ([play it](https://congyuemao.github.io/claude-nes/v0.2.0/)). |
+| **+about 15 h more** | **[v0.3.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.3.0)**: a cleanup for maintainability, with the same results and about 3 % more speed ([play it](https://congyuemao.github.io/claude-nes/v0.3.0/)). |
 | **since** | Polishing on `main`. Every release stays playable at its own address. |
 
 **Claude** (Anthropic) designed the architecture and wrote the CPU, PPU, bus and DMA timing, the test
