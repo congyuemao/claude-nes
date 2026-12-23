@@ -50,9 +50,29 @@ impl Triangle {
         }
     }
 
+    fn running(&self) -> bool {
+        self.length.active() && self.linear != 0
+    }
+
     pub(crate) fn tick(&mut self) {
-        if self.timer.tick(self.period) && self.length.active() && self.linear != 0 {
+        if self.timer.tick(self.period) && self.running() {
             self.phase = (self.phase + 1) & 31;
+        }
+    }
+
+    /// Ticks that leave the output alone (see `Pulse::quiet_ticks`).
+    pub(crate) fn quiet_ticks(&self) -> u32 {
+        if self.running() {
+            self.timer.remaining()
+        } else {
+            u32::MAX
+        }
+    }
+
+    pub(crate) fn skip(&mut self, ticks: u32) {
+        let steps = self.timer.skip(self.period, ticks);
+        if self.running() {
+            self.phase = (u32::from(self.phase) + steps) as u8 & 31;
         }
     }
 

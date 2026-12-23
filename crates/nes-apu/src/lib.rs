@@ -7,6 +7,7 @@ mod dmc;
 mod frame_counter;
 mod noise;
 mod pulse;
+mod quiet;
 mod resampler;
 #[cfg(test)]
 mod tests;
@@ -66,6 +67,18 @@ pub struct Apu {
     // per CPU cycle while the levels change far less often.
     #[serde(skip)]
     mix_cache: std::cell::Cell<(u32, f32)>,
+    // The channel levels may differ from the memo.
+    #[serde(skip, default = "stale")]
+    mix_stale: std::cell::Cell<bool>,
+    // Cycles that `clock` may still skip, out of those planned (see `quiet`).
+    #[serde(skip)]
+    quiet: u32,
+    #[serde(skip)]
+    planned: u32,
+}
+
+fn stale() -> std::cell::Cell<bool> {
+    std::cell::Cell::new(true)
 }
 
 impl Apu {
@@ -81,11 +94,15 @@ impl Apu {
             dmc: Dmc::new(),
             reserved: 0,
             mix_cache: std::cell::Cell::new((u32::MAX, 0.0)),
+            mix_stale: stale(),
+            quiet: 0,
+            planned: 0,
         }
     }
 
     /// Change the clock tables. Channel register values and DMA state survive.
     pub fn set_region(&mut self, region: Region) {
+        self.settle();
         self.region = region;
         self.frame.set_region(region);
     }
@@ -110,7 +127,18 @@ impl Apu {
     }
 
     /// Advance exactly one CPU cycle, before its memory access.
+    #[inline]
     pub fn clock(&mut self) {
+        if self.quiet != 0 {
+            self.quiet -= 1;
+        } else {
+            self.clock_units();
+        }
+    }
+
+    fn clock_units(&mut self) {
+        self.settle();
+        self.mix_stale.set(true);
         let get = self.next_cycle & 1 == 0;
         self.next_cycle = self.next_cycle.wrapping_add(1);
         self.triangle.tick();
@@ -126,6 +154,7 @@ impl Apu {
         self.pulse[1].length.commit();
         self.triangle.length.commit();
         self.noise.length.commit();
+        self.plan_quiet();
     }
 
     fn frame_clocks(&mut self, clocks: Clocks) {
@@ -148,6 +177,8 @@ impl Apu {
 
     /// Write an APU register. Unmapped addresses have no effect.
     pub fn write(&mut self, addr: u16, value: u8) {
+        self.settle();
+        self.mix_stale.set(true);
         let get = self.next_cycle & 1 != 0; // Parity of the cycle just clocked.
         match addr {
             0x4000..=0x4007 => {
@@ -178,6 +209,7 @@ impl Apu {
 
     /// Read $4015 and acknowledge the frame interrupt. Bit 5 is returned as zero.
     pub fn read_status(&mut self) -> u8 {
+        self.settle();
         let status = self.peek_status();
         self.frame.acknowledge();
         status
@@ -198,8 +230,9 @@ impl Apu {
 
     /// Claim one fetch on its first eligible halt cycle. After a successful
     /// poll the CPU owns halt retries and alignment until it delivers the byte.
+    #[inline]
     pub fn dmc_dma_pending(&mut self) -> bool {
-        self.dmc.poll()
+        self.quiet == 0 && self.dmc.poll()
     }
 
     /// A reload aborted by a sample stop holds RDY for just the next CPU cycle.
@@ -214,12 +247,22 @@ impl Apu {
 
     /// Deliver the byte on the DMA read cycle, after clocking that cycle.
     pub fn dmc_dma_complete(&mut self, value: u8) {
+        self.settle();
         self.dmc.complete(value);
     }
 
     /// Instantaneous unfiltered mono DAC level. The algebraic form below
     /// also covers zero input. See <https://www.nesdev.org/wiki/APU_Mixer>.
+    #[inline]
     pub fn output(&self) -> f32 {
+        if self.mix_stale.replace(false) {
+            self.mix()
+        } else {
+            self.mix_cache.get().1
+        }
+    }
+
+    fn mix(&self) -> f32 {
         let p = u32::from(self.pulse[0].output() + self.pulse[1].output());
         let t = u32::from(self.triangle.output());
         let n = u32::from(self.noise.output());

@@ -155,6 +155,20 @@ impl Dmc {
         }
     }
 
+    /// Get cycles before the output clock, or `None` while a request or a stop
+    /// is being worked out: that takes notice of every cycle.
+    pub(crate) fn quiet_ticks(&self) -> Option<u32> {
+        let busy = self.request_delay.is_some() || self.halt_pulse || self.active_at_get != self.active();
+        self.timer.filter(|_| !busy).map(u32::from)
+    }
+
+    /// Pass that many get cycles.
+    pub(crate) fn skip(&mut self, gets: u32) {
+        if let Some(timer) = &mut self.timer {
+            *timer -= gets as u16;
+        }
+    }
+
     pub(crate) fn tick(&mut self, region: Region, get: bool) {
         if let Some(delay) = &mut self.request_delay {
             *delay = delay.saturating_sub(1);

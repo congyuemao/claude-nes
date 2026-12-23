@@ -90,6 +90,21 @@ impl Pulse {
         }
     }
 
+    /// Ticks that leave the output alone: until the next step of the sequencer
+    /// if the channel can be heard, else any number.
+    pub(crate) fn quiet_ticks(&self) -> u32 {
+        if self.length.active() && self.envelope.volume() != 0 && !self.muted() {
+            self.timer.remaining()
+        } else {
+            u32::MAX
+        }
+    }
+
+    pub(crate) fn skip(&mut self, ticks: u32) {
+        let steps = self.timer.skip(self.period, ticks);
+        self.phase = (u32::from(self.phase) + steps) as u8 & 7;
+    }
+
     pub(crate) fn output(&self) -> u8 {
         if self.length.active()
             && !self.muted()

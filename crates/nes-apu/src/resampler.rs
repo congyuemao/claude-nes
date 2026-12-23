@@ -53,6 +53,9 @@ pub struct AudioResampler {
     // The high-pass state is primed from the first sample so the console's power-on DC
     // level (the triangle DAC idles at 15) does not produce a click.
     primed: bool,
+    // The current level and for how many cycles it is still to be processed.
+    held: f32,
+    held_cycles: u32,
 }
 
 impl AudioResampler {
@@ -71,10 +74,14 @@ impl AudioResampler {
             low_pass: Filter::new(rate, 14_000.0, false),
             ready: Vec::new(),
             primed: false,
+            held: 0.0,
+            held_cycles: 0,
         }
     }
 
+    /// Everything needed to go on from here. Call `settle` first.
     pub fn history(&self) -> AudioHistory {
+        debug_assert_eq!(self.held_cycles, 0);
         AudioHistory {
             base: LegacyAudioHistory {
                 output_rate: self.output_rate as u32,
@@ -90,6 +97,7 @@ impl AudioResampler {
     /// Drop already played/queued samples. At a different host rate, start a new interval.
     pub fn restore_history(&mut self, input_rate: f64, history: Option<AudioHistory>) {
         self.input_rate = input_rate;
+        self.held_cycles = 0;
         self.ready.clear();
         let history = history
             .filter(|h| h.base.output_rate == self.output_rate as u32)
@@ -106,6 +114,7 @@ impl AudioResampler {
     /// Change the CPU clock while preserving elapsed audio time and filter history.
     pub fn set_input_rate(&mut self, input_rate_hz: f64) {
         assert!(input_rate_hz.is_finite() && input_rate_hz > 0.0);
+        self.settle();
         // PAL/NTSC changes normally stay in the same mode. Crossing the
         // downsampling boundary invalidates the previous input edge.
         if (self.input_rate > self.output_rate) != (input_rate_hz > self.output_rate) {
@@ -117,13 +126,38 @@ impl AudioResampler {
         self.input_rate = input_rate_hz;
     }
 
-    /// Schedule the mixed DAC edge before reducing the sample rate.
+    /// The level during one CPU cycle. It rarely changes from one cycle to the
+    /// next, so equal ones are only counted here and processed together.
+    #[inline]
     pub fn push(&mut self, sample: f32) {
+        if sample.to_bits() != self.held.to_bits() {
+            self.settle();
+            self.held = sample;
+        }
+        self.held_cycles += 1;
+    }
+
+    /// Process the cycles counted so far.
+    pub fn settle(&mut self) {
+        let cycles = std::mem::take(&mut self.held_cycles);
+        if cycles == 0 {
+            return;
+        }
+        // Only the first of them can be an edge. Schedule its correction
+        // before reducing the sample rate.
         if self.output_rate < self.input_rate {
             self.band
-                .push(f64::from(sample), self.phase, self.input_rate);
+                .push(f64::from(self.held), self.phase, self.input_rate);
         }
-        self.push_box(sample);
+        let area = self.output_rate * f64::from(self.held);
+        for _ in 0..cycles {
+            if self.phase + self.output_rate >= self.input_rate {
+                self.push_box(self.held);
+            } else {
+                self.phase += self.output_rate;
+                self.area += area;
+            }
+        }
     }
 
     // The underlying integrator splits a cycle that crosses a bin boundary.
@@ -151,6 +185,7 @@ impl AudioResampler {
 
     /// Append all completed samples, retaining a partially filled output interval.
     pub fn drain(&mut self, out: &mut Vec<f32>) {
+        self.settle();
         out.append(&mut self.ready);
     }
 }

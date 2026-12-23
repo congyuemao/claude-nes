@@ -15,6 +15,22 @@ impl Divider {
             false
         }
     }
+
+    /// Ticks until the one that expires.
+    pub(crate) fn remaining(&self) -> u32 {
+        self.0.into()
+    }
+
+    /// Tick `ticks` times with a constant period; returns the expiries.
+    pub(crate) fn skip(&mut self, reload: u16, ticks: u32) -> u32 {
+        let Some(after_first) = ticks.checked_sub(self.remaining() + 1) else {
+            self.0 -= ticks as u16;
+            return 0;
+        };
+        let period = u32::from(reload) + 1;
+        self.0 = reload - (after_first % period) as u16;
+        1 + after_first / period
+    }
 }
 
 /// <https://www.nesdev.org/wiki/APU_Length_Counter>. The published table
@@ -64,6 +80,11 @@ impl Length {
             self.reload_value = LENGTHS[(register >> 3) as usize];
             self.prev_value = self.count;
         }
+    }
+
+    /// The next `commit` will change something.
+    pub(crate) fn pending(&self) -> bool {
+        self.reload_value != 0 || self.halt != self.new_halt
     }
 
     /// Apply pending register writes; called at the end of every APU clock.

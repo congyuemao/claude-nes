@@ -58,11 +58,34 @@ impl Noise {
         }
     }
 
-    pub(crate) fn tick(&mut self, region: Region) {
+    fn reload(&self, region: Region) -> u16 {
         let periods = if region == Region::Pal { &PAL } else { &NTSC };
-        if self.timer.tick(periods[self.rate as usize] / 2 - 1) {
-            let feedback = (self.shift ^ (self.shift >> self.tap)) & 1;
-            self.shift = (self.shift >> 1) | (feedback << 14);
+        periods[usize::from(self.rate & 15)] / 2 - 1
+    }
+
+    fn step(&mut self) {
+        let feedback = (self.shift ^ (self.shift >> self.tap)) & 1;
+        self.shift = (self.shift >> 1) | (feedback << 14);
+    }
+
+    pub(crate) fn tick(&mut self, region: Region) {
+        if self.timer.tick(self.reload(region)) {
+            self.step();
+        }
+    }
+
+    /// Ticks that leave the output alone (see `Pulse::quiet_ticks`).
+    pub(crate) fn quiet_ticks(&self) -> u32 {
+        if self.length.active() && self.envelope.volume() != 0 {
+            self.timer.remaining()
+        } else {
+            u32::MAX
+        }
+    }
+
+    pub(crate) fn skip(&mut self, region: Region, ticks: u32) {
+        for _ in 0..self.timer.skip(self.reload(region), ticks) {
+            self.step();
         }
     }
 

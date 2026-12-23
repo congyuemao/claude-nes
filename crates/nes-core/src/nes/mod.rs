@@ -280,7 +280,7 @@ impl Nes {
 
     /// Press the reset button.
     pub fn reset(&mut self) {
-        self.catch_up_ppu();
+        self.settle();
         self.sp = self.sp.wrapping_sub(3);
         self.p |= crate::cpu::FLAG_I;
         self.jammed = false;
@@ -508,7 +508,17 @@ impl Nes {
     /// Execute one instruction (plus an interrupt sequence if one is pending afterwards).
     pub fn step(&mut self) {
         self.run_instruction();
+        self.settle();
+    }
+
+    /// Bring every device to the present. The public functions that run the
+    /// console end with this, so whoever looks at it sees a consistent whole.
+    fn settle(&mut self) {
         self.catch_up_ppu();
+        self.apu.settle();
+        if let Some(r) = &mut self.resampler {
+            r.settle();
+        }
     }
 
     /// `step`, leaving the PPU behind if it may be.
@@ -536,7 +546,7 @@ impl Nes {
         while self.ppu.frame_count == f && self.cycle_count.wrapping_sub(start) < 200_000 {
             self.run_instruction();
         }
-        self.catch_up_ppu();
+        self.settle();
     }
 
     /// Run a number of CPU cycles (at instruction granularity).
@@ -545,7 +555,7 @@ impl Nes {
         while self.cycle_count.wrapping_sub(start) < cycles {
             self.run_instruction();
         }
-        self.catch_up_ppu();
+        self.settle();
     }
 
     /// 256x240 frame of 9-bit color indices (6-bit palette index | emphasis << 6).

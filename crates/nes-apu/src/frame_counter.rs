@@ -115,6 +115,24 @@ impl FrameCounter {
         }
     }
 
+    /// Cycles before the next step, or none while a write, a read or the last
+    /// step is still taking effect.
+    pub(crate) fn quiet_cycles(&self, region: Region) -> u32 {
+        if self.delay != 0 || self.clear_on_get || self.irq_set_now || self.previous != Clocks::default() {
+            return 0;
+        }
+        let steps = Steps::for_region(region);
+        let end = if self.five_step { steps.fifth } else { steps.fourth };
+        [steps.first, steps.second, steps.third, end - 1]
+            .into_iter()
+            .find(|&step| step >= self.next)
+            .map_or(0, |step| (step - self.next).into())
+    }
+
+    pub(crate) fn skip(&mut self, cycles: u32) {
+        self.next += cycles as u16;
+    }
+
     pub(crate) fn tick(&mut self, region: Region, get: bool) -> Clocks {
         let steps = Steps::for_region(region);
         let end = if self.five_step {
