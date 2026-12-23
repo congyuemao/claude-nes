@@ -58,7 +58,7 @@ A cycle-accurate NES emulator written from scratch by AI in one night · **[Engl
 | **10 小时 53 分后** | **[v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)** 发布前的最后一次改动，作为“一夜版”固定下来，不再改动（[试玩](https://congyuemao.github.io/claude-nes/v0.1.0/)）。 |
 | **再过约 8 小时** | **[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0)**：加上 FDS 磁碟机和正版游戏库成绩（[试玩](https://congyuemao.github.io/claude-nes/v0.2.0/)）。 |
 | **再过约 15 小时** | **[v0.3.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.3.0)**：整理代码、方便以后维护，成绩不变，快了约 3%（[试玩](https://congyuemao.github.io/claude-nes/v0.3.0/)）。 |
-| **再过约 14 天** | **[v0.4.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.4.0)**：速度翻倍还多、成绩不变，存档可以在网页版和桌面版之间搬，去掉尖细杂音（[试玩](https://congyuemao.github.io/claude-nes/v0.4.0/)）。 |
+| **再过约 14 天** | **[v0.4.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.4.0)**：速度约为原来的三倍、成绩不变，存档可以在网页版和桌面版之间搬，去掉尖细杂音（[试玩](https://congyuemao.github.io/claude-nes/v0.4.0/)）。 |
 | **之后** | 在 `main` 上继续打磨。每个发布版都保留自己的试玩地址。 |
 
 架构设计和 CPU、PPU、总线时序、测试框架、按真机录音校准声音由 **Claude**（Anthropic）完成；APU、大部分卡带芯片、
@@ -82,7 +82,7 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 | **红白机正版游戏库**（项目发起人自己下载的 1251 个游戏的公开合集：1933 个卡带文件、264 个磁碟机磁盘；不在本仓库里） | **卡带 1921 / 1933、磁盘 259 / 264 能进入看起来正常的画面** | 卡带每个跑 30 秒、磁盘每个跑 2 分钟，按脚本按 Start/A，逐张人眼查看最后的截图（三个助手分担，被标出的全部再复查）。磁盘自动换面。只检查能否启动和前几个画面，不是通关。没过的列在局限说明里 |
 | **392 个汉化版商业游戏**（项目发起人自己下载的公开合集，不在本仓库里） | **389 / 392 能进入看起来正常的画面** | 每个游戏跑 30 秒，按脚本按 Start/A，然后逐张人眼查看截图。这只检查能否启动、前几个画面是否正常，不是完整通关。没过的 3 个列在局限说明里 |
 | 日版扩展音源 | FDS 磁碟机（波形表加调制）、VRC6、VRC7（FM 合成）、Sunsoft 5B、Namco 163、MMC5 | |
-| 速度 | SPEED_ZH | 实时速度为 60 帧/秒 |
+| 速度 | 多数游戏在本机是实时速度的 10–15 倍（开声音 640–900 帧/秒，MMC5 游戏约 380），浏览器（WebAssembly）430–560 帧/秒，全精度模式 | 实时速度为 60 帧/秒 |
 
 <details>
 <summary><b>考卷分类，以及不计分的考卷</b></summary>
@@ -234,7 +234,7 @@ flowchart LR
 - **声音芯片跳过只是在倒数的周期。**
 
 “谁也看不出来”是测出来的，不是想当然。单元测试让每条捷径和老老实实逐点跑的版本对拍，在随机时刻随机改寄存器，比较全部内部状态。
-发布前还拿 2589 个游戏和改动前的版本逐帧、逐个声音采样比对。
+发布前还拿 2589 个游戏和改动前的版本逐帧、逐个声音采样比对（卡带每个 10 秒、磁盘每个 20 秒，中途还几次把游戏通过存档搬到新开的主机上）。
 
 </details>
 

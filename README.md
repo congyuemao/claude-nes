@@ -65,7 +65,7 @@ Thousands of test ROMs grade it, and any game shows at a glance whether it works
 | **+10 h 53 min** | Last change before **[v0.1.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.1.0)**, frozen as the one-night version ([play it](https://congyuemao.github.io/claude-nes/v0.1.0/)). |
 | **+about 8 h more** | **[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0)**: the Famicom Disk System and the licensed-library results ([play it](https://congyuemao.github.io/claude-nes/v0.2.0/)). |
 | **+about 15 h more** | **[v0.3.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.3.0)**: a cleanup for maintainability, with the same results and about 3 % more speed ([play it](https://congyuemao.github.io/claude-nes/v0.3.0/)). |
-| **+about 14 days more** | **[v0.4.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.4.0)**: more than twice as fast with the same results, saves that move between the browser and the desktop, and no more whine ([play it](https://congyuemao.github.io/claude-nes/v0.4.0/)). |
+| **+about 14 days more** | **[v0.4.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.4.0)**: about three times as fast with the same results, saves that move between the browser and the desktop, and no more whine ([play it](https://congyuemao.github.io/claude-nes/v0.4.0/)). |
 | **since** | Polishing on `main`. Every release stays playable at its own address. |
 
 **Claude** (Anthropic) designed the architecture and wrote the CPU, PPU, bus and DMA timing, the test
@@ -93,7 +93,7 @@ summary. Failures are listed, not hidden.
 | **The licensed Famicom/NES library** (a public collection of 1,251 titles the project owner downloaded: 1,933 cartridge dumps and 264 Famicom Disk System disks; not in this repository) | **1,921 / 1,933 cartridges and 259 / 264 disks reach a correct-looking screen** | 30 s per cartridge and 2 min per disk with scripted Start/A presses; every final screenshot checked by eye (with three helper agents; everything they flagged re-checked). Disk sides change automatically. Start-up and first screens only, not play-throughs. The failures are listed under limitations |
 | **392 Chinese-translated commercial games** (a public collection the project owner downloaded; not in this repository) | **389 / 392 reach a correct-looking screen** | 30 s per game with scripted Start/A presses, then every screenshot checked by eye. This checks start-up and the first screens, not full play-throughs. The 3 failures are listed under limitations |
 | Expansion audio | Famicom Disk System (wavetable with modulation), VRC6, VRC7 (FM), Sunsoft 5B, Namco 163, MMC5 | |
-| Speed | SPEED_EN | full accuracy; real time is 60 fps |
+| Speed | 10-15x real time natively for most games (640-900 fps with sound on the author's PC; MMC5 games about 380), 430-560 fps in a browser (WebAssembly) | full accuracy; real time is 60 fps |
 
 <details>
 <summary><b>Test ROM suite by category, and what is not scored</b></summary>
@@ -286,7 +286,8 @@ to v0.3.0 this one did. Now a part may fall behind as long as nobody could tell.
 
 "Nobody could tell" is tested, not assumed. Unit tests run each shortcut against the plain version, dot by dot,
 with random register writes at random moments, and compare the whole internal state. For the release, 2,589 games
-were compared with the previous build: every frame, every sound sample.
+were compared with the build before the change (10 seconds per cartridge, 20 per disk): every frame, every sound
+sample, moving each game through save states on the way.
 
 </details>
 
