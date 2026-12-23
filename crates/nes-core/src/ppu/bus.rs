@@ -57,17 +57,27 @@ impl Ppu {
     /// Tell the cartridge about a new address, if it cares.
     #[inline]
     pub(super) fn notify(&mut self, cart: &mut dyn Mapper, addr: u16) {
-        match &mut self.listener {
-            Listener::Nothing => {}
-            Listener::Everything => cart.ppu_bus_address(addr),
-            Listener::A12(watch) => {
-                if watch.level != Some(addr & 0x1000) {
-                    watch.level = Some(addr & 0x1000);
-                    watch.deliver_clocks(cart, self.master_clock);
-                    cart.ppu_bus_address(addr);
-                }
-            }
+        if self.has_listener() {
+            self.notify_at(cart, addr, self.master_clock);
         }
+    }
+
+    #[inline]
+    pub(super) fn has_listener(&self) -> bool {
+        !matches!(self.listener, Listener::Nothing)
+    }
+
+    /// `notify` for the dot at `now`.
+    #[inline(never)]
+    pub(super) fn notify_at(&mut self, cart: &mut dyn Mapper, addr: u16, now: i64) {
+        if let Listener::A12(watch) = &mut self.listener {
+            if watch.level == Some(addr & 0x1000) {
+                return;
+            }
+            watch.level = Some(addr & 0x1000);
+            watch.deliver_clocks(cart, now);
+        }
+        cart.ppu_bus_address(addr);
     }
 
     #[inline]

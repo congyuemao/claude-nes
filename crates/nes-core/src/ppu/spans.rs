@@ -207,23 +207,25 @@ impl Ppu {
     /// pattern planes, two dots each (see `load_tile`).
     fn fetch_tile(&mut self, cart: &mut dyn Mapper) {
         let nametable = self.nt_addr();
-        self.nt_byte = self.fetch_two_dots(cart, nametable);
+        self.nt_byte = self.fetch_two_dots(cart, nametable, 1);
         let attributes = self.at_addr();
-        let data = self.fetch_two_dots(cart, attributes);
+        let data = self.fetch_two_dots(cart, attributes, 3);
         self.latch_attributes(data);
         let low = self.bg_pattern_addr(false);
-        self.tile_lo = self.fetch_two_dots(cart, low);
+        self.tile_lo = self.fetch_two_dots(cart, low, 5);
         let high = self.bg_pattern_addr(true);
-        self.tile_hi = self.fetch_two_dots(cart, high);
+        self.tile_hi = self.fetch_two_dots(cart, high, 7);
+        self.master_clock += 8 * self.divider;
     }
 
-    /// `render_bus` for an address and then its data, with no $2007 read in flight.
+    /// `render_bus` for an address, `dot` dots from now, and then its data,
+    /// with no $2007 read in flight.
     #[inline]
-    fn fetch_two_dots(&mut self, cart: &mut dyn Mapper, addr: u16) -> u8 {
-        self.master_clock += self.divider;
+    fn fetch_two_dots(&mut self, cart: &mut dyn Mapper, addr: u16, dot: i64) -> u8 {
         self.bus_addr = addr;
-        self.notify(cart, addr);
-        self.master_clock += self.divider;
+        if self.has_listener() {
+            self.notify_at(cart, addr, self.master_clock + dot * self.divider);
+        }
         self.bus_data = cart.ppu_read(addr);
         self.bus_data
     }
