@@ -87,6 +87,7 @@ impl Ppu {
             264..=312 => {
                 // Slot 0's fetches overlap the scroll reload; `tick` does those.
                 for _ in 0..8 {
+                    self.master_clock += self.divider;
                     self.dot += 1;
                     self.sprite_fetch_dot(cart);
                 }
@@ -99,7 +100,6 @@ impl Ppu {
             }
             _ => return false,
         }
-        self.master_clock += 8 * self.divider;
         true
     }
 
@@ -220,8 +220,10 @@ impl Ppu {
     /// `render_bus` for an address and then its data, with no $2007 read in flight.
     #[inline]
     fn fetch_two_dots(&mut self, cart: &mut dyn Mapper, addr: u16) -> u8 {
+        self.master_clock += self.divider;
         self.bus_addr = addr;
         self.notify(cart, addr);
+        self.master_clock += self.divider;
         self.bus_data = cart.ppu_read(addr);
         self.bus_data
     }

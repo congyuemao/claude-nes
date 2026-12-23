@@ -163,7 +163,7 @@ impl Mapper for Vrc24 {
         &mut self.base
     }
     fn hooks(&self) -> crate::Hooks {
-        crate::Hooks { ppu_bus_address: false, audio: false, ppu_in_step: false, ..crate::Hooks::ALL }
+        crate::Hooks { ppu_bus_address: false, audio: false, ppu: crate::PpuSync::Loose, ..crate::Hooks::ALL }
     }
     fn name(&self) -> &'static str {
         if self.vrc2 {

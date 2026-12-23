@@ -22,8 +22,12 @@ impl A12 {
 
     /// Once per CPU cycle.
     pub fn clock(&mut self) {
+        self.clock_many(1);
+    }
+
+    pub fn clock_many(&mut self, count: u32) {
         if !self.high {
-            self.low_clocks = self.low_clocks.saturating_add(1);
+            self.low_clocks = (u32::from(self.low_clocks) + count).min(u8::MAX.into()) as u8;
         }
     }
     /// The PPU put `a` on its bus. True for a rise after at least `min_low`

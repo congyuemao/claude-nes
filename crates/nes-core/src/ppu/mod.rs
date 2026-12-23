@@ -17,6 +17,7 @@ use nes_cart::Mapper;
 
 use crate::nes::Region;
 
+use bus::Listener;
 use slots::SpriteSlots;
 use spans::Pace;
 
@@ -159,9 +160,9 @@ pub struct Ppu {
     /// (nesdev "PPU rendering": output lags pixel generation; nmi_sync demo alignment).
     out_pipe: [Option<(u32, u8)>; 2],
 
-    /// The board wants to hear of every address (`Hooks::ppu_bus_address`).
-    #[serde(skip, default = "yes")]
-    pub(crate) cart_watches_bus: bool,
+    /// What the cartridge hears of the address bus.
+    #[serde(skip)]
+    listener: Listener,
     /// How the next dots may run (see `spans`).
     #[serde(skip)]
     pace: Pace,
@@ -176,10 +177,6 @@ pub struct Ppu {
 
 fn empty_line_phases() -> [u8; HEIGHT] {
     [0; HEIGHT]
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// Master clocks per dot, the line vertical blanking starts on, and the
@@ -276,7 +273,7 @@ impl Ppu {
             line_phases: empty_line_phases(),
             previous_line_phases: empty_line_phases(),
             out_pipe: [None; 2],
-            cart_watches_bus: true,
+            listener: Listener::Everything,
             pace: Pace::default(),
             undrawn: 0,
             #[cfg(test)]
@@ -351,6 +348,13 @@ impl Ppu {
                 self.pace = self.next_pace();
             }
         }
+    }
+
+    /// The earliest that A12 can clock an MMC3-style counter for the `n`th time
+    /// from now. Before each clock the line is low for four CPU clocks, which
+    /// takes at least ten dots.
+    pub(crate) fn nth_a12_clock(&self, n: u32) -> i64 {
+        self.master_clock + (10 * i64::from(n) - 9) * self.divider
     }
 
     /// The first `run_until` target at which the console could notice a change

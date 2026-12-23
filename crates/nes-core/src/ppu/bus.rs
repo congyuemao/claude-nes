@@ -4,12 +4,69 @@ use nes_cart::Mapper;
 
 use super::{Ppu, MASK_GREYSCALE};
 
+/// Which addresses the cartridge is told about.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Listener {
+    Nothing,
+    #[default]
+    Everything,
+    /// Changes of A12, and the CPU clocks before each (`PpuSync::A12Counter`).
+    A12(A12Watch),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct A12Watch {
+    /// The last level passed on, if any.
+    level: Option<u16>,
+    /// When the next `cpu_clock` is due: after the dots up to this one.
+    next_cpu_clock: i64,
+    /// Master clocks per CPU cycle.
+    cpu_cycle: i64,
+}
+
+impl A12Watch {
+    fn deliver_clocks(&mut self, cart: &mut dyn Mapper, before: i64) {
+        if self.next_cpu_clock < before {
+            let clocks = (before - self.next_cpu_clock + self.cpu_cycle - 1) / self.cpu_cycle;
+            self.next_cpu_clock += clocks * self.cpu_cycle;
+            cart.cpu_clocks(clocks as u32);
+        }
+    }
+}
+
 impl Ppu {
+    /// Choose what the cartridge hears of the bus.
+    pub(crate) fn listen(&mut self, everything: bool) {
+        self.listener = if everything { Listener::Everything } else { Listener::Nothing };
+    }
+
+    /// Report only A12 and deliver the board's CPU clocks as well, the next
+    /// one after the dots up to `next_cpu_clock`.
+    pub(crate) fn listen_to_a12(&mut self, next_cpu_clock: i64, cpu_cycle: i64) {
+        self.listener = Listener::A12(A12Watch { level: None, next_cpu_clock, cpu_cycle });
+    }
+
+    /// Hand over the CPU clocks due before `now`, if that is the PPU's job.
+    #[inline]
+    pub(crate) fn deliver_cpu_clocks(&mut self, cart: &mut dyn Mapper, now: i64) {
+        if let Listener::A12(watch) = &mut self.listener {
+            watch.deliver_clocks(cart, now);
+        }
+    }
+
     /// Tell the cartridge about a new address, if it cares.
     #[inline]
-    pub(super) fn notify(&self, cart: &mut dyn Mapper, addr: u16) {
-        if self.cart_watches_bus {
-            cart.ppu_bus_address(addr);
+    pub(super) fn notify(&mut self, cart: &mut dyn Mapper, addr: u16) {
+        match &mut self.listener {
+            Listener::Nothing => {}
+            Listener::Everything => cart.ppu_bus_address(addr),
+            Listener::A12(watch) => {
+                if watch.level != Some(addr & 0x1000) {
+                    watch.level = Some(addr & 0x1000);
+                    watch.deliver_clocks(cart, self.master_clock);
+                    cart.ppu_bus_address(addr);
+                }
+            }
         }
     }
 

@@ -381,7 +381,8 @@ impl Mapper for Bandai {
     fn hooks(&self) -> crate::Hooks {
         // PPU addresses drive the SRAM bank or the EEPROM clock on these two.
         let steered = matches!(self.board, Board::Sram | Board::Datach);
-        crate::Hooks { audio: false, ppu_bus_address: steered, ppu_in_step: steered, ..crate::Hooks::ALL }
+        let ppu = if steered { crate::PpuSync::Strict } else { crate::PpuSync::Loose };
+        crate::Hooks { audio: false, ppu_bus_address: steered, ppu, ..crate::Hooks::ALL }
     }
     fn name(&self) -> &'static str {
         if self.fcg {

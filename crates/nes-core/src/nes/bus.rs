@@ -87,7 +87,8 @@ impl Nes {
             0x4018..=0x401F => self.cart.snoop_cpu_write(addr, value),
             _ => {
                 self.catch_up_ppu();
-                self.cart.cpu_write(addr, value)
+                self.cart.cpu_write(addr, value);
+                self.board_changed();
             }
         }
     }

@@ -73,6 +73,97 @@ fn port_reads_restore_latched_vaus_and_live_zapper() {
     }
 }
 
+/// Call every hook in every cycle, which is right for any board.
+fn step_by_step(nes: &mut Nes) {
+    nes.hooks = nes_cart::Hooks::ALL;
+    nes.ppu.listen(true);
+    nes.ppu_due = i64::MIN;
+}
+
+/// An MMC3 whose counter is driven late must interrupt in the same cycle,
+/// whatever the game does with its registers and the PPU's.
+#[test]
+fn a_late_mmc3_interrupts_on_time() {
+    let mut rom = vec![0xe8; 16 + 0x8000]; // INX all the way, with a jump back at the end
+    rom[..16].copy_from_slice(b"NES\x1a\x02\x00\x40\x00\0\0\0\0\0\0\0\0");
+    let prg = &mut rom[16..];
+    prg[0x6000] = 0x58; // $E000: CLI
+    prg[0x7e00..0x7e03].copy_from_slice(&[0x4c, 0x00, 0xe0]);
+    // $FF00, the IRQ: acknowledge, enable again, count, and mix X, which tells
+    // the time, into $12. A late interrupt changes nothing else.
+    prg[0x7f00..0x7f11].copy_from_slice(&[
+        0x8d, 0x00, 0xe0, 0x8d, 0x01, 0xe0, 0xe6, 0x10, 0x8a, 0x45, 0x12, 0x0a, 0x69, 0x00, 0x85, 0x12, 0x40,
+    ]);
+    prg[0x7f40..0x7f43].copy_from_slice(&[0x86, 0x11, 0x40]); // $FF40, the NMI: STX $11
+    prg[0x7ffa..].copy_from_slice(&[0x40, 0xff, 0x00, 0xe0, 0x00, 0xff]);
+    let mut consoles: [Nes; 3] = std::array::from_fn(|_| Nes::from_rom(&rom).unwrap());
+    for (i, nes) in consoles.iter_mut().enumerate() {
+        nes.ppu.plain = i == 0;
+        if i < 2 {
+            step_by_step(nes);
+        } else {
+            assert_eq!(nes.hooks.ppu, nes_cart::PpuSync::A12Counter);
+        }
+    }
+    let mut random = 0x1b87_3593u32;
+    let mut next = || {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        random >> 3
+    };
+    let mut interrupts = 0;
+    for round in 0..8_000 {
+        let (cycles, action, value) = (next() % 200, next() % 32, next() as u8);
+        let (tables, lines) = (next() as u8, next() as u8);
+        let count = consoles[0].ram[0x10];
+        let states = consoles.each_mut().map(|nes| {
+            if round % 20 == 0 {
+                // What games do: a split some lines down the screen, and
+                // nothing to make the PPU catch up on the way there.
+                for (address, value) in [
+                    (0x2000, tables & 0xb8), (0x2001, 0x1e), (0xe000, 0), (0xc000, lines >> (value & 7)),
+                    (0xc001, 0), (0xe001, 0),
+                ] {
+                    nes.write(address, value);
+                }
+                nes.run_cycles(50_000);
+            }
+            nes.run_cycles(cycles.into());
+            match action {
+                0..=2 => nes.write(0xc000, if value < 200 { value & 15 } else { value }),
+                3..=5 => nes.write(0xc001, 0),
+                6 => nes.write(0xe000, 0),
+                7..=9 => nes.write(0xe001, 0),
+                // Rendering on, with every choice of pattern tables and NMI.
+                10..=12 => nes.write(0x2001, 0x1e),
+                13..=16 => nes.write(0x2000, value & 0xb8),
+                17 => nes.write(0x2001, value & 0x18),
+                18 | 19 => nes.write(0x2006, value & 0x1f),
+                20 => nes.write(0x2007, value),
+                21 => _ = nes.read(0x2007),
+                22 | 23 => _ = nes.read(0x2002),
+                24 => nes.write(0x4014, 0x02),
+                _ => {}
+            }
+            // Mostly look without settling: a console that is asked all the
+            // time never gets far behind.
+            if round % 5 == 0 {
+                nes.settle();
+                nes.save_state()
+            } else {
+                Vec::new()
+            }
+        });
+        let seen = consoles.each_ref().map(|nes| (nes.cpu_state(), [nes.ram[0x10], nes.ram[0x11], nes.ram[0x12]]));
+        assert_eq!(seen[0], seen[1], "round {round}: late drawing shows");
+        assert_eq!(seen[0], seen[2], "round {round}: the late counter shows");
+        assert!(states[0] == states[1] && states[0] == states[2], "round {round}: state");
+        interrupts += u32::from(consoles[0].ram[0x10] != count);
+    }
+    assert!(interrupts > 200, "an IRQ in only {interrupts} rounds");
+}
+
 /// The PPU's shortcuts (`ppu::spans`) and running it late (`timing`) must not
 /// show, wherever in a line the CPU changes its registers.
 #[test]
@@ -84,7 +175,9 @@ fn shortcuts_match_one_dot_at_a_time() {
         for (i, nes) in consoles.iter_mut().enumerate() {
             nes.set_region(region);
             nes.ppu.plain = i == 0;
-            nes.hooks.ppu_in_step = i < 2;
+            if i < 2 {
+                step_by_step(nes);
+            }
         }
         let mut random = 0x2468_ace1u32;
         let mut next = || {

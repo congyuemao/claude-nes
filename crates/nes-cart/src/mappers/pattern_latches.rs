@@ -66,7 +66,7 @@ impl Mapper for PatternBoard {
         &mut self.base
     }
     fn hooks(&self) -> crate::Hooks {
-        crate::Hooks { irq: false, ppu_in_step: false, ..crate::Hooks::ALL }
+        crate::Hooks { irq: false, ppu: crate::PpuSync::Loose, ..crate::Hooks::ALL }
     }
     fn name(&self) -> &'static str {
         match self.base.mapper_id {

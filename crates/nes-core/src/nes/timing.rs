@@ -7,9 +7,11 @@
 //! cycle" behavior falls out naturally).
 //!
 //! The PPU does not have to run at every half cycle to give the right answer. Unless the
-//! board ties the two sides together (`Hooks::ppu_in_step`), it is left behind until
+//! board ties the two sides together (`Hooks::ppu`), it is left behind until
 //! something could tell the difference: a register access, a write to the board, or the
 //! start or end of vertical blanking. It then catches up, whole tiles at a time.
+
+use nes_cart::PpuSync;
 
 use super::{Nes, Region};
 
@@ -31,20 +33,59 @@ impl Nes {
         let now = self.master_clock - self.ppu_offset;
         if now >= self.ppu_due {
             self.ppu.run_until(now, &mut *self.cart);
-            if !self.hooks.ppu_in_step {
-                self.ppu_due = self.ppu.next_event();
+            self.plan_next_catch_up(now);
+        }
+    }
+
+    #[inline]
+    fn plan_next_catch_up(&mut self, now: i64) {
+        self.ppu_due = match self.hooks.ppu {
+            PpuSync::Strict => return,
+            PpuSync::Loose => self.ppu.next_event(),
+            PpuSync::A12Counter => {
+                self.ppu.deliver_cpu_clocks(&mut *self.cart, now);
+                let irq = self.cart.clocks_to_irq().map_or(i64::MAX, |clocks| self.ppu.nth_a12_clock(clocks));
+                self.ppu.next_event().min(irq)
             }
+        };
+    }
+
+    /// A write may have enabled the board's IRQ or changed its counter, so the
+    /// plan for the next catch-up no longer holds.
+    #[inline]
+    pub(super) fn board_changed(&mut self) {
+        if self.hooks.ppu == PpuSync::A12Counter {
+            self.ppu_due = i64::MIN;
+        }
+    }
+
+    /// Decide how closely the PPU has to follow, between two CPU cycles and
+    /// with every device at the present.
+    pub(super) fn choose_ppu_sync(&mut self) {
+        self.hooks = self.cart.hooks();
+        self.ppu_due = i64::MIN;
+        // The order of dots and CPU clocks only repeats every cycle on NTSC,
+        // and only from the usual alignment. Otherwise follow every cycle.
+        let regular = self.region == Region::Ntsc && (self.master_clock - self.ppu.master_clock) % 4 == 0;
+        if self.hooks.ppu != PpuSync::A12Counter {
+            self.ppu.listen(self.hooks.ppu_bus_address);
+        } else if regular {
+            let first_half = self.start_clocks - 1 - self.ppu_offset;
+            self.ppu.listen_to_a12(self.master_clock + first_half, self.start_clocks + self.end_clocks);
+            self.hooks.cpu_clock = false;
+        } else {
+            self.ppu.listen(true);
+            self.hooks.ppu = PpuSync::Strict;
         }
     }
 
     /// Bring the PPU to the present: before anything looks at it, changes it
     /// or changes what it reads from the cartridge.
     pub(super) fn catch_up_ppu(&mut self) {
-        self.ppu.run_until(self.master_clock - self.ppu_offset, &mut *self.cart);
+        let now = self.master_clock - self.ppu_offset;
+        self.ppu.run_until(now, &mut *self.cart);
         self.ppu.draw_waiting_pixels();
-        if !self.hooks.ppu_in_step {
-            self.ppu_due = self.ppu.next_event();
-        }
+        self.plan_next_catch_up(now);
     }
 
     #[inline]

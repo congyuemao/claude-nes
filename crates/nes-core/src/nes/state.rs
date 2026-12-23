@@ -119,9 +119,8 @@ impl Nes {
         if let Some(r) = &mut self.resampler {
             r.restore_history(machine.region.cpu_hz(), audio);
         }
-        machine.ppu.cart_watches_bus = self.hooks.ppu_bus_address;
         self.install_machine(machine);
-        self.ppu_due = i64::MIN;
+        self.choose_ppu_sync();
         Ok(())
     }
 }

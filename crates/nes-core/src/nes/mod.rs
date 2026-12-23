@@ -52,6 +52,7 @@ macro_rules! define_console {
             rom_crc32: u32,
             // The cart's BIOS hook address (FDS disk header check).
             bios_hook: Option<u16>,
+            // What the board needs in every cycle, as far as it is not the PPU's job.
             hooks: Hooks,
             // The master clock up to which the PPU may be left behind.
             ppu_due: i64,
@@ -228,7 +229,6 @@ impl Nes {
             rom_crc32: info.crc32,
             resampler: None,
         };
-        nes.ppu.cart_watches_bus = nes.hooks.ppu_bus_address;
         nes.set_region(region);
         nes.power_on();
         nes
@@ -244,6 +244,7 @@ impl Nes {
         if let Some(r) = &mut self.resampler {
             r.set_input_rate(region.cpu_hz());
         }
+        self.choose_ppu_sync();
     }
 
     fn power_on(&mut self) {

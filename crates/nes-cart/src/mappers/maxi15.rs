@@ -70,7 +70,7 @@ impl Mapper for Maxi15 {
     }
     fn hooks(&self) -> crate::Hooks {
         // Reads of the bank registers switch CHR banks too.
-        crate::Hooks { ppu_in_step: true, ..crate::Hooks::NONE }
+        crate::Hooks { ppu: crate::PpuSync::Strict, ..crate::Hooks::NONE }
     }
     fn name(&self) -> &'static str {
         "AVE D1012 (Maxi 15)"

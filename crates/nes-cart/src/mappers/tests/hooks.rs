@@ -2,7 +2,7 @@
 //! omitted hook must really do nothing, whatever the game writes.
 
 use super::board;
-use crate::{Mapper, SUPPORTED};
+use crate::{Mapper, PpuSync, SUPPORTED};
 
 /// Panics if one of the omitted hooks of `cart` has an effect.
 fn check_omitted(cart: &mut dyn Mapper, address: u16, label: &str) {
@@ -58,15 +58,15 @@ fn boards_declare_every_hook_they_use() {
     assert!(mmc3.save_state() != before);
 }
 
-/// Without `ppu_in_step` the console may move a run of PPU work past CPU
+/// With `PpuSync::Loose` the console may move a run of PPU work past CPU
 /// cycles, so the order of the two sides must not show between writes.
 #[test]
-fn boards_out_of_step_do_not_notice_the_order() {
+fn loose_boards_do_not_notice_the_order() {
     for &mapper in SUPPORTED {
         for sub in 0..=5 {
             let make = || super::create(&super::info(mapper, sub, 8, 8));
             let (Ok(mut mixed), Ok(mut apart)) = (make(), make()) else { continue };
-            if mixed.hooks().ppu_in_step {
+            if mixed.hooks().ppu != PpuSync::Loose {
                 continue;
             }
             let label = format!("mapper {mapper}.{sub} ({})", mixed.name());
@@ -102,4 +102,57 @@ fn boards_out_of_step_do_not_notice_the_order() {
             }
         }
     }
+}
+
+/// With `PpuSync::A12Counter` the console leaves out repeated A12 levels,
+/// delivers CPU clocks in bulk and trusts `clocks_to_irq`.
+#[test]
+fn a12_counters_work_in_bulk() {
+    let mut boards = 0;
+    for &mapper in SUPPORTED {
+        for sub in 0..=5 {
+            let make = || super::create(&super::info(mapper, sub, 8, 8));
+            let (Ok(mut each), Ok(mut bulk)) = (make(), make()) else { continue };
+            if each.hooks().ppu != PpuSync::A12Counter {
+                continue;
+            }
+            boards += 1;
+            let label = format!("mapper {mapper}.{sub} ({})", each.name());
+            let mut random = 0x7f4a_7c15u32;
+            let mut next = || {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                random >> 7
+            };
+            let (mut level, mut waiting) = (None, 0);
+            for _ in 0..4000 {
+                let addr = (next() as u16 & 0x2fff) & if next() % 3 == 0 { 0x3fff } else { 0x2fff };
+                let clocks = next() % 7;
+                for _ in 0..clocks {
+                    each.cpu_clock();
+                }
+                waiting += clocks;
+                let before = each.irq();
+                let left = each.clocks_to_irq();
+                each.ppu_bus_address(addr);
+                if each.irq() && !before {
+                    assert_eq!(left, Some(1), "{label}: unannounced IRQ");
+                }
+                if level != Some(addr & 0x1000) {
+                    level = Some(addr & 0x1000);
+                    bulk.cpu_clocks(std::mem::take(&mut waiting));
+                    bulk.ppu_bus_address(addr);
+                }
+                if next() % 8 == 0 {
+                    bulk.cpu_clocks(std::mem::take(&mut waiting));
+                    assert!(each.save_state() == bulk.save_state(), "{label}: state");
+                    let (register, value) = ([0xc000, 0xc001, 0xe000, 0xe001][next() as usize % 4], next() as u8 & 7);
+                    each.cpu_write(register, value);
+                    bulk.cpu_write(register, value);
+                }
+            }
+        }
+    }
+    assert!(boards > 5);
 }

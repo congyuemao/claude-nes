@@ -151,7 +151,7 @@ impl Mapper for Vrc6 {
         &mut self.base
     }
     fn hooks(&self) -> crate::Hooks {
-        crate::Hooks { ppu_bus_address: false, ppu_in_step: false, ..crate::Hooks::ALL }
+        crate::Hooks { ppu_bus_address: false, ppu: crate::PpuSync::Loose, ..crate::Hooks::ALL }
     }
     fn name(&self) -> &'static str {
         "VRC6"

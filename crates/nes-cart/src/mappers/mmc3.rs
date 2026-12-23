@@ -52,6 +52,17 @@ impl ScanlineIrq {
         }
     }
 
+    /// Clocks until `pending` can be set, if it can.
+    fn clocks_left(&self) -> Option<u32> {
+        if !self.enabled || self.pending {
+            None
+        } else if self.reload || self.counter == 0 {
+            Some(1 + u32::from(self.latch))
+        } else {
+            Some(self.counter.into())
+        }
+    }
+
     fn address(&mut self, addr: u16) {
         if self.a12.address(addr, MMC3_MIN_LOW_CLOCKS) {
             self.clock();
@@ -356,7 +367,7 @@ impl Mapper for Mmc3 {
         &mut self.base
     }
     fn hooks(&self) -> crate::Hooks {
-        crate::Hooks { audio: false, ..crate::Hooks::ALL }
+        crate::Hooks { audio: false, ppu: crate::PpuSync::A12Counter, ..crate::Hooks::ALL }
     }
     fn name(&self) -> &'static str {
         match self.board {
@@ -474,6 +485,14 @@ impl Mapper for Mmc3 {
 
     fn cpu_clock(&mut self) {
         self.irq.a12.clock();
+    }
+
+    fn cpu_clocks(&mut self, count: u32) {
+        self.irq.a12.clock_many(count);
+    }
+
+    fn clocks_to_irq(&self) -> Option<u32> {
+        self.irq.clocks_left()
     }
 
     fn irq(&self) -> bool {

@@ -263,7 +263,7 @@ impl Mapper for Vrc7 {
         &mut self.base
     }
     fn hooks(&self) -> crate::Hooks {
-        crate::Hooks { ppu_bus_address: false, ppu_in_step: false, ..crate::Hooks::ALL }
+        crate::Hooks { ppu_bus_address: false, ppu: crate::PpuSync::Loose, ..crate::Hooks::ALL }
     }
     fn cpu_write(&mut self, addr: u16, v: u8) {
         let mask = match self.base.submapper {

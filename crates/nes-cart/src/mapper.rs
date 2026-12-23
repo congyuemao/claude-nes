@@ -26,18 +26,31 @@ pub struct Hooks {
     pub ppu_bus_address: bool,
     pub irq: bool,
     pub audio: bool,
-    /// The board's CPU side and PPU side affect each other between register
-    /// writes, as when PPU addresses clock an IRQ counter that also counts CPU
-    /// cycles. Without this the console may run the PPU many dots at a time,
-    /// catching up before every `cpu_write` and PPU register access.
-    pub ppu_in_step: bool,
+    pub ppu: PpuSync,
+}
+
+/// How closely the PPU has to follow the CPU for a board. The console always
+/// catches up before a `cpu_write` or an access to a PPU register; the
+/// question is what may happen in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PpuSync {
+    /// Nothing: the board's CPU side and PPU side do not affect each other.
+    Loose,
+    /// Only an MMC3-style IRQ counter, clocked by rises of PPU A12 after a
+    /// number of `cpu_clock`s with A12 low. The console may deliver both late
+    /// as long as they stay in order: `cpu_clocks` in bulk, and
+    /// `ppu_bus_address` just when A12 changes. `clocks_to_irq` tells it when
+    /// it has to look up.
+    A12Counter,
+    /// Anything: both sides run in step, cycle by cycle.
+    Strict,
 }
 
 impl Hooks {
     pub const ALL: Hooks =
-        Hooks { cpu_clock: true, ppu_bus_address: true, irq: true, audio: true, ppu_in_step: true };
+        Hooks { cpu_clock: true, ppu_bus_address: true, irq: true, audio: true, ppu: PpuSync::Strict };
     pub const NONE: Hooks =
-        Hooks { cpu_clock: false, ppu_bus_address: false, irq: false, audio: false, ppu_in_step: false };
+        Hooks { cpu_clock: false, ppu_bus_address: false, irq: false, audio: false, ppu: PpuSync::Loose };
 }
 
 /// How well a battery save file matched the cartridge's battery-backed memory.
@@ -117,6 +130,19 @@ pub trait Mapper: Send {
 
     /// Called once per CPU cycle.
     fn cpu_clock(&mut self) {}
+
+    /// `count` CPU cycles without a change of PPU A12 (`PpuSync::A12Counter`).
+    fn cpu_clocks(&mut self, count: u32) {
+        for _ in 0..count {
+            self.cpu_clock();
+        }
+    }
+
+    /// For `PpuSync::A12Counter`: how many more times A12 has to clock the
+    /// counter before the IRQ line can rise. `None`: not before the next write.
+    fn clocks_to_irq(&self) -> Option<u32> {
+        Some(1)
+    }
 
     /// IRQ line from the cartridge.
     fn irq(&self) -> bool {

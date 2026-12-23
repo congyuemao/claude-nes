@@ -178,7 +178,7 @@ impl Mapper for Mmc1 {
             // Only the NES-EVENT board (mapper 105) has a timer.
             irq: self.event.is_some(),
             // Pattern fetches steer the CPU's banks on SOROM, SUROM and SXROM.
-            ppu_in_step: self.chr_controls_cpu,
+            ppu: if self.chr_controls_cpu { crate::PpuSync::Strict } else { crate::PpuSync::Loose },
             ..crate::Hooks::ALL
         }
     }
