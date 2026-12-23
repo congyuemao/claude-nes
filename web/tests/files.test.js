@@ -94,7 +94,7 @@ test("switch waits for the pending write and keeps the game on failure unless di
   writes[0].tx.onabort();
   assert.equal(await autosave, false);
   assert.equal(await switching, false);
-  assert.match(notices.at(-1), /Kept.*Export battery save/);
+  assert.match(notices.at(-1), /Kept.*Export the in-game save/);
   discard = true;
   const retry = battery.canSwitch();
   writes[1].tx.onabort();
@@ -108,7 +108,7 @@ test("a failed explicit import retries even when the bytes match initial RAM", a
   const imported = battery.persist(true);
   writes[0].tx.onabort();
   assert.equal(await imported, false);
-  assert.match(notices.at(-1), /Export battery save/);
+  assert.match(notices.at(-1), /Export the in-game save/);
   const retry = battery.persist();
   writes[1].tx.oncomplete();
   assert.equal(await retry, true);

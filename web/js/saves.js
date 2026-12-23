@@ -34,7 +34,9 @@ function snapshot(wasm) {
 }
 
 export function createSaves(player, storage, battery, { status, stateLoaded, resetGame }) {
-  const note = $("state-note");
+  // Quick saves and dropped files report next to the game, the buttons below
+  // it where they are.
+  const beside = $("state-note"), panel = $("transfer-note");
   const picker = $("save-file");
   const openFirst = "Open the game first, then import the save. (请先打开游戏，再导入存档。)";
 
@@ -51,7 +53,7 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
     stateLoaded();
   }
 
-  async function run(action, task) {
+  async function run(note, action, task) {
     if (!player.game) { note.textContent = openFirst; return; }
     if (player.busy || player.statePending) return;
     player.statePending = true;
@@ -68,7 +70,7 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
   }
 
   function quickState(save) {
-    return run(save ? "Save failed (存档失败)" : "Load failed (读档失败)", async (wasm, game) => {
+    return run(beside, save ? "Save failed (存档失败)" : "Load failed (读档失败)", async (wasm, game) => {
       if (save) {
         const bytes = snapshot(wasm);
         await idbPut(await storage.getDatabase(), "states", game.crc, bytes);
@@ -82,6 +84,7 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
   }
 
   function exportSave(kind) {
+    const note = panel;
     try {
       const { game, wasm } = player;
       const name = exportName(game.name, kind);
@@ -92,18 +95,18 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
     }
   }
 
-  function importSave(file) {
-    return run("Import failed (导入失败)", async wasm => {
+  function importSave(file, note = beside) {
+    return run(note, "Import failed (导入失败)", async wasm => {
       const kind = saveKind(file.name);
-      if (!kind) throw Error("Choose a battery save or state file (请选择电池存档或即时存档)");
-      if (kind === "battery" && !wasm.sram_len()) throw Error("This game has no battery save (此游戏没有电池存档)");
+      if (!kind) throw Error("Choose a .sav or .state file (请选择 .sav 或 .state 存档)");
+      if (kind === "battery" && !wasm.sram_len()) throw Error("This game does not save by itself (此游戏本身没有存档功能)");
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (kind === "state") {
         load(bytes);
         return "State imported. Press F5 to keep it. (已导入即时存档，按 F5 保存。)";
       }
-      if (!confirm("Replace the current battery save with “" + file.name + "” and reset? This cannot be undone.\n" +
-        "要用“" + file.name + "”替换当前电池存档并重置游戏吗？此操作无法撤销。")) {
+      if (!confirm("Replace the current in-game save with “" + file.name + "” and reset? This cannot be undone.\n" +
+        "要用“" + file.name + "”替换当前的游戏内存档并重置游戏吗？此操作无法撤销。")) {
         return "Import cancelled (已取消导入)";
       }
       const fit = withBytes(wasm, bytes, wasm.sram_load);
@@ -112,8 +115,8 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
       const saved = await battery.persist(true);
       const result = fit === 2
         ? "Size differs. Imported the part that fits and reset. (大小不符，已导入匹配的部分并重置。)"
-        : "Battery save imported and game reset. (已导入电池存档并重置游戏。)";
-      return saved ? result : result + " Not saved here. Use Export battery save. (未能保存，请导出电池存档。)";
+        : "In-game save imported and game reset. (已导入游戏内存档并重置游戏。)";
+      return saved ? result : result + " Not saved here. Export the in-game save. (未能保存，请导出游戏内存档。)";
     });
   }
 
@@ -123,12 +126,12 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
   $("export-battery").onclick = () => exportSave("battery");
   $("import-save").onclick = () => {
     if (player.game) picker.click();
-    else note.textContent = openFirst;
+    else panel.textContent = openFirst;
   };
   picker.onchange = () => {
     const file = picker.files[0];
     picker.value = "";
-    if (file) importSave(file);
+    if (file) importSave(file, panel);
   };
   return { quickState, importSave };
 }

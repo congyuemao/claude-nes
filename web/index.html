@@ -49,12 +49,6 @@
             <button id="reset" disabled><b aria-hidden="true">↺</b>Reset (重置)</button></div>
           <div class="transport"><button id="save-state" title="F5" disabled>Save state (存档)</button>
             <button id="load-state" title="F8" disabled>Load state (读档)</button></div>
-          <button id="export-state" class="wide" disabled>Export state <span lang="zh">(导出即时存档)</span></button>
-          <button id="export-battery" class="wide" hidden>Export battery save <span lang="zh">(导出电池存档)</span></button>
-          <input id="save-file" type="file" accept=".sav,.srm,.state,.state1,.state2,.state3,.state4" hidden>
-          <button id="import-save" class="wide" aria-describedby="save-help">Import save <span lang="zh">(导入存档)</span></button>
-          <p class="note" id="save-help">Put the exported save next to the game file to continue on desktop. Drop it here to bring it back.
-            <span lang="zh">(把导出的存档放在游戏文件旁即可在桌面版继续玩。拖回这里即可导入。)</span></p>
           <button id="disk" class="wide" hidden title="Famicom Disk System: turn the disk over (sides also change automatically)">Disk <span id="disk-side">1A</span> · Flip <span lang="zh">(换面)</span></button>
           <p id="state-note" class="note" role="status" aria-atomic="true"></p>
           <p id="save-note" class="note" role="status" aria-atomic="true"></p>
@@ -86,6 +80,18 @@
       <span lang="zh">需要磁碟机的 BIOS 文件（通常叫 disksys.rom，8 KB）。选择一次即可，只保存在本浏览器里，不会上传。</span></p></div>
       <button id="bios-pick" class="wide">Choose BIOS <span lang="zh">(选择 BIOS)</span></button></div>
     <div id="error" class="notice" role="alert" hidden><div><strong id="error-title"></strong><p id="error-text"></p></div><button id="dismiss" aria-label="Dismiss (关闭)">×</button></div>
+
+    <section id="saves" class="guide transfer" aria-labelledby="saves-title"><h2 id="saves-title">Take your save with you <small lang="zh">存档带着走</small></h2>
+      <input id="save-file" type="file" accept=".sav,.srm,.state,.state1,.state2,.state3,.state4" hidden>
+      <div class="transfer-buttons">
+        <button id="export-state" disabled title="This very moment, as a .state1 file">Export this moment <span lang="zh">(导出当前进度)</span></button>
+        <button id="export-battery" title="What the game itself saved, as a .sav file" hidden>Export in-game save <span lang="zh">(导出游戏内存档)</span></button>
+        <button id="import-save" aria-describedby="save-help">Import a save <span lang="zh">(导入存档)</span></button>
+      </div>
+      <p id="transfer-note" class="note" role="status" aria-atomic="true"></p>
+      <p id="save-help">Put the exported file next to the game file, and the <a href="https://github.com/congyuemao/claude-nes/releases" target="_blank" rel="noopener noreferrer">desktop player</a> carries on from there (F8 loads a .state1). Drop a save from the desktop player on this page to bring it back.</p>
+      <p lang="zh">把导出的文件放到游戏文件旁边，<a href="https://github.com/congyuemao/claude-nes/releases" target="_blank" rel="noopener noreferrer">桌面版</a>就能接着玩（.state1 按 F8 读取）。把桌面版的存档拖进本页，就能带回来。</p>
+    </section>
 
     <section id="controls" class="guide"><h2>Input guide <small lang="zh">按键指南</small></h2>
       <dl><div><dt>Move <small>(移动)</small></dt><dd><kbd>↑↓←→</kbd> / <kbd>WASD</kbd></dd></div>
