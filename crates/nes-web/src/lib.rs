@@ -254,7 +254,7 @@ pub extern "C" fn set_vaus(port: usize, position: u8, fire: bool) {
 #[no_mangle]
 pub extern "C" fn audio_init(rate: u32) {
     PLAYER.with_borrow_mut(|p| {
-        if rate > 0 && p.sample_rate != rate {
+        if (8_000..=192_000).contains(&rate) && p.sample_rate != rate {
             p.sample_rate = rate;
             if let Some(nes) = &mut p.game {
                 nes.enable_audio(rate);
@@ -350,15 +350,17 @@ pub extern "C" fn sram_ptr() -> *const u8 {
     })
 }
 
+/// Returns 0 for an exact fit, 1 if refused, or 2 if only the common part was copied.
+///
 /// # Safety
 /// The source must contain `len` readable bytes and must not alias emulator memory.
 #[no_mangle]
 pub unsafe extern "C" fn sram_load(data: *const u8, len: usize) -> i32 {
     let bytes = unsafe { host_bytes(data, len) };
-    let fits = |nes: &Nes| !bytes.is_empty() && nes.battery_ram().is_some_and(|ram| ram.len() == bytes.len());
-    match with_game(|nes| fits(nes) && nes.load_battery_ram(bytes) == BatteryFit::Exact) {
-        Some(true) => 0,
-        _ => 1,
+    match with_game(|nes| nes.load_battery_ram(bytes)) {
+        Some(BatteryFit::Exact) => 0,
+        Some(BatteryFit::Refused) | None => 1,
+        Some(BatteryFit::Partial) => 2,
     }
 }
 

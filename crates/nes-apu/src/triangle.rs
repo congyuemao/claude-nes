@@ -50,6 +50,10 @@ impl Triangle {
         }
     }
 
+    pub(crate) fn plausible(&self) -> bool {
+        self.period <= 0x7ff && self.phase <= 31
+    }
+
     fn running(&self) -> bool {
         self.length.active() && self.linear != 0
     }

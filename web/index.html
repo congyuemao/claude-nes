@@ -49,8 +49,15 @@
             <button id="reset" disabled><b aria-hidden="true">↺</b>Reset (重置)</button></div>
           <div class="transport"><button id="save-state" title="F5" disabled>Save state (存档)</button>
             <button id="load-state" title="F8" disabled>Load state (读档)</button></div>
+          <button id="export-state" class="wide" disabled>Export state <span lang="zh">(导出即时存档)</span></button>
+          <button id="export-battery" class="wide" hidden>Export battery save <span lang="zh">(导出电池存档)</span></button>
+          <input id="save-file" type="file" accept=".sav,.srm,.state,.state1,.state2,.state3,.state4" hidden>
+          <button id="import-save" class="wide" aria-describedby="save-help">Import save <span lang="zh">(导入存档)</span></button>
+          <p class="note" id="save-help">Put the exported save next to the game file to continue on desktop. Drop it here to bring it back.
+            <span lang="zh">(把导出的存档放在游戏文件旁即可在桌面版继续玩。拖回这里即可导入。)</span></p>
           <button id="disk" class="wide" hidden title="Famicom Disk System: turn the disk over (sides also change automatically)">Disk <span id="disk-side">1A</span> · Flip <span lang="zh">(换面)</span></button>
-          <p id="state-note" class="note" role="status"></p>
+          <p id="state-note" class="note" role="status" aria-atomic="true"></p>
+          <p id="save-note" class="note" role="status" aria-atomic="true"></p>
         </section>
         <section class="input-panel"><h2>Input <small lang="zh">输入</small></h2>
           <label for="port2">Port 2 <small lang="zh">(端口 2)</small></label>
@@ -79,7 +86,6 @@
       <span lang="zh">需要磁碟机的 BIOS 文件（通常叫 disksys.rom，8 KB）。选择一次即可，只保存在本浏览器里，不会上传。</span></p></div>
       <button id="bios-pick" class="wide">Choose BIOS <span lang="zh">(选择 BIOS)</span></button></div>
     <div id="error" class="notice" role="alert" hidden><div><strong id="error-title"></strong><p id="error-text"></p></div><button id="dismiss" aria-label="Dismiss (关闭)">×</button></div>
-    <p id="save-note" class="note" role="status" hidden></p>
 
     <section id="controls" class="guide"><h2>Input guide <small lang="zh">按键指南</small></h2>
       <dl><div><dt>Move <small>(移动)</small></dt><dd><kbd>↑↓←→</kbd> / <kbd>WASD</kbd></dd></div>
@@ -92,7 +98,7 @@
     </section>
   </main>
   <footer class="wrap"><a href="https://github.com/congyuemao/claude-nes" target="_blank" rel="noopener noreferrer">claude-nes — cycle-accurate NES emulator written by Claude (AI)<span aria-hidden="true"> ↗</span></a> · <a href="https://github.com/congyuemao/claude-nes/releases" target="_blank" rel="noopener noreferrer" id="version">dev</a></footer>
-  <div class="drop-cover" id="drop-cover" hidden>Drop cartridge <small lang="zh">(拖入卡带)</small></div>
+  <div class="drop-cover" id="drop-cover" hidden>Drop game or save <small lang="zh">(拖入游戏或存档)</small></div>
   <script src="app.js" defer></script>
 </body>
 </html>

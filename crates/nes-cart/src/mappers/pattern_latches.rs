@@ -13,6 +13,9 @@ pub(super) struct PatternBoard {
 }
 impl PatternBoard {
     fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
+        if self.ram.len() != live.ram.len() {
+            return Err("Pattern RAM size differs".into());
+        }
         Speech::attach_rom(&mut self.speech, &mut live.speech)
     }
 
@@ -198,4 +201,11 @@ impl Mapper for PatternBoard {
             _ => self.base.ppu_write(a, v),
         }
     }
+}
+
+#[test]
+fn restore_rejects_missing_irem_pattern_ram() {
+    use crate::mapper::rejects;
+    let mut m = PatternBoard::new(&super::tests::info(77, 0, 2, 1));
+    rejects(&mut m, |s| s.ram.clear());
 }

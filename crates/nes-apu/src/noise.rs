@@ -58,9 +58,13 @@ impl Noise {
         }
     }
 
+    pub(crate) fn plausible(&self) -> bool {
+        self.rate <= 15 && matches!(self.tap, 1 | 6) && self.envelope.plausible()
+    }
+
     fn reload(&self, region: Region) -> u16 {
         let periods = if region == Region::Pal { &PAL } else { &NTSC };
-        periods[usize::from(self.rate & 15)] / 2 - 1
+        periods[usize::from(self.rate)] / 2 - 1
     }
 
     fn step(&mut self) {

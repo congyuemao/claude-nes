@@ -223,6 +223,15 @@ pub(super) struct Vrc7 {
 }
 impl Vrc7 {
     fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
+        self.irq.validate()?;
+        if self.opll.divider >= 36 || !self.opll.output.is_finite()
+            || self.opll.voices.iter().any(|v| {
+                v.feedback.iter().any(|f| !f.is_finite())
+                    || v.ops.iter().any(|op| !op.phase.is_finite() || !op.db.is_finite())
+            })
+        {
+            return Err("Invalid VRC7 sound state".into());
+        }
         self.opll.sine = live.opll.sine;
         self.opll.attenuation = live.opll.attenuation;
         self.opll.rates = live.opll.rates;
@@ -307,4 +316,12 @@ impl Mapper for Vrc7 {
         self.irq = Default::default();
         self.opll = Default::default();
     }
+}
+
+#[test]
+fn restore_rejects_invalid_opll_clock_and_samples() {
+    use crate::mapper::rejects;
+    let mut m = Vrc7::new(&super::tests::info(85, 0, 2, 1));
+    rejects(&mut m, |s| s.opll.divider = 255);
+    rejects(&mut m, |s| s.opll.output = f32::NAN);
 }

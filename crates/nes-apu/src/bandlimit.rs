@@ -45,6 +45,10 @@ pub(crate) struct BandLimit {
 }
 
 impl BandLimit {
+    pub fn plausible(&self) -> bool {
+        self.previous.iter().chain(&self.pending).all(|level| level.abs() <= 1000.0)
+    }
+
     #[inline]
     pub fn push(&mut self, sample: f64, phase: f64, input_rate: f64) {
         let Some(prev) = self.previous.replace(sample) else {

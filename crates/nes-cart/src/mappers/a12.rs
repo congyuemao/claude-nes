@@ -14,6 +14,12 @@ pub(super) struct A12 {
 }
 
 impl A12 {
+    /// Somebody has been passing PPU addresses to `address`: otherwise only
+    /// `clock` runs, and the count soon stays at its limit.
+    pub fn in_use(&self) -> bool {
+        self.high || self.low_clocks < u8::MAX
+    }
+
     /// Once per CPU cycle.
     pub fn clock(&mut self) {
         if !self.high {

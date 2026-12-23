@@ -377,3 +377,4 @@ mod expansion;
 mod latch_boards;
 mod mmc;
 mod multicart;
+mod state;

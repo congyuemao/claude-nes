@@ -291,11 +291,13 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         return Err(RomError::Unsupported("no PRG ROM".into()));
     }
 
-    // iNES 1.0 heuristic: some headers claim a PRG size that is not a multiple of 8 KiB (never valid).
+    // Released saves use the CRC of whole pages padded with $FF.
     if prg_rom.len() % 0x2000 != 0 {
         let padded = (prg_rom.len() + 0x1FFF) & !0x1FFF;
         prg_rom.resize(padded, 0xFF);
-        warnings.push("PRG size not a multiple of 8 KiB; padded".into());
+        if prg_size >= 0x2000 {
+            warnings.push("PRG size not a multiple of 8 KiB; padded".into());
+        }
     }
     if !chr_rom.is_empty() && chr_rom.len() % 0x400 != 0 {
         let padded = (chr_rom.len() + 0x3FF) & !0x3FF;
@@ -331,6 +333,14 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     let mut crc = Crc32::new();
     crc.update(&prg_rom);
     crc.update(&chr_rom);
+
+    // A sub-page device mirrors within its window. Keep the padding out of the map.
+    if prg_size < 0x2000 {
+        prg_rom.truncate(prg_size);
+    }
+    if chr_size < 0x400 {
+        chr_rom.truncate(chr_size);
+    }
 
     let mut info = RomInfo {
         mapper,
@@ -484,6 +494,27 @@ mod tests {
         assert_eq!(parse(&header(2, 2, 0x81, 0x50)).unwrap().mapper, 88);
         let nes2 = parse(&header(2, 2, 0x89, 0x58)).unwrap();
         assert_eq!((nes2.mapper, nes2.mirroring), (88, Mirroring::FourScreen));
+    }
+
+    #[test]
+    fn exponent_roms_mirror_below_a_page_but_keep_the_padded_crc() {
+        let mut image = header(0, 0, 0, 8);
+        image[4] = (8 << 2) | 1; // 768 bytes
+        image[5] = (7 << 2) | 1; // 384 bytes
+        image[9] = 0xff;
+        image.resize(16 + 768 + 384, 0);
+        image[16 + 17] = 0xa5;
+        image[16 + 768 + 3] = 0x7e;
+        let mut legacy = Crc32::new();
+        legacy.update(&image[16..16 + 768]);
+        legacy.update(&[0xff; 8192 - 768]);
+        legacy.update(&image[16 + 768..]);
+        legacy.update(&[0xff; 1024 - 384]);
+        let info = parse(&image).unwrap();
+        assert_eq!(info.crc32, legacy.finish());
+        let base = crate::CartBase::new(&info);
+        assert_eq!(base.read_prg(0x8000 + 768 + 17), 0xa5);
+        assert_eq!(base.read_chr(384 + 3), 0x7e);
     }
 
     #[test]

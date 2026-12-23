@@ -11,6 +11,13 @@ pub(super) struct Sachen {
     increment: bool,
 }
 impl Sachen {
+    fn restore(&mut self, _live: &Self) -> Result<(), String> {
+        if self.index >= self.regs.len() {
+            return Err("Invalid Sachen register index".into());
+        }
+        Ok(())
+    }
+
     pub fn new(i: &RomInfo) -> Self {
         let mut base = CartBase::new(i);
         base.prg_ram_enabled = false;
@@ -85,7 +92,7 @@ impl Sachen {
     }
 }
 impl Mapper for Sachen {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -143,4 +150,11 @@ impl Mapper for Sachen {
             }
         }
     }
+}
+
+#[test]
+fn restore_rejects_invalid_register_index() {
+    use crate::mapper::rejects;
+    let mut m = Sachen::new(&super::tests::info(150, 0, 2, 1));
+    rejects(&mut m, |s| s.index = 8);
 }

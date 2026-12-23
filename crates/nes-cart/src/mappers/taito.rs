@@ -7,7 +7,8 @@ pub(super) struct Tc0190 {
     /// A mapper 33 image that writes the IRQ or mirroring registers at
     /// `$C000-$FFFF` is a TC0690 (mapper 48) with a mislabeled iNES 1.0
     /// header: the TC0190 has nothing there. NES 2.0 headers are taken at
-    /// their word. Not saved; the next such write restores it.
+    /// their word. Not in save states, but a TC0690 leaves traces there: only
+    /// it follows A12 and has IRQ registers.
     #[serde(skip)]
     upgraded: bool,
     #[serde(skip)]
@@ -46,6 +47,10 @@ impl Tc0190 {
 
     fn keep_wiring(&mut self, live: &mut Self) -> Result<(), String> {
         self.ines1 = live.ines1;
+        let irq_used = self.latch != 0 || self.count != 0 || self.reload
+            || self.enabled || self.delay != 0 || self.pending;
+        let traces = irq_used || self.edge.in_use();
+        self.upgraded = live.upgraded || (self.ines1 && self.base.mapper_id == 33 && traces);
         Ok(())
     }
 }
@@ -148,6 +153,13 @@ pub(super) struct X1 {
     control: u8,
 }
 impl X1 {
+    fn restore(&mut self, _live: &Self) -> Result<(), String> {
+        if !matches!(self.swap, 0 | 4) {
+            return Err("Invalid Taito CHR slot".into());
+        }
+        Ok(())
+    }
+
     pub fn new(i: &RomInfo) -> Self {
         let mut base = CartBase::new(i);
         base.set_prg_8k(3, -1);
@@ -208,7 +220,7 @@ impl X1 {
     }
 }
 impl Mapper for X1 {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -293,4 +305,10 @@ impl Mapper for X1 {
         self.ram = [false; 3];
         self.reload(true);
     }
+}
+
+#[test]
+fn restore_rejects_invalid_taito_chr_slot() {
+    let mut m = X1::new(&super::tests::info(82, 0, 2, 1));
+    crate::mapper::rejects(&mut m, |s| s.swap = 2);
 }

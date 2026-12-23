@@ -12,6 +12,7 @@ mod session;
 mod video;
 
 use audio::Playback;
+use game::SaveKind;
 use input::Input;
 use nes_core::{InputDevice, Nes};
 use sdl3::event::{Event, WindowEvent};
@@ -53,7 +54,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            if has_console {
+            if has_console || std::env::args_os().any(|arg| arg == "--exit-after-frames") {
                 eprintln!("{e}");
             } else {
                 let flags = sdl3::messagebox::MessageBoxFlag::ERROR;
@@ -141,6 +142,9 @@ fn desktop(path: Option<&Path>, limit: Option<u64>) -> Result<(), String> {
 
     if let Some(path) = path {
         if let Err(e) = session.load(path) {
+            if limit.is_some() {
+                return Err(e);
+            }
             screen.error("Could not open ROM", &e);
         }
     }
@@ -275,12 +279,31 @@ fn handle_event(
             ..
         } => return Ok(Flow::Quit),
         Event::DropFile { filename, .. } => {
-            match session.load(Path::new(&filename)) {
+            let path = Path::new(&filename);
+            if let Some(kind) = SaveKind::from_path(path) {
+                let result = session
+                    .game
+                    .as_mut()
+                    .ok_or_else(|| "Open the game first, then drop the save file.".to_owned())
+                    .and_then(|game| game.import(path, kind));
+                match result {
+                    Ok(notice) => {
+                        screen.set_title(notice)?;
+                        state.notice_until = Instant::now() + Duration::from_secs(2);
+                    }
+                    Err(e) => screen.error("Could not import save", &e),
+                }
+                session.restart_clock();
+                state.redraw = true;
+                return Ok(Flow::Continue);
+            }
+            match session.load(path) {
                 Ok(()) => {
                     state.fps_frames = 0;
                     state.fps_start = Instant::now();
                     screen.set_title(&session.title(0.0))?;
                 }
+                Err(e) if state.limit.is_some() => return Err(e),
                 Err(e) => screen.error("Could not open ROM", &e),
             }
             state.redraw = true;

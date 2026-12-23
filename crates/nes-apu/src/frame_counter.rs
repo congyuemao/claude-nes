@@ -115,6 +115,10 @@ impl FrameCounter {
         }
     }
 
+    pub(crate) fn plausible(&self, region: Region) -> bool {
+        self.next <= Steps::for_region(region).fifth + 1 && self.delay <= 4
+    }
+
     /// Cycles before the next step, or none while a write, a read or the last
     /// step is still taking effect.
     pub(crate) fn quiet_cycles(&self, region: Region) -> u32 {

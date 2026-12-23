@@ -3,45 +3,29 @@
 //! its disk drive and its sound channel. See the NESdev wiki, "Family
 //! Computer Disk System", "FDS disk format" and "FDS BIOS".
 //!
-//! `.fds` images store each side's blocks without the gaps, start marks and
-//! CRCs of the magnetic surface. The drive here rebuilds those so the BIOS
-//! reads the bytes with the timing it expects, one every 149 CPU cycles.
+//! The image decoder restores gaps and CRCs. The drive clocks one byte
+//! every 149 CPU cycles. Automatic swapping watches polls and BIOS calls
+//! independently of the RAM adapter's registers and timer below.
 
 mod audio;
+mod drive;
 mod image;
+mod swap;
+#[cfg(test)]
+mod tests;
 
 use audio::FdsAudio;
+use drive::Drive;
 pub use image::{is_disk_image, load};
-use image::{surface, LEAD_IN, SIDE_BYTES};
 
 use crate::{BatteryFit, CartBase, Mapper, Mirroring, RomInfo};
 
 /// The BIOS routine that compares the inserted side's header with the 10
 /// bytes the game asks for (pointer in `$00/$01`, `$FF` matches anything).
 const BIOS_CHECK_DISK_HEADER: u16 = 0xe445;
-/// 96.4 kbit/s: a byte every 149 CPU cycles.
-const BYTE_CYCLES: u32 = 149;
-/// From the head's return to the outer edge until data passes under it.
-const REWIND_CYCLES: u32 = 50_000;
 /// A disk turned over by hand is out of the drive this long (about a second).
 const SWAP_CYCLES: u32 = 1_800_000;
 const FRAME_CYCLES: u32 = 29_780;
-
-// Automatic disk changes, as in Mesen2 (Core/NES/Mappers/FDS/Fds.cpp), in
-// frames. The head reaching the end of a side means the BIOS searched it for
-// a file that is not there, so the game may want another side. If the game
-// then keeps checking `$4032`, the disk comes out and side A goes back in;
-// the BIOS header check then inserts the side the game asks for.
-const ARM_FRAMES: u32 = 77;
-const EMPTY_FRAMES: u32 = 77;
-/// If the header check has not run this long after side A went back in,
-/// try again (re-armed with `RETRY_FRAMES`).
-const RESTART_FRAMES: u32 = 200;
-const RETRY_FRAMES: u32 = 34;
-/// More than this many `$4032` reads, each within `CHECK_GAP` frames of the
-/// previous one.
-const SUCCESSIVE_CHECKS: u32 = 20;
-const CHECK_GAP: u32 = 100;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Fds {
@@ -103,62 +87,9 @@ impl Timer {
     }
 }
 
-/// The drive's `$4024/$4025` controls and the head. (Field order is part of
-/// the save state.)
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Drive {
-    motor: bool,
-    transfer_reset: bool,
-    read_mode: bool,
-    crc_control: bool,
-    ready: bool,
-    irq_enabled: bool,
-    irq: bool,
-    /// A byte was read or written since `$4030`/`$4031`/`$4024` acknowledged the last.
-    transferred: bool,
-    write_data: u8,
-    read_data: u8,
-    /// The head is at (or returning to) the outer edge.
-    end_of_head: bool,
-    scanning: bool,
-    /// The start mark ending the gap before a block has passed.
-    gap_ended: bool,
-    position: usize,
-    /// CPU cycles until the next byte (or until the rewound head reaches data).
-    delay: u32,
-}
-
-impl Default for Drive {
-    fn default() -> Drive {
-        Drive {
-            motor: false,
-            transfer_reset: false,
-            read_mode: true,
-            crc_control: false,
-            ready: false,
-            irq_enabled: false,
-            irq: false,
-            transferred: false,
-            write_data: 0,
-            read_data: 0,
-            end_of_head: true,
-            scanning: false,
-            gap_ended: false,
-            position: 0,
-            delay: 0,
-        }
-    }
-}
-
 impl Fds {
-    fn new(info: &RomInfo, sides: &[&[u8]]) -> Self {
-        let surfaces: Vec<Vec<u8>> = sides.iter().map(|side| surface(side)).collect();
-        let side_len = surfaces.iter().map(Vec::len).max().unwrap_or(0).max(LEAD_IN + SIDE_BYTES);
-        let mut disk = Vec::with_capacity(side_len * sides.len());
-        for mut s in surfaces {
-            s.resize(side_len, 0);
-            disk.extend(s);
-        }
+    fn new(info: &RomInfo, sides: &[&[u8]]) -> Result<Self, String> {
+        let (disk, side_len) = image::expand(sides)?;
         let mut fds = Fds {
             base: CartBase::new(info),
             disk,
@@ -183,18 +114,14 @@ impl Fds {
             audio: FdsAudio::default(),
         };
         fds.power_on();
-        fds
+        Ok(fds)
     }
 
     fn power_on(&mut self) {
         self.inserted = Some(0);
         self.pending = None;
         self.auto_disabled = false;
-        self.eject_in = None;
-        self.insert_in = None;
-        self.restart_in = None;
-        self.last_check = 0;
-        self.checks = 0;
+        self.cancel_swap();
         self.timer = Timer::default();
         self.disk_io = false;
         self.sound_io = false;
@@ -205,115 +132,24 @@ impl Fds {
         self.base.set_mirroring(Mirroring::Vertical);
     }
 
-    /// Bytes 15-24 of a side's disk info block: maker, game name and type,
-    /// revision, side, disk number, disk type and an unused byte.
-    fn header(&self, side: usize) -> &[u8] {
-        let start = side * self.side_len + LEAD_IN + 1 + 15;
-        &self.disk[start..start + 10]
-    }
-
-    fn clock_drive(&mut self) {
-        if let Some((side, cycles)) = self.pending {
-            if cycles == 0 {
-                self.inserted = Some(side);
-                self.pending = None;
-            } else {
-                self.pending = Some((side, cycles - 1));
-            }
+    fn restore(&mut self, live: &Self) -> Result<(), String> {
+        if self.disk.len() != live.disk.len()
+            || self.side_len != live.side_len || self.sides != live.sides
+            || self.inserted.is_some_and(|s| s >= self.sides)
+            || self.pending.is_some_and(|(s, n)| s >= self.sides || n > SWAP_CYCLES)
+            || self.inserted.is_some() && self.pending.is_some()
+            || self.drive.position > self.side_len
+            || self.drive.delay > drive::REWIND_CYCLES
+            || self.frame_clock >= FRAME_CYCLES
+        {
+            return Err("Invalid FDS disk or drive state".into());
         }
-        let Some(side) = self.inserted else {
+        // Older states can be between the last transfer and the next motor check.
+        if self.drive.position == self.side_len {
             self.drive.end_of_head = true;
             self.drive.scanning = false;
-            return;
-        };
-        if !self.drive.motor {
-            self.drive.end_of_head = true;
-            self.drive.scanning = false;
-            return;
         }
-        if self.drive.transfer_reset && !self.drive.scanning {
-            return;
-        }
-        if self.drive.end_of_head {
-            self.drive.delay = REWIND_CYCLES;
-            self.drive.end_of_head = false;
-            self.drive.position = 0;
-            self.drive.gap_ended = false;
-            return;
-        }
-        if self.drive.delay > 0 {
-            self.drive.delay -= 1;
-            return;
-        }
-        self.drive.scanning = true;
-        self.eject_in = None;
-        self.insert_in = None;
-        let mut irq = self.drive.irq_enabled;
-        let at = side * self.side_len + self.drive.position;
-        if self.drive.read_mode {
-            let data = self.disk[at];
-            if !self.drive.ready {
-                self.drive.gap_ended = false;
-            } else if data != 0 && !self.drive.gap_ended {
-                // The start mark ends the gap. It is not a data byte.
-                self.drive.gap_ended = true;
-                irq = false;
-            }
-            if self.drive.gap_ended {
-                self.drive.transferred = true;
-                self.drive.read_data = data;
-                self.drive.irq |= irq;
-            }
-        } else {
-            let mut data = 0;
-            if !self.drive.crc_control {
-                self.drive.transferred = true;
-                data = self.drive.write_data;
-                self.drive.irq |= irq;
-            }
-            if !self.drive.ready {
-                data = 0;
-            }
-            self.disk[at] = data;
-            self.drive.gap_ended = false;
-        }
-        self.drive.position += 1;
-        if self.drive.position >= self.side_len {
-            self.drive.motor = false;
-            // The disk copier "Kosodate Gokko" expects an IRQ here (Mesen).
-            self.drive.irq |= self.drive.irq_enabled;
-            self.eject_in = Some(ARM_FRAMES);
-        } else {
-            self.drive.delay = BYTE_CYCLES;
-        }
-    }
-
-    fn count_frame(&mut self) {
-        if !self.auto_swap || self.auto_disabled {
-            return;
-        }
-        if let Some(n @ 1..) = self.eject_in {
-            self.eject_in = Some(n - 1);
-        } else if let Some(n @ 1..) = self.insert_in {
-            self.insert_in = Some(n - 1);
-            if n == 1 {
-                if self.inserted.is_none() && self.pending.is_none() {
-                    self.inserted = Some(0);
-                }
-                self.restart_in = Some(RESTART_FRAMES);
-            }
-        } else if let Some(n @ 1..) = self.restart_in {
-            self.restart_in = Some(n - 1);
-            if n == 1 {
-                self.eject_in = Some(RETRY_FRAMES);
-                self.insert_in = None;
-            }
-        }
-    }
-
-    fn eject_then_insert(&mut self, side: Option<usize>) {
-        self.inserted = None;
-        self.pending = side.filter(|&s| s < self.sides).map(|s| (s, SWAP_CYCLES));
+        self.audio.validate()
     }
 
     fn read_register(&mut self, addr: u16, open_bus: u8) -> u8 {
@@ -334,17 +170,7 @@ impl Fds {
                 self.drive.read_data
             }
             0x4032 => {
-                if self.auto_swap && !self.auto_disabled && self.sides > 1 {
-                    self.checks = if self.frame - self.last_check < CHECK_GAP { self.checks + 1 } else { 0 };
-                    self.last_check = self.frame;
-                    if self.checks > SUCCESSIVE_CHECKS && self.eject_in == Some(0) && self.insert_in.is_none() {
-                        self.last_check = 0;
-                        self.checks = 0;
-                        self.insert_in = Some(EMPTY_FRAMES);
-                        self.inserted = None;
-                        self.pending = None;
-                    }
-                }
+                self.poll_drive();
                 let out = self.inserted.is_none();
                 (open_bus & 0xf8) | u8::from(out) | u8::from(out || !self.drive.scanning) << 1 | u8::from(out) << 2
             }
@@ -478,7 +304,9 @@ impl Mapper for Fds {
     }
 
     fn insert_disk(&mut self, side: Option<usize>) {
-        self.eject_then_insert(side);
+        self.cancel_swap();
+        self.inserted = None;
+        self.pending = side.filter(|&s| s < self.sides).map(|s| (s, SWAP_CYCLES));
     }
 
     fn set_auto_disk(&mut self, on: bool) {
@@ -490,245 +318,8 @@ impl Mapper for Fds {
     }
 
     fn bios_hook(&mut self, request: &[u8; 10]) {
-        if !self.auto_swap || self.auto_disabled {
-            return;
-        }
-        let matching: Vec<usize> = (0..self.sides)
-            .filter(|&side| self.header(side).iter().zip(request).all(|(&have, &want)| want == 0xff || have == want))
-            .collect();
-        match matching[..] {
-            [side] => {
-                self.inserted = Some(side);
-                self.pending = None;
-            }
-            // Several matches (some unlicensed disks reuse headers): stop.
-            [_, _, ..] => self.auto_disabled = true,
-            [] => {}
-        }
-        // No further changes until the disk has actually been read.
-        self.insert_in = None;
-        self.restart_in = None;
+        self.check_header(request);
     }
 
-    crate::mapper::impl_mapper_state!();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::image::{disk_sides, BLOCK_GAP};
-    use super::*;
-
-    /// A two-sided disk: each side has the info block, a file count of 1, a
-    /// file header and a 3-byte file, and a header naming its side.
-    fn image() -> Vec<u8> {
-        let mut out = b"FDS\x1a\x02".to_vec();
-        out.resize(16, 0);
-        for side in 0..2u8 {
-            let mut s = vec![1u8];
-            s.extend_from_slice(b"*NINTENDO-HVC*");
-            s.extend_from_slice(&[0x01, b'T', b'S', b'T', b' ', 0, side, 0, 0, 0]);
-            s.resize(56, 0);
-            s.extend_from_slice(&[2, 1]);
-            let mut header = vec![3, 0, 0];
-            header.extend_from_slice(b"FILE0000");
-            header.extend_from_slice(&[0x00, 0x60, 3, 0, 0]);
-            s.extend(header);
-            s.extend_from_slice(&[4, 0xa0 + side, 0xb0, 0xc0]);
-            s.resize(SIDE_BYTES, 0);
-            out.extend(s);
-        }
-        out
-    }
-
-    fn drive() -> Fds {
-        let disk = image();
-        let (info, _) = load(&disk, &[0; 0x2000]).unwrap();
-        let mut fds = Fds::new(&info, &disk_sides(&disk).unwrap());
-        fds.cpu_write(0x4023, 0x83);
-        fds
-    }
-
-    /// Read bytes the way the BIOS does: motor on, read mode, wait for each
-    /// transfer flag.
-    fn read_bytes(fds: &mut Fds, n: usize) -> Vec<u8> {
-        fds.cpu_write(0x4025, 0x2e); // reset transfer, read, horizontal
-        fds.cpu_write(0x4025, 0x2d); // motor on, read
-        fds.cpu_write(0x4025, 0x6d); // + ready: wait for the start mark
-        let mut out = Vec::new();
-        let mut cycles = 0;
-        while out.len() < n && cycles < 2_000_000 {
-            fds.cpu_clock();
-            cycles += 1;
-            if fds.cpu_read(0x4030, 0) & 2 != 0 {
-                out.push(fds.cpu_read(0x4031, 0));
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn images_split_into_sides_and_surfaces_get_gaps_marks_and_crcs() {
-        let disk = image();
-        let sides = disk_sides(&disk).unwrap();
-        assert_eq!(sides.len(), 2);
-        assert!(is_disk_image(&image()) && is_disk_image(&image()[16..]) && !is_disk_image(b"NES\x1a"));
-        let surface = surface(sides[0]);
-        assert!(surface[..LEAD_IN].iter().all(|&b| b == 0));
-        assert_eq!(&surface[LEAD_IN..LEAD_IN + 2], &[0x80, 1]);
-        // Info block, CRC, gap, then the file count block.
-        let count = LEAD_IN + 1 + 56 + 2 + BLOCK_GAP;
-        assert_eq!(&surface[count..count + 3], &[0x80, 2, 1]);
-        // The data block's length comes from the header's size field.
-        let data = count + 3 + 2 + BLOCK_GAP + 1 + 16 + 2 + BLOCK_GAP;
-        assert_eq!(&surface[data..data + 7], &[0x80, 4, 0xa0, 0xb0, 0xc0, 0x4d, 0x62]);
-    }
-
-    #[test]
-    fn the_drive_delivers_bytes_every_149_cycles_after_the_start_mark() {
-        let mut fds = drive();
-        assert_eq!(fds.cpu_read(0x4032, 0) & 7, 2, "inserted, not ready while stopped");
-        // The start mark sets the transfer flag too (without an IRQ).
-        let bytes = read_bytes(&mut fds, 16);
-        assert_eq!(&bytes[..2], &[0x80, 1]);
-        assert_eq!(&bytes[2..16], b"*NINTENDO-HVC*");
-        assert_eq!(fds.cpu_read(0x4032, 0) & 7, 0, "ready while scanning");
-        // Timing: count cycles between two transfers.
-        let mut gap = 0;
-        while fds.cpu_read(0x4030, 0) & 2 == 0 {
-            fds.cpu_clock();
-            gap += 1;
-        }
-        assert!((148..=150).contains(&gap), "{gap}");
-        // With $4025 bit 7 the transfer raises an IRQ; reading $4031 clears it.
-        fds.cpu_write(0x4025, 0xed);
-        while !fds.irq() {
-            fds.cpu_clock();
-        }
-        fds.cpu_read(0x4031, 0);
-        assert!(!fds.irq());
-    }
-
-    #[test]
-    fn the_timer_counts_cpu_cycles_and_repeats_when_asked() {
-        let mut fds = drive();
-        fds.cpu_write(0x4020, 99);
-        fds.cpu_write(0x4021, 0);
-        fds.cpu_write(0x4022, 3);
-        let mut fired = Vec::new();
-        for cycle in 0..400 {
-            fds.cpu_clock();
-            if fds.irq() {
-                fired.push(cycle);
-                fds.cpu_read(0x4030, 0);
-            }
-        }
-        assert_eq!(fired, [99, 199, 299, 399]);
-        fds.cpu_write(0x4022, 2); // one shot
-        for _ in 0..1000 {
-            fds.cpu_clock();
-        }
-        assert!(fds.irq());
-        fds.cpu_read(0x4030, 0);
-        for _ in 0..1000 {
-            fds.cpu_clock();
-        }
-        assert!(!fds.irq());
-    }
-
-    #[test]
-    fn the_bios_header_check_inserts_the_side_the_game_asks_for() {
-        let mut fds = drive();
-        assert_eq!(fds.disk_inserted(), Some(0));
-        // Maker 1, "TST ", any revision, side 1, any disk number...
-        fds.bios_hook(&[0x01, b'T', b'S', b'T', b' ', 0xff, 1, 0xff, 0xff, 0xff]);
-        assert_eq!(fds.disk_inserted(), Some(1));
-        assert_eq!(read_bytes(&mut fds, 23)[22], 1, "side byte of side B");
-        // Ambiguous (wildcard side) or switched off: nothing changes.
-        fds.bios_hook(&[0xff; 10]);
-        assert_eq!(fds.disk_inserted(), Some(1));
-        fds.set_auto_disk(false);
-        fds.bios_hook(&[0x01, b'T', b'S', b'T', b' ', 0xff, 0, 0xff, 0xff, 0xff]);
-        assert_eq!(fds.disk_inserted(), Some(1));
-        // A manual swap leaves the drive empty for a while.
-        fds.insert_disk(Some(0));
-        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 1);
-        for _ in 0..=SWAP_CYCLES {
-            fds.cpu_clock();
-        }
-        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
-        assert_eq!(fds.disk_inserted(), Some(0));
-    }
-
-    fn frames(fds: &mut Fds, n: u32) {
-        for _ in 0..n * FRAME_CYCLES {
-            fds.cpu_clock();
-        }
-    }
-
-    #[test]
-    fn after_a_fruitless_search_a_polling_game_gets_side_a_back_and_the_bios_check_picks_its_side() {
-        let mut fds = drive();
-        // A game checking the drive every frame during play keeps its disk.
-        for _ in 0..200 {
-            frames(&mut fds, 1);
-            assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
-        }
-        // The BIOS searches the whole side: the head reaches its end.
-        read_bytes(&mut fds, 1);
-        while fds.drive.motor {
-            fds.cpu_clock();
-        }
-        // 77 frames later, steady checks eject the disk...
-        frames(&mut fds, ARM_FRAMES);
-        let mut ejected_after = None;
-        for check in 0..30 {
-            frames(&mut fds, 1);
-            if fds.cpu_read(0x4032, 0) & 1 != 0 {
-                ejected_after = Some(check);
-                break;
-            }
-        }
-        assert_eq!(ejected_after, Some(SUCCESSIVE_CHECKS + 1), "a first check, then more than 20");
-        // ...side A goes back in 77 frames later...
-        frames(&mut fds, EMPTY_FRAMES);
-        assert_eq!(fds.disk_inserted(), Some(0));
-        // ...and the BIOS header check asking for side B inserts it.
-        fds.bios_hook(&[0x01, b'T', b'S', b'T', b' ', 0xff, 1, 0xff, 0xff, 0xff]);
-        assert_eq!(fds.disk_inserted(), Some(1));
-        // Single-sided disks are never ejected.
-        let mut one = drive();
-        one.sides = 1;
-        read_bytes(&mut one, 1);
-        while one.drive.motor {
-            one.cpu_clock();
-        }
-        frames(&mut one, ARM_FRAMES);
-        for _ in 0..60 {
-            frames(&mut one, 1);
-            assert_eq!(one.cpu_read(0x4032, 0) & 1, 0);
-        }
-    }
-
-    #[test]
-    fn writes_land_on_the_disk_and_persist_as_battery_data() {
-        let mut fds = drive();
-        let before = fds.battery_ram().unwrap().to_vec();
-        read_bytes(&mut fds, 3);
-        fds.cpu_write(0x4025, 0x69); // write mode, motor on, ready
-        for _ in 0..10 {
-            fds.cpu_write(0x4024, 0x5a);
-            let mut n = 0;
-            while fds.cpu_read(0x4030, 0) & 2 == 0 && n < 1000 {
-                fds.cpu_clock();
-                n += 1;
-            }
-        }
-        let after = fds.battery_ram().unwrap().to_vec();
-        assert!(after.iter().filter(|&&b| b == 0x5a).count() >= 8);
-        let mut other = drive();
-        assert_eq!(other.load_battery_ram(&after), BatteryFit::Exact);
-        assert_eq!(other.battery_ram().unwrap(), &after[..]);
-        assert_eq!(other.load_battery_ram(&before[..100]), BatteryFit::Refused);
-        assert_eq!(other.battery_ram().unwrap(), &after[..]);
-    }
+    crate::mapper::impl_mapper_state!(restore);
 }

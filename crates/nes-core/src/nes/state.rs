@@ -8,7 +8,7 @@
 
 use bincode::Options;
 
-use super::{MachineState, Nes};
+use super::{half_cycle_clocks, MachineState, Nes};
 use crate::apu::{AudioHistory, AudioResampler, LegacyAudioHistory};
 
 const STATE_VERSION: u32 = 4;
@@ -17,6 +17,26 @@ fn checksum(bytes: &[u8]) -> u32 {
     let mut crc = nes_cart::rom::Crc32::new();
     crc.update(bytes);
     crc.finish()
+}
+
+impl MachineState {
+    /// The checksum catches accidents, but a state may also come from someone
+    /// else. Refuse values that the running console could never have and that
+    /// would send it out of bounds or into an endless loop.
+    fn check(&self) -> Result<(), &'static str> {
+        let clocks = (self.start_clocks, self.end_clocks, self.ppu_offset);
+        if clocks != half_cycle_clocks(self.region) {
+            return Err("CPU clock");
+        }
+        // The PPU stays within a cycle of the CPU, or a little ahead after a
+        // $2002 read.
+        let behind = self.master_clock.checked_sub(self.ppu.master_clock);
+        if self.master_clock < 0 || !behind.is_some_and(|clocks| (-64..=64).contains(&clocks)) {
+            return Err("PPU clock");
+        }
+        self.ppu.check(self.region)?;
+        self.apu.check(self.region)
+    }
 }
 
 impl Nes {
@@ -86,6 +106,7 @@ impl Nes {
         {
             return Err("Incompatible console memory or mapper configuration".into());
         }
+        machine.check().map_err(|what| format!("Damaged save state: {what}"))?;
         if let Some(phases) = phases {
             machine.ppu.line_phases.copy_from_slice(phases);
         } else {

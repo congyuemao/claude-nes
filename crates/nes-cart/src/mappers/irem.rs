@@ -11,6 +11,13 @@ pub(super) struct Irem {
     pending: bool,
 }
 impl Irem {
+    fn restore(&mut self, _live: &Self) -> Result<(), String> {
+        if !matches!(self.swap, 0 | 2) {
+            return Err("Invalid Irem PRG slot".into());
+        }
+        Ok(())
+    }
+
     pub fn new(i: &RomInfo) -> Self {
         let mut base = CartBase::new(i);
         base.set_prg_16k(1, -1);
@@ -38,7 +45,7 @@ impl Irem {
     }
 }
 impl Mapper for Irem {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -113,4 +120,10 @@ impl Mapper for Irem {
         self.enabled = false;
         self.pending = false;
     }
+}
+
+#[test]
+fn restore_rejects_invalid_irem_prg_slot() {
+    let mut m = Irem::new(&super::tests::info(32, 0, 2, 1));
+    crate::mapper::rejects(&mut m, |s| s.swap = 3);
 }

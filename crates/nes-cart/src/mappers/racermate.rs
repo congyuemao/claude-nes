@@ -11,6 +11,13 @@ pub(super) struct Racermate {
 }
 
 impl Racermate {
+    fn restore(&mut self, live: &Self) -> Result<(), String> {
+        if self.nvram_start != live.nvram_start {
+            return Err("RacerMate battery configuration differs".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn new(info: &RomInfo) -> Self {
         let mut base = CartBase::new(info);
         base.chr.resize(0x10000, 0);
@@ -42,7 +49,7 @@ impl Racermate {
 }
 
 impl Mapper for Racermate {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -116,4 +123,11 @@ impl Mapper for Racermate {
             self.base.set_chr_4k(1, 0);
         }
     }
+}
+
+#[test]
+fn restore_rejects_invalid_battery_start() {
+    use crate::mapper::rejects;
+    let mut m = Racermate::new(&super::tests::info(168, 0, 2, 1));
+    rejects(&mut m, |s| s.nvram_start = usize::MAX);
 }

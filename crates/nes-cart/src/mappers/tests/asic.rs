@@ -370,3 +370,35 @@ fn onebus_banks_through_its_own_and_mmc3_registers_and_never_fires_on_a_zero_rel
     m.cpu_write(0x4103, 0);
     assert!(!m.irq());
 }
+
+#[test]
+fn onebus_forcing_a_nonzero_counter_to_reload_zero_does_not_interrupt() {
+    let mut m = board(256, 0, 2, 1);
+    m.cpu_write(0xe001, 0);
+    for latch in [1, 0] {
+        m.cpu_write(0xc000, latch);
+        m.cpu_write(0xc001, 0);
+        m.ppu_bus_address(0);
+        tick(&mut *m, 4);
+        m.ppu_bus_address(0x1000);
+    }
+    assert!(!m.irq());
+}
+
+#[test]
+fn restored_mapper_33_recognises_tc0690_from_either_board() {
+    let mut i = info(33, 0, 2, 1);
+    i.nes2 = false;
+    let mut m = create(&i).unwrap();
+    let before = m.save_state();
+    m.cpu_write(0xc002, 0);
+    let enabled = m.save_state();
+    m.load_state(&before).unwrap();
+    assert_eq!(m.name(), "Taito TC0690");
+
+    let mut fresh = create(&i).unwrap();
+    fresh.load_state(&enabled).unwrap();
+    edge(&mut *fresh);
+    tick(&mut *fresh, 4);
+    assert!(fresh.irq());
+}

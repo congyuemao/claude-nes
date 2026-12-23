@@ -144,6 +144,10 @@ impl Envelope {
         }
     }
 
+    pub(crate) fn plausible(&self) -> bool {
+        self.decay <= 15
+    }
+
     pub(crate) fn volume(&self) -> u8 {
         if self.control & 0x10 != 0 {
             self.control & 15

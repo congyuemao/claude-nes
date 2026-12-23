@@ -27,6 +27,17 @@ pub(super) struct Namco {
     gain: f32,
 }
 impl Namco {
+    fn restore(&mut self, live: &Self) -> Result<(), String> {
+        if self.chip != live.chip || self.external != live.external
+            || self.voice >= self.samples.len() || self.divider >= 15
+            || self.samples.iter().any(|v| !(-120..=105).contains(v))
+            || !self.gain.is_finite()
+        {
+            return Err("Invalid Namco RAM or sound state".into());
+        }
+        Ok(())
+    }
+
     pub fn new(info: &RomInfo) -> Self {
         let chip = match (info.mapper, info.submapper) {
             (19, _) => Chip::N163,
@@ -129,7 +140,7 @@ impl Namco {
     }
 }
 impl Mapper for Namco {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -267,4 +278,14 @@ impl Mapper for Namco {
         self.counting = false;
         self.pending = false;
     }
+}
+
+#[test]
+fn restore_rejects_invalid_voice_and_internal_ram_start() {
+    use crate::mapper::rejects;
+    let mut m = Namco::new(&super::tests::info(19, 0, 2, 1));
+    rejects(&mut m, |s| s.voice = 8);
+    rejects(&mut m, |s| s.external = usize::MAX);
+    rejects(&mut m, |s| s.divider = 15);
+    rejects(&mut m, |s| s.samples[3] = i16::MAX);
 }

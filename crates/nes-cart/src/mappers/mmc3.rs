@@ -274,6 +274,9 @@ impl Mmc3 {
     }
 
     fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
+        if self.board != live.board || self.chr_ram.len() != live.chr_ram.len() {
+            return Err("MMC3 board or CHR RAM differs".into());
+        }
         self.ram_always_on = live.ram_always_on;
         if self.ram_always_on {
             self.base.prg_ram_enabled = true;
@@ -500,4 +503,12 @@ impl Mapper for Mmc3 {
         self.base.set_mirroring(self.base.header_mirroring);
         self.sync_banks();
     }
+}
+
+#[test]
+fn restore_rejects_invalid_tqrom_memory_or_board() {
+    use crate::mapper::rejects;
+    let mut m = Mmc3::new(&super::tests::info(119, 0, 2, 1));
+    rejects(&mut m, |s| s.chr_ram.clear());
+    rejects(&mut m, |s| s.board = Board::Mmc6);
 }

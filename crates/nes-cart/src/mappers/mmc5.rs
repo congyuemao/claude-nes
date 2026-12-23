@@ -75,26 +75,47 @@ impl Mmc5 {
         // chips supports banked saves on legacy Koei images.
         if !info.nes2 {
             m.base.prg_ram.resize(65536, 0);
+            if m.base.battery {
+                m.base.battery_offset = 0;
+                m.base.battery_len = m.base.prg_ram.len();
+            }
         }
         m.sync_prg();
         m
     }
+    fn prg_page(&self, slot: usize) -> (u8, Option<u8>) {
+        let mask = match self.prg_mode {
+            0 => 3,
+            1 => 1,
+            2 if slot < 2 => 1,
+            _ => 0,
+        };
+        let register = slot | mask;
+        let value = self.prg[register + 1];
+        let bank = (value & !(mask as u8)) | (slot & mask) as u8;
+        (bank & 127, (register != 3 && value & 128 == 0).then_some(bank))
+    }
+
     fn sync_prg(&mut self) {
         self.ram_windows[0] = Some(self.prg[0]);
         for slot in 0..4 {
-            let mask = match self.prg_mode {
-                0 => 3,
-                1 => 1,
-                2 if slot < 2 => 1,
-                _ => 0,
-            };
-            let register = slot | mask;
-            let value = self.prg[register + 1];
-            let bank = (value & !(mask as u8)) | (slot & mask) as u8;
-            self.base.set_prg_8k(slot, (bank & 127) as isize);
-            self.ram_windows[slot + 1] = (register != 3 && value & 128 == 0).then_some(bank);
+            let (rom, ram) = self.prg_page(slot);
+            self.base.set_prg_8k(slot, rom as isize);
+            self.ram_windows[slot + 1] = ram;
         }
     }
+
+    fn restore(&mut self, _live: &Self) -> Result<(), String> {
+        if self.prg_mode > 3 || self.chr_mode > 3 || self.ex_mode > 3 || self.upper > 3
+            || self.chr.iter().any(|&page| page > 0x3ff)
+            || self.ram_windows[0] != Some(self.prg[0])
+            || (0..4).any(|slot| self.ram_windows[slot + 1] != self.prg_page(slot).1)
+        {
+            return Err("Invalid MMC5 mode or bank".into());
+        }
+        self.audio.validate()
+    }
+
     fn ram_offset(&self, bank: u8, addr: u16) -> Option<usize> {
         let bank = (bank & 15) as usize;
         let page = match self.base.prg_ram.len() {
@@ -182,7 +203,7 @@ impl Mmc5 {
     }
 }
 impl Mapper for Mmc5 {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn name(&self) -> &'static str {
         "MMC5"
@@ -364,4 +385,16 @@ impl Mapper for Mmc5 {
         self.pending = false;
         self.audio = Audio::default();
     }
+}
+
+#[test]
+fn restore_rejects_invalid_modes_and_pages() {
+    use crate::mapper::rejects;
+    let mut m = Mmc5::new(&super::tests::info(5, 0, 2, 1));
+    rejects(&mut m, |s| s.prg_mode = 4);
+    rejects(&mut m, |s| s.chr_mode = 4);
+    rejects(&mut m, |s| s.ex_mode = 4);
+    rejects(&mut m, |s| s.upper = 4);
+    rejects(&mut m, |s| s.chr[0] = 1024);
+    rejects(&mut m, |s| s.ram_windows[4] = Some(0));
 }

@@ -100,6 +100,20 @@ impl Apu {
         }
     }
 
+    /// Whether a loaded state is one the APU could be in. Returns what is not.
+    pub fn check(&self, region: Region) -> Result<(), &'static str> {
+        let sound = self.region == region
+            && self.pulse.iter().all(Pulse::plausible)
+            && self.triangle.plausible()
+            && self.noise.plausible()
+            && self.dmc.plausible();
+        match (sound, self.frame.plausible(region)) {
+            (true, true) => Ok(()),
+            (false, _) => Err("sound channel"),
+            (_, false) => Err("sound frame counter"),
+        }
+    }
+
     /// Change the clock tables. Channel register values and DMA state survive.
     pub fn set_region(&mut self, region: Region) {
         self.settle();

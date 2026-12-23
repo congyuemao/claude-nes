@@ -117,6 +117,22 @@ impl Default for FdsAudio {
 }
 
 impl FdsAudio {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if self.wave_position >= 64 || self.mod_position >= 64 || self.master_volume >= 4
+            || self.mod_table.iter().any(|&entry| entry >= 8)
+            || self.wave.iter().any(|&sample| sample >= 64)
+            || !(-64..=63).contains(&self.mod_counter)
+            || !(-16384..=16384).contains(&self.mod_output)
+            || !(0.0..=63.0).contains(&self.filtered)
+            || [&self.volume, &self.modulator].iter().any(|e| {
+                e.frequency > 0xfff || e.gain > 63 || e.speed > 63
+            })
+        {
+            return Err("Invalid FDS audio state".into());
+        }
+        Ok(())
+    }
+
     pub fn read(&self, addr: u16, open_bus: u8) -> u8 {
         match addr {
             0x4040..=0x407f => (open_bus & 0xc0) | self.wave[usize::from(addr & 0x3f)],
@@ -261,6 +277,17 @@ impl FdsAudio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_rejects_invalid_audio_indices() {
+        use crate::mapper::rejects;
+        let mut fds = crate::fds::tests::drive();
+        rejects(&mut fds, |s| s.audio.wave_position = 64);
+        rejects(&mut fds, |s| s.audio.master_volume = 4);
+        rejects(&mut fds, |s| s.audio.mod_position = 64);
+        rejects(&mut fds, |s| s.audio.mod_table[63] = 8);
+        rejects(&mut fds, |s| s.audio.mod_output = i32::MAX);
+    }
 
     #[test]
     fn a_square_wave_plays_at_the_programmed_pitch_and_volume() {

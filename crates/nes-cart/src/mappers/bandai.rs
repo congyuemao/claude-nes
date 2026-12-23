@@ -50,6 +50,25 @@ impl Eeprom {
             page_base: 0,
         }
     }
+    fn validate(&self) -> Result<(), String> {
+        // A read holds bit 8 until SCL falls and the master takes over.
+        let last_bit = self.phase == Phase::MasterAck || self.phase == Phase::Read && self.scl;
+        let size = if self.small { 128 } else { 256 };
+        let width = if self.small { 4 } else { 8 };
+        if usize::from(self.address) >= size
+            || usize::from(self.page_base) >= size
+            || usize::from(self.page_base) % width != 0
+            || self.page[width..].iter().any(Option::is_some)
+            || self.small && (self.phase == Phase::Address || self.next == Phase::Address)
+            || !matches!(self.next, Phase::Idle | Phase::Address | Phase::Write | Phase::Read)
+            || self.bit > 8
+            || self.bit == 8 && !last_bit
+        {
+            return Err("Invalid EEPROM transfer".into());
+        }
+        Ok(())
+    }
+
     fn byte_received(&mut self) -> Phase {
         match self.phase {
             Phase::Device => {
@@ -193,6 +212,9 @@ pub(super) struct Bandai {
     board: Board,
     fcg: bool,
     both: bool,
+    // Keep the header's detection policy even after the live chip has answered.
+    #[serde(skip)]
+    auto_detect: bool,
     prg: u8,
     chr_select: [u8; 4],
     ppu_slot: usize,
@@ -227,6 +249,7 @@ impl Bandai {
         let both = board == Board::Lz93d50 && info.submapper == 0;
         let mut base = CartBase::new(info);
         let small = board == Board::Eeprom24c01 || (both && info.prg_nvram_size == 128);
+        let auto_detect = both && !info.nes2 && !small;
         let chip = small
             || board == Board::Datach
             || (board == Board::Lz93d50 && !fcg && (info.prg_nvram_size == 256 || !info.nes2));
@@ -245,6 +268,9 @@ impl Bandai {
             ];
             if board == Board::Datach {
                 base.battery = true;
+                // The header can describe just the cartridge's chip.
+                base.battery_offset = 0;
+                base.battery_len = base.prg_ram.len();
             }
         } else if board == Board::Sram {
             // Fresh battery SRAM holds arbitrary data, never all zeros, and Famicom
@@ -265,6 +291,7 @@ impl Bandai {
             board,
             fcg,
             both,
+            auto_detect,
             prg: 0,
             chr_select: if board == Board::Datach { [8; 4] } else { [0; 4] },
             ppu_slot: 0,
@@ -272,12 +299,40 @@ impl Bandai {
             count: 0,
             enabled: false,
             pending: false,
-            eeprom: chip.then(|| Eeprom { detect: both && !info.nes2, ..Eeprom::new(small) }),
+            eeprom: chip.then(|| Eeprom { detect: auto_detect, ..Eeprom::new(small) }),
             extra: extra.then(|| Eeprom::new(true)),
             pins: 0x60,
             barcode_high: false,
         }
     }
+    fn restore(&mut self, live: &Self) -> Result<(), String> {
+        if self.board != live.board || self.fcg != live.fcg || self.both != live.both
+            || self.ppu_slot >= self.chr_select.len()
+            || self.eeprom.is_some() != live.eeprom.is_some()
+            || self.extra.is_some() != live.extra.is_some()
+        {
+            return Err("Invalid Bandai board configuration".into());
+        }
+        self.auto_detect = live.auto_detect;
+        if let (Some(e), Some(chip)) = (&mut self.eeprom, &live.eeprom) {
+            if !self.auto_detect && e.small != chip.small {
+                return Err("EEPROM size differs".into());
+            }
+            e.validate()?;
+            // Before the first complete device byte there is no ACK or next phase.
+            e.detect = self.auto_detect && !e.small && !e.ack_clock && e.next == Phase::Idle
+                && matches!(e.phase, Phase::Idle | Phase::Device)
+                && e.address == 0 && e.page_base == 0;
+        }
+        if let Some(e) = &self.extra {
+            if !e.small {
+                return Err("Invalid Datach EEPROM size".into());
+            }
+            e.validate()?;
+        }
+        Ok(())
+    }
+
     fn sync(&mut self) {
         let outer = if self.board == Board::Sram {
             isize::from(self.chr_select[self.ppu_slot] & 1) << 4
@@ -315,7 +370,7 @@ impl Bandai {
     }
 }
 impl Mapper for Bandai {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -422,4 +477,18 @@ impl Mapper for Bandai {
         self.pending = false;
         self.enabled = false;
     }
+}
+
+#[test]
+fn restore_rejects_invalid_eeprom_pages_and_bit_counts() {
+    use crate::mapper::rejects;
+    let mut i = super::tests::info(157, 0, 2, 0);
+    i.prg_nvram_size = 128;
+    let mut m = Bandai::new(&i);
+    rejects(&mut m, |s| s.ppu_slot = 4);
+    rejects(&mut m, |s| s.extra.as_mut().unwrap().address = 128);
+    rejects(&mut m, |s| s.extra.as_mut().unwrap().page_base = 128);
+    rejects(&mut m, |s| s.extra.as_mut().unwrap().page[4] = Some(0));
+    rejects(&mut m, |s| s.eeprom.as_mut().unwrap().bit = 8);
+    rejects(&mut m, |s| s.extra.as_mut().unwrap().next = Phase::Address);
 }

@@ -67,6 +67,13 @@ pub(super) struct Vrc6 {
 }
 
 impl Vrc6 {
+    fn restore(&mut self, _live: &Self) -> Result<(), String> {
+        if self.audio[2].step >= 14 || self.audio[..2].iter().any(|osc| osc.step > 15) {
+            return Err("Invalid VRC6 oscillator step".into());
+        }
+        self.irq.validate()
+    }
+
     pub fn new(info: &RomInfo) -> Self {
         let mut base = CartBase::new(info);
         base.prg_ram_enabled = false;
@@ -135,7 +142,7 @@ impl Vrc6 {
     }
 }
 impl Mapper for Vrc6 {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -205,4 +212,11 @@ impl Mapper for Vrc6 {
         self.audio = Default::default();
         self.speed = 0;
     }
+}
+
+#[test]
+fn restore_rejects_invalid_saw_step() {
+    use crate::mapper::rejects;
+    let mut m = Vrc6::new(&super::tests::info(24, 0, 2, 1));
+    rejects(&mut m, |s| s.audio[2].step = 14);
 }

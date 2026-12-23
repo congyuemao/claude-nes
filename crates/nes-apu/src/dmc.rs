@@ -155,6 +155,12 @@ impl Dmc {
         }
     }
 
+    pub(crate) fn plausible(&self) -> bool {
+        // A fetch that still counts has a byte left to fetch.
+        let fetching = self.transfer.as_ref().is_some_and(|transfer| !transfer.cancelled);
+        self.level <= 127 && (1..=8).contains(&self.bits) && (self.active() || !fetching)
+    }
+
     /// Get cycles before the output clock, or `None` while a request or a stop
     /// is being worked out: that takes notice of every cycle.
     pub(crate) fn quiet_ticks(&self) -> Option<u32> {

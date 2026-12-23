@@ -1,0 +1,146 @@
+import { $, focusScreen } from "./ui.js";
+import { createTouch } from "./touch.js";
+
+// Reserve both surviving indices before filling either empty port.
+export function assignPads(ports, gamepads) {
+  const pads = Array.from(gamepads).filter(pad => pad?.connected && pad.mapping === "standard");
+  const assigned = ports.map(index => pads.find(pad => pad.index === index) ?? null);
+  for (const pad of pads) {
+    const free = assigned.indexOf(null);
+    if (free < 0) break;
+    if (!assigned.includes(pad)) assigned[free] = pad;
+  }
+  return assigned;
+}
+
+export function createInput(player, { flush, quickState, resetGame, togglePause }) {
+  const screen = $("screen");
+  const keys = new Map(Object.entries({
+    KeyX: 1, KeyK: 1, KeyZ: 2, KeyJ: 2, ShiftLeft: 4, ShiftRight: 4, Enter: 8,
+    ArrowUp: 16, KeyW: 16, ArrowDown: 32, KeyS: 32, ArrowLeft: 64, KeyA: 64, ArrowRight: 128, KeyD: 128
+  }));
+  const held = new Set();
+  const { touches, clear } = createTouch();
+  let fast = false; // Hold Tab on the game screen: 4x speed, muted (as on desktop).
+  function setFast(value) {
+    if (fast !== value) flush();
+    fast = value;
+  }
+  const port2 = $("port2");
+  let pointer = null, pendingPress = null, paddle = 128;
+  function selectDevice() {
+    pointer = pendingPress = null;
+    paddle = 128;
+    screen.dataset.device = port2.value;
+    if (player.game) player.wasm.set_device(1, Number(port2.value));
+  }
+  port2.onchange = () => {
+    selectDevice();
+    if (player.game) focusScreen();
+  };
+  function pointerInput(sample = pointer) {
+    if (port2.value === "0") return;
+    // The canvas rectangle already includes integer scaling, aspect and fullscreen.
+    const rect = screen.getBoundingClientRect();
+    const x = sample ? Math.floor((sample.x - rect.left) * 256 / rect.width) : -1;
+    const y = sample ? Math.floor((sample.y - rect.top) * 240 / rect.height) : -1;
+    const fire = !!sample?.fire;
+    if (port2.value === "1") {
+      player.wasm.set_zapper(1, x, y, fire);
+    } else {
+      if (sample) paddle = Math.min(255, Math.max(0, x));
+      player.wasm.set_vaus(1, paddle, fire);
+    }
+  }
+  function trackPointer(e) {
+    if (!e.isPrimary || port2.value === "0") return;
+    pointer = { x: e.clientX, y: e.clientY, fire: !!(e.buttons & 1) };
+  }
+  screen.addEventListener("pointerenter", trackPointer);
+  screen.addEventListener("pointermove", trackPointer);
+  screen.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || e.button !== 0 || port2.value === "0") return;
+    e.preventDefault();
+    focusScreen();
+    screen.setPointerCapture(e.pointerId);
+    trackPointer(e);
+    pendingPress = pointer; // A quick tap can begin and end between emulated frames.
+  });
+  screen.addEventListener("pointerup", e => {
+    if (e.pointerType === "mouse") trackPointer(e);
+    else if (e.isPrimary) pointer = null;
+  });
+  screen.addEventListener("pointerleave", e => { if (e.isPrimary) pointer = null; });
+  screen.addEventListener("pointercancel", e => { if (e.isPrimary) pointer = pendingPress = null; });
+  function clearInput() {
+    setFast(false);
+    held.clear();
+    clear();
+    pointer = pendingPress = null;
+    if (player.game) { player.wasm.set_buttons(0, 0); player.wasm.set_buttons(1, 0); pointerInput(); }
+  }
+  let padsAllowed = true;
+  let ports = [null, null];
+  function gamepadBits(pad) {
+    if (!pad) return 0;
+    let bits = 0;
+    [0, 1, 8, 9, 12, 13, 14, 15].forEach((n, i) => { if (pad.buttons[n]?.pressed) bits |= 1 << i; });
+    const [x, y] = pad.axes;
+    if (x < -.5) bits |= 64;
+    if (x > .5) bits |= 128;
+    if (y < -.5) bits |= 16;
+    if (y > .5) bits |= 32;
+    return bits;
+  }
+  function pollInput() {
+    let bits = 0, pads = [];
+    for (const code of held) bits |= keys.get(code);
+    for (const bit of touches.values()) bits |= bit;
+    if (padsAllowed && navigator.getGamepads) {
+      try {
+        pads = assignPads(ports, navigator.getGamepads());
+        ports = pads.map(pad => pad?.index ?? null);
+      } catch { padsAllowed = false; } // Some iframe permissions policies disable this API.
+    }
+    player.wasm.set_buttons(0, bits | gamepadBits(pads[0]));
+    player.wasm.set_buttons(1, gamepadBits(pads[1]));
+  }
+  document.addEventListener("keydown", e => {
+    if (!player.game || e.metaKey || e.altKey) return;
+    if (!e.ctrlKey && (e.code === "F5" || e.code === "F8")) {
+      e.preventDefault();
+      if (!e.repeat) quickState(e.code === "F5");
+      return;
+    }
+    if (player.busy) return;
+    if (e.code === "KeyP" && !e.ctrlKey || e.code === "KeyR" && e.ctrlKey) {
+      e.preventDefault();
+      if (!e.repeat) { if (e.ctrlKey) resetGame(); else togglePause(); }
+    } else if (e.code === "Tab" && !e.shiftKey && !e.ctrlKey && !player.paused && document.activeElement === screen) {
+      e.preventDefault();
+      setFast(true);
+    } else if (e.code === "Escape" && document.activeElement === screen && !document.fullscreenElement) {
+      $("open").focus(); // Tab belongs to the game, so this is the keyboard's way out.
+    } else if (!e.ctrlKey && document.activeElement === screen && keys.has(e.code)) {
+      e.preventDefault();
+      held.add(e.code);
+    }
+  });
+  document.addEventListener("keyup", e => {
+    held.delete(e.code);
+    if (e.code === "Tab") setFast(false);
+  });
+  screen.addEventListener("blur", clearInput);
+  window.addEventListener("blur", clearInput);
+
+  function aim() {
+    pointerInput(pointer?.fire ? pointer : pendingPress ?? pointer);
+    pendingPress = null;
+  }
+  function restoreDevice() {
+    port2.value = String(player.wasm.get_device(1));
+    screen.dataset.device = port2.value;
+    pointer = pendingPress = null;
+  }
+  return { aim, clearInput, pollInput, selectDevice, restoreDevice, get fast() { return fast; } };
+}

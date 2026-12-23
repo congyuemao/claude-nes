@@ -90,6 +90,10 @@ impl Pulse {
         }
     }
 
+    pub(crate) fn plausible(&self) -> bool {
+        self.period <= 0x7ff && self.phase <= 7 && self.duty <= 3 && self.envelope.plausible()
+    }
+
     /// Ticks that leave the output alone: until the next step of the sequencer
     /// if the channel can be heard, else any number.
     pub(crate) fn quiet_ticks(&self) -> u32 {

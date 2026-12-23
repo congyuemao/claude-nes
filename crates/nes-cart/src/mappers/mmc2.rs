@@ -12,6 +12,13 @@ pub(super) struct LatchBoard {
 }
 
 impl LatchBoard {
+    fn restore(&mut self, _live: &Self) -> Result<(), String> {
+        if self.latch.iter().any(|&latch| latch > 1) {
+            return Err("Invalid MMC2 latch".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn new(info: &RomInfo) -> Self {
         let mut base = CartBase::new(info);
         let mmc4 = info.mapper == 10;
@@ -36,7 +43,7 @@ impl LatchBoard {
 }
 
 impl Mapper for LatchBoard {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -95,4 +102,10 @@ impl Mapper for LatchBoard {
             .set_chr_4k(table, self.banks[table][latch] as isize);
         data
     }
+}
+
+#[test]
+fn restore_rejects_invalid_mmc2_latch() {
+    let mut m = LatchBoard::new(&super::tests::info(9, 0, 2, 1));
+    crate::mapper::rejects(&mut m, |s| s.latch[1] = 2);
 }

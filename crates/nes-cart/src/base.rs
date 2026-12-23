@@ -76,6 +76,19 @@ impl CartBase {
             || chr_ram.len() != if live.chr_is_ram { live.chr.len() } else { 0 }
             || self.prg_ram.len() != live.prg_ram.len()
             || self.ciram.len() != live.ciram.len()
+            || self.prg_map.iter().any(|&p| p % 0x2000 != 0 || p / 0x2000 >= live.prg_banks_8k())
+            || self.chr_map.iter().any(|&p| p % 0x400 != 0 || p / 0x400 >= live.chr_banks_1k())
+            || self.prg_ram_offset % 0x2000 != 0
+            || self.prg_ram_offset / 0x2000 >= (live.prg_ram.len() / 0x2000).max(1)
+            || self.nt_map.iter().any(|source| match *source {
+                NtSource::Ciram(page) => usize::from(page) >= live.ciram.len() / 0x400,
+                // CHR selectors are raw chip pins and can mirror smaller ROMs.
+                NtSource::Chr(page) => match live.mapper_id {
+                    19 | 24 | 26 | 68 => page > 255,
+                    30 => page as usize >= live.chr_banks_1k(),
+                    _ => true,
+                },
+            })
         {
             return Err("Mapper or cartridge memory configuration differs".into());
         }
@@ -83,6 +96,10 @@ impl CartBase {
     }
 
     pub(crate) fn attach_memory(&mut self, live: &mut Self, chr_ram: Vec<u8>) {
+        // Save files belong to the installed board, even for older states.
+        self.battery = live.battery;
+        self.battery_offset = live.battery_offset;
+        self.battery_len = live.battery_len;
         self.prg_rom = std::mem::take(&mut live.prg_rom);
         self.chr = if self.chr_is_ram {
             chr_ram

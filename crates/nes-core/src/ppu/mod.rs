@@ -176,7 +176,42 @@ fn yes() -> bool {
     true
 }
 
+/// Master clocks per dot, the line vertical blanking starts on, and the
+/// pre-render line, which is the last.
+fn frame_layout(region: Region) -> (i64, u32, u32) {
+    match region {
+        Region::Ntsc => (4, 241, 261),
+        Region::Pal => (5, 241, 311),
+        Region::Dendy => (5, 291, 311),
+    }
+}
+
 impl Ppu {
+    /// Whether a loaded state is one the PPU could be in (see `MachineState::check`).
+    pub(crate) fn check(&self, region: Region) -> Result<(), &'static str> {
+        let layout = (self.divider, self.vblank_line, self.prerender_line);
+        if self.region != region || layout != frame_layout(region) {
+            return Err("TV system");
+        }
+        if self.scanline > self.prerender_line || self.dot >= DOTS_PER_LINE {
+            return Err("beam position");
+        }
+        let addresses = [self.v, self.t, self.pending_v.map_or(0, |(_, v)| v)];
+        if addresses.iter().any(|&a| a > 0x7FFF) || self.bus_addr > 0x3FFF || self.fine_x > 7 {
+            return Err("scroll position");
+        }
+        if self.sec_oam_addr > 32 || self.start_sprite_counters > 3 {
+            return Err("sprite evaluation");
+        }
+        let in_flight = self.out_pipe.iter().flatten();
+        if in_flight.into_iter().any(|&(i, color)| i as usize >= WIDTH * HEIGHT || color > 0x3F)
+            || self.frame.iter().any(|&pixel| pixel > 0x1FF)
+        {
+            return Err("picture");
+        }
+        Ok(())
+    }
+
     pub fn new(region: Region) -> Ppu {
         let mut p = Ppu {
             region,
@@ -248,23 +283,7 @@ impl Ppu {
     pub fn set_region(&mut self, region: Region) {
         self.pace = Pace::Unknown;
         self.region = region;
-        match region {
-            Region::Ntsc => {
-                self.divider = 4;
-                self.vblank_line = 241;
-                self.prerender_line = 261;
-            }
-            Region::Pal => {
-                self.divider = 5;
-                self.vblank_line = 241;
-                self.prerender_line = 311;
-            }
-            Region::Dendy => {
-                self.divider = 5;
-                self.vblank_line = 291;
-                self.prerender_line = 311;
-            }
-        }
+        (self.divider, self.vblank_line, self.prerender_line) = frame_layout(region);
         if self.scanline > self.prerender_line {
             self.scanline = self.prerender_line;
         }

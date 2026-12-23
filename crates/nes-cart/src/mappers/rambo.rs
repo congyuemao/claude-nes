@@ -18,6 +18,13 @@ pub(super) struct Rambo {
     pending: bool,
 }
 impl Rambo {
+    fn restore(&mut self, _live: &Self) -> Result<(), String> {
+        if self.upper_nt.iter().any(|&p| p > 1) || self.low_m2 > 16 || self.divide > 3 {
+            return Err("Invalid RAMBO nametable or clock state".into());
+        }
+        Ok(())
+    }
+
     pub fn new(i: &RomInfo) -> Self {
         let mut base = CartBase::new(i);
         base.set_prg_16k(1, -1);
@@ -93,7 +100,7 @@ impl Rambo {
     }
 }
 impl Mapper for Rambo {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -190,4 +197,13 @@ impl Mapper for Rambo {
         self.pending = false;
         self.delay = 0;
     }
+}
+
+#[test]
+fn restore_rejects_invalid_upper_nametable_and_clock_dividers() {
+    use crate::mapper::rejects;
+    let mut m = Rambo::new(&super::tests::info(158, 0, 2, 1));
+    rejects(&mut m, |s| s.upper_nt[0] = 2);
+    rejects(&mut m, |s| s.low_m2 = 255);
+    rejects(&mut m, |s| s.divide = 4);
 }

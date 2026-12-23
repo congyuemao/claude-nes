@@ -353,6 +353,74 @@ fn vrc7_submappers_irq_and_opll_key_on() {
 }
 
 #[test]
+fn datach_battery_includes_both_chips_and_accepts_old_saves() {
+    let mut i = info(157, 0, 2, 0);
+    i.battery = true;
+    i.prg_nvram_size = 128;
+    let mut m = create(&i).unwrap();
+    assert_eq!(m.load_battery_ram(&[0x42; 128]), crate::BatteryFit::Partial);
+    m.base_mut().prg_ram[383] = 0x71;
+    let saved = m.battery_ram().unwrap();
+    assert_eq!(saved.len(), 384);
+    assert_eq!((saved[127], saved[128], saved[383]), (0x42, 0xff, 0x71));
+}
+
+#[test]
+fn ines_mmc5_saves_all_banks_and_imports_the_first_bank() {
+    let mut bytes = image(5, 0, 2, 1);
+    bytes[6] |= 2;
+    bytes[7] = 0;
+    let mut m = create(&parse(&bytes).unwrap()).unwrap();
+    assert_eq!(m.load_battery_ram(&[0x42; 8192]), crate::BatteryFit::Partial);
+    assert_eq!(m.cpu_peek(0x6000), 0x42);
+    m.cpu_write(0x5102, 2);
+    m.cpu_write(0x5103, 1);
+    m.cpu_write(0x5113, 7);
+    m.cpu_write(0x7fff, 0x71);
+    let save = m.battery_ram().unwrap();
+    assert_eq!(save.len(), 65536);
+    assert_eq!(save[65535], 0x71);
+}
+
+#[test]
+fn vrc_restores_open_and_resolved_wiring() {
+    let mut m = board(23, 0, 2, 8);
+    let open = m.save_state();
+    m.cpu_write(0xb008, 3);
+    m.load_state(&open).unwrap();
+    m.cpu_write(0xb002, 5); // Resolve to A0/A1.
+    m.cpu_write(0xb008, 6);
+    assert_eq!(&chr(&mut *m)[..2], &[6, 5]);
+    let resolved = m.save_state();
+    let mut fresh = board(23, 0, 2, 8);
+    fresh.load_state(&resolved).unwrap();
+    fresh.cpu_write(0xb008, 7);
+    assert_eq!(&chr(&mut *fresh)[..2], &[7, 5]);
+}
+
+#[test]
+fn mapper_16_can_still_detect_the_first_device_byte_after_load() {
+    let mut i = info(16, 0, 2, 1);
+    i.nes2 = false;
+    let mut m = create(&i).unwrap();
+    start(&mut *m);
+    let undecided = m.save_state();
+    send_byte(&mut *m, 0xa0);
+    m.load_state(&undecided).unwrap();
+    send_byte(&mut *m, 0x36 << 1);
+    send_byte(&mut *m, 0x79);
+    stop(&mut *m);
+    assert_eq!(m.base().prg_ram[0x36], 0x79);
+    let small = m.save_state();
+    m.load_state(&small).unwrap();
+    start(&mut *m);
+    send_byte(&mut *m, 0xa0);
+    send_byte(&mut *m, 0x35);
+    stop(&mut *m);
+    assert_eq!(m.base().prg_ram[0x50], 0x35);
+}
+
+#[test]
 fn active_expansion_chips_replay_their_audio_and_irq_lines() {
     for (mapper, sub) in [(24, 0), (85, 2), (19, 3), (5, 0)] {
         let mut cart = board(mapper, sub, 8, 4);

@@ -20,6 +20,13 @@ pub(super) struct VrcIrq {
 }
 
 impl VrcIrq {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if !(0..=341).contains(&self.prescaler) {
+            return Err("Invalid VRC IRQ prescaler".into());
+        }
+        Ok(())
+    }
+
     pub fn control(&mut self, value: u8) {
         self.pending = false;
         self.control = value;
@@ -58,7 +65,7 @@ pub(super) struct Vrc24 {
     pins: (u16, u16),
     /// Submapper 0 leaves the wiring open: both candidates until the first
     /// CHR register write whose low address bits match only one of them.
-    /// Not saved: a state keeps the resolved `pins`.
+    /// The combined pin masks identify a state saved before that write.
     #[serde(skip)]
     candidates: Option<((u16, u16), (u16, u16))>,
     vrc2: bool,
@@ -71,13 +78,32 @@ pub(super) struct Vrc24 {
 }
 
 impl Vrc24 {
-    pub fn new(info: &RomInfo) -> Self {
-        let (first, second) = match info.mapper {
+    fn wiring(mapper: u16) -> ((u16, u16), (u16, u16)) {
+        match mapper {
             21 => ((2, 4), (64, 128)),
             23 => ((1, 2), (4, 8)),
             25 => ((2, 1), (8, 4)),
             _ => ((2, 1), (2, 1)),
+        }
+    }
+
+    fn restore(&mut self, live: &Self) -> Result<(), String> {
+        let (a, b) = Self::wiring(self.base.mapper_id);
+        let combined = (a.0 | b.0, a.1 | b.1);
+        self.candidates = (self.unknown_ram() && self.pins == combined).then_some((a, b));
+        let valid_pins = if self.unknown_ram() {
+            self.pins == a || self.pins == b || self.pins == combined
+        } else {
+            self.pins == live.pins
         };
+        if !valid_pins || !matches!(self.swap, 0 | 2) {
+            return Err("Invalid VRC wiring".into());
+        }
+        self.irq.validate()
+    }
+
+    pub fn new(info: &RomInfo) -> Self {
+        let (first, second) = Self::wiring(info.mapper);
         let pins = match info.submapper {
             0 => (first.0 | second.0, first.1 | second.1),
             2 => second,
@@ -101,7 +127,7 @@ impl Vrc24 {
         Self {
             base,
             pins,
-            candidates: (unknown && info.mapper != 22).then_some((first, second)),
+            candidates: unknown.then_some((first, second)),
             vrc2,
             microwire,
             latch: 0,
@@ -128,7 +154,7 @@ impl Vrc24 {
 }
 
 impl Mapper for Vrc24 {
-    crate::mapper::impl_mapper_state!();
+    crate::mapper::impl_mapper_state!(restore);
 
     fn base(&self) -> &CartBase {
         &self.base
@@ -211,4 +237,12 @@ impl Mapper for Vrc24 {
     fn reset(&mut self, _: bool) {
         self.irq = VrcIrq::default();
     }
+}
+
+#[test]
+fn restore_rejects_invalid_irq_prescaler_and_pin_masks() {
+    use crate::mapper::rejects;
+    let mut m = Vrc24::new(&super::tests::info(23, 0, 2, 1));
+    rejects(&mut m, |s| s.irq.prescaler = i16::MIN);
+    rejects(&mut m, |s| s.pins = (0, 0));
 }

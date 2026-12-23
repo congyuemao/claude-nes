@@ -23,15 +23,14 @@ struct ScanlineIrq {
 
 impl ScanlineIrq {
     fn clock(&mut self) {
-        let previous = self.counter;
-        if previous == 0 || self.reload {
+        if self.counter == 0 || self.reload {
             self.counter = self.latch;
             self.reload = false;
         } else {
             self.counter -= 1;
-        }
-        if previous != 0 && self.counter == 0 && self.enabled {
-            self.pending = true;
+            if self.counter == 0 && self.enabled {
+                self.pending = true;
+            }
         }
     }
 

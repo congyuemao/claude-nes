@@ -51,7 +51,19 @@ impl Speech {
         live: &mut Option<Self>,
     ) -> Result<(), String> {
         match (saved, live) {
-            (Some(saved), Some(live)) => saved.rom = std::mem::take(&mut live.rom),
+            (Some(saved), Some(live)) => {
+                if saved.cpu_hz != live.cpu_hz || saved.fraction >= live.cpu_hz
+                    || !(0..16).contains(&saved.step) || !(-256..=255).contains(&saved.level)
+                    || saved.remaining > 256 || saved.repeat > 8
+                    || saved.repeat_at > live.rom.len()
+                    // A missing track may have left an unused 16-bit ROM pointer plus one.
+                    || saved.offset > live.rom.len().max(65536)
+                    || saved.playing && saved.offset > live.rom.len()
+                {
+                    return Err("Invalid speech decoder state".into());
+                }
+                saved.rom = std::mem::take(&mut live.rom);
+            }
             (None, None) => {}
             _ => return Err("Speech chip configuration differs".into()),
         }
@@ -215,4 +227,15 @@ impl Speech {
         // Approximate board gain: the full signed 9-bit DAC spans about two APU pulses.
         f32::from(self.level) * (0.15 / 256.0)
     }
+}
+
+#[test]
+fn invalid_adpcm_step_does_not_detach_the_rom() {
+    let mut i = super::tests::info(18, 0, 2, 1);
+    i.misc_rom = vec![0, 0x5a, 0xa5, 0x69, 0x55];
+    let mut live = Speech::new(&i);
+    let mut saved = Speech::new(&i);
+    saved.as_mut().unwrap().step = -1;
+    assert!(Speech::attach_rom(&mut saved, &mut live).is_err());
+    assert_eq!(live.unwrap().rom, i.misc_rom);
 }

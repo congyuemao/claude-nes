@@ -244,3 +244,16 @@ macro_rules! impl_mapper_state {
     };
 }
 pub(crate) use impl_mapper_state;
+
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn rejects<T>(live: &mut T, corrupt: impl FnOnce(&mut T))
+where
+    T: Mapper + serde::Serialize + serde::de::DeserializeOwned,
+{
+    let before = live.save_state();
+    let (mut saved, _): (T, _) = decode(&before).unwrap();
+    corrupt(&mut saved);
+    assert!(live.load_state(&encode(&saved, live.base())).is_err());
+    assert!(live.save_state() == before, "failed load changed the live board");
+}

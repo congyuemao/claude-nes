@@ -138,6 +138,12 @@ pub(super) struct Fme7 {
 }
 impl Fme7 {
     fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
+        let psg = &self.psg;
+        if psg.env_step >= 32 || psg.env_timer == u16::MAX
+            || psg.noise_timer >= 31 || psg.timers.iter().any(|&n| n >= 4095)
+        {
+            return Err("Invalid Sunsoft 5B envelope or timer".into());
+        }
         self.psg.levels = live.psg.levels;
         Ok(())
     }
@@ -233,4 +239,14 @@ impl Mapper for Fme7 {
         self.irq_control = 0;
         self.psg = Psg::default();
     }
+}
+
+#[test]
+fn restore_rejects_invalid_envelope_and_psg_timers() {
+    use crate::mapper::rejects;
+    let mut m = Fme7::new(&super::tests::info(69, 0, 2, 1));
+    rejects(&mut m, |s| s.psg.env_step = 32);
+    rejects(&mut m, |s| s.psg.noise_timer = 255);
+    rejects(&mut m, |s| s.psg.timers[1] = u16::MAX);
+    rejects(&mut m, |s| s.psg.env_timer = u16::MAX);
 }

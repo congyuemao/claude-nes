@@ -28,6 +28,18 @@ pub struct AudioHistory {
     band: BandLimit,
 }
 
+impl AudioHistory {
+    /// A phase outside the interval would never leave the output loop, and one
+    /// infinite level would silence the filters for good.
+    fn plausible(&self, input_rate: f64) -> bool {
+        let base = &self.base;
+        let levels = [base.area / input_rate, base.delays[0], base.delays[1], base.delays[2]];
+        (0.0..input_rate).contains(&base.phase)
+            && levels.iter().all(|level| level.abs() <= 1000.0)
+            && self.band.plausible()
+    }
+}
+
 impl From<LegacyAudioHistory> for AudioHistory {
     fn from(base: LegacyAudioHistory) -> Self {
         Self {
@@ -94,13 +106,14 @@ impl AudioResampler {
         }
     }
 
-    /// Drop already played/queued samples. At a different host rate, start a new interval.
+    /// Drop already played/queued samples. At a different host rate, or with
+    /// a damaged history, start a new interval.
     pub fn restore_history(&mut self, input_rate: f64, history: Option<AudioHistory>) {
         self.input_rate = input_rate;
         self.held_cycles = 0;
         self.ready.clear();
         let history = history
-            .filter(|h| h.base.output_rate == self.output_rate as u32)
+            .filter(|h| h.base.output_rate == self.output_rate as u32 && h.plausible(input_rate))
             .unwrap_or_default();
         self.primed = history.primed;
         self.band = history.band;

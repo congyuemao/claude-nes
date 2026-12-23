@@ -31,6 +31,16 @@ fn region_for(timing: Timing) -> Region {
     }
 }
 
+/// Master clocks in the first and second half of a CPU cycle, and how far the
+/// PPU's clock edge trails the CPU's.
+fn half_cycle_clocks(region: Region) -> (i64, i64, i64) {
+    match region {
+        Region::Ntsc => (6, 6, 1),
+        Region::Pal => (8, 8, 1),
+        Region::Dendy => (7, 8, 1),
+    }
+}
+
 /// Snapshot of CPU registers, used by tracing / nestest comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CpuState {
@@ -251,13 +261,7 @@ impl Nes {
     pub fn set_region(&mut self, region: Region) {
         self.catch_up_ppu();
         self.region = region;
-        let (s, e) = match region {
-            Region::Ntsc => (6, 6),
-            Region::Pal => (8, 8),
-            Region::Dendy => (7, 8),
-        };
-        self.start_clocks = s;
-        self.end_clocks = e;
+        (self.start_clocks, self.end_clocks, self.ppu_offset) = half_cycle_clocks(region);
         self.ppu.set_region(region);
         self.ppu_due = i64::MIN;
         self.apu.set_region(region);
@@ -306,6 +310,7 @@ impl Nes {
             self.start_cycle(true);
             self.end_cycle(true);
         }
+        self.settle();
     }
 
     // ================================================================== cycle timing

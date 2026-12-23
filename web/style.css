@@ -121,8 +121,9 @@ footer a span { color: var(--accent) }
 .notice p { margin-top: 3px; overflow-wrap: anywhere }
 .notice button { font-size: 18px; color: inherit; background: transparent; border: 0 }
 #bios-prompt button { font-size: 13px; border: 1px solid #655139; padding: 8px 12px; white-space: nowrap; flex: none }
-.note { margin-top: 8px }
-#state-note:empty { display: none }
+.note { margin-top: 8px; overflow-wrap: anywhere }
+#save-help { color: var(--muted); font-size: .8rem; line-height: 1.45 }
+.note:empty { margin: 0 }
 .drop-cover { position: fixed; z-index: 3; inset: 12px; pointer-events: none; display: grid; place-content: center; text-align: center; border: 2px dashed var(--accent); background: #121b12ef; color: var(--accent); font-size: 2rem }
 .drop-cover small { font-size: 1rem }
 .monitor:fullscreen { width: 100%; height: 100%; border: none; border-radius: 0; padding: 0; background: #070908 }
@@ -148,7 +149,11 @@ footer a span { color: var(--accent) }
   .panel section:first-child h2 { grid-column: 1 / -1; margin-bottom: 0 }
   .panel h2 { margin-bottom: 8px }
   .input-panel { grid-column: 1 / -1 }
-  #state-note, .transport:has(#save-state) { grid-column: 1 / -1 }
+  .panel section:first-child .note, .transport:has(#save-state) { grid-column: 1 / -1 }
+  .panel section:first-child .wide { margin: 0 }
+  .panel section:first-child .note:empty { position: absolute }
+  .panel section:first-child > * { min-width: 0 }
+  .transport button { white-space: normal }
   .transport { margin: 0 }
   .transport b { display: none }
   .guide { padding: 16px }

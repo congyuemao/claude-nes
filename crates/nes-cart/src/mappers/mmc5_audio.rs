@@ -78,6 +78,15 @@ pub(super) struct Audio {
     trip: bool,
 }
 impl Audio {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if self.ticks >= 7424 || self.pulse.iter().any(|p| {
+            p.phase >= 8 || p.period > 0x7ff || p.envelope > 15 || p.divider > 15
+        }) {
+            return Err("Invalid MMC5 pulse state".into());
+        }
+        Ok(())
+    }
+
     pub fn write(&mut self, addr: u16, v: u8) {
         match addr {
             0x5000..=0x5007 => self.pulse[(addr as usize >> 2) & 1].write(addr & 3, v),
@@ -138,4 +147,17 @@ impl Audio {
         -(f32::from(self.pulse[0].level() + self.pulse[1].level()) * 0.01
             + f32::from(self.pcm) * (0.57 / 127.0))
     }
+}
+
+#[test]
+fn invalid_phase_period_and_frame_clock_are_rejected() {
+    let mut audio = Audio::default();
+    audio.pulse[0].phase = 8;
+    assert!(audio.validate().is_err());
+    audio.pulse[0].phase = 0;
+    audio.pulse[1].period = u16::MAX;
+    assert!(audio.validate().is_err());
+    audio.pulse[1].period = 0;
+    audio.ticks = u16::MAX;
+    assert!(audio.validate().is_err());
 }
