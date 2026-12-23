@@ -85,7 +85,7 @@ fn with_game<R>(f: impl FnOnce(&mut Nes) -> R) -> Option<R> {
 }
 
 /// Load a cartridge or disk image. `name` is its file name, which can mark a
-/// European game (see `Nes::apply_name_region`). Returns 0, or 1 with
+/// European game (see `nes_core::load_game`). Returns 0, or 1 with
 /// `last_error`, or 2 for a disk image while no FDS BIOS is set. On failure
 /// the previous game remains available.
 ///

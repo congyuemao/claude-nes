@@ -61,9 +61,9 @@ pub struct SuiteEntry {
     pub input: Script,
 }
 
-pub fn parse(path: &Path) -> Vec<SuiteEntry> {
+pub fn parse(path: &Path) -> Result<Vec<SuiteEntry>, String> {
     let base = path.parent().unwrap_or(Path::new("."));
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut group = String::from("misc");
     let mut out = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -120,7 +120,7 @@ pub fn parse(path: &Path) -> Vec<SuiteEntry> {
         };
         out.push(entry);
     }
-    out
+    Ok(out)
 }
 
 fn grade(e: &SuiteEntry) -> TestResult {
@@ -136,9 +136,15 @@ fn grade(e: &SuiteEntry) -> TestResult {
 }
 
 /// Run every entry whose path or group contains `filter`; exit with failure
-/// unless all scored tests pass.
+/// unless all scored tests pass. A list without any test is a mistake.
 pub fn run(suite: &Path, json_out: Option<&str>, md: Option<&str>, filter: Option<&str>) -> ExitCode {
-    let entries = parse(suite);
+    let entries = match parse(suite) {
+        Ok(entries) => entries,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let base = suite.parent().unwrap_or(Path::new("."));
     let mut results = Vec::new();
     for e in &entries {
@@ -197,7 +203,7 @@ pub fn run(suite: &Path, json_out: Option<&str>, md: Option<&str>, filter: Optio
         }
         let _ = std::fs::write(m, s);
     }
-    if pass == scored {
+    if pass == scored && !results.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

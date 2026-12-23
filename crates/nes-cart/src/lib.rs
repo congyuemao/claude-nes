@@ -16,10 +16,19 @@ pub use rom::{parse as parse_rom, ConsoleType, Mirroring, RomError, RomInfo, Tim
 
 /// Parse a ROM image and build its mapper in one step.
 pub fn load(data: &[u8]) -> Result<(RomInfo, Box<dyn Mapper>), String> {
+    load_as(data, false)
+}
+
+/// [`load`], taking the game for a European one if its header leaves that
+/// open: iNES 1.0 headers rarely say, only NES 2.0 ones have to.
+pub fn load_as(data: &[u8], european: bool) -> Result<(RomInfo, Box<dyn Mapper>), String> {
     if fds::is_disk_image(data) {
         return Err("This is a Famicom Disk System image. It needs the FDS BIOS (disksys.rom).".into());
     }
-    let info = parse_rom(data).map_err(|e| e.to_string())?;
+    let mut info = parse_rom(data).map_err(|e| e.to_string())?;
+    if european && !info.nes2 && info.timing == Timing::Ntsc {
+        info.timing = Timing::Pal;
+    }
     let mapper = mappers::create_with_header(&info, data[6]).map_err(|e| e.to_string())?;
     Ok((info, mapper))
 }

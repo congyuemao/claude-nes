@@ -314,7 +314,7 @@ mod tests {
     fn both_lists_score_each_dmc_case_once() {
         for name in ["suite", "tasvideos"] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/{name}.txt"));
-            let entries = crate::suite::parse(&path);
+            let entries = crate::suite::parse(&path).unwrap();
             for case in ["latency", "status", "status_irq", "buffer_retained"] {
                 let mut rows = entries
                     .iter()

@@ -123,12 +123,11 @@ fn scan_one(dir: &Path, file: &Path, index: usize, opts: &ScanOptions) -> ScanRo
         if nes.jammed {
             break;
         }
-        if frame % 30 == 0 {
-            if nes.frame_buffer() != prev.as_slice() {
+        if frame % 30 == 0
+            && nes.frame_buffer() != prev.as_slice() {
                 changes += 1;
                 prev = nes.frame_buffer().to_vec();
             }
-        }
     }
     let mut seen = [false; 512];
     for &c in nes.frame_buffer() {

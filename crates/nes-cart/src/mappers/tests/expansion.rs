@@ -644,7 +644,7 @@ fn vrc_scanline_prescaler_carries_fraction_through_acknowledgement() {
 #[test]
 fn mmc5_registers_keep_physical_chr_bank_bits_when_mode_changes() {
     let mut i = info(5, 0, 16, 128);
-    for (n, page) in i.chr_rom.chunks_exact_mut(1024).enumerate() {
+    for (n, page) in i.chr_rom.as_chunks_mut::<1024>().0.iter_mut().enumerate() {
         page[1] = (n >> 8) as u8;
     }
     let mut m = create(&i).unwrap();

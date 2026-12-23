@@ -16,11 +16,11 @@ fn image(mapper: u16, sub: u8, prg: u8, chr: u8) -> Vec<u8> {
     if chr == 0 {
         bytes[11] = 7;
     }
-    for (i, bank) in bytes[16..chr_start].chunks_exact_mut(0x2000).enumerate() {
+    for (i, bank) in bytes[16..chr_start].as_chunks_mut::<0x2000>().0.iter_mut().enumerate() {
         bank.fill(i as u8);
         bank[0x1fff] = 0xff;
     }
-    for (i, bank) in bytes[chr_start..].chunks_exact_mut(0x400).enumerate() {
+    for (i, bank) in bytes[chr_start..].as_chunks_mut::<0x400>().0.iter_mut().enumerate() {
         bank.fill(i as u8);
     }
     bytes

@@ -25,7 +25,7 @@ fn encode_ntsc(nes: &Nes) -> Vec<u8> {
     let mut rgba = Vec::new();
     ntsc::NtscFilter::new().render(nes.frame_buffer(), nes.ppu.ntsc_line_phases(), &mut rgba);
     let rgb: Vec<_> = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     // Two horizontal samples per 8:7 NES pixel give each sample a 4:7 aspect.

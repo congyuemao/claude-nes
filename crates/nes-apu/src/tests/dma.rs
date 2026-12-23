@@ -9,7 +9,7 @@ fn fetch(apu: &mut Apu, value: u8) -> (u64, u16) {
             let request = apu.next_cycle - 1;
             let address = apu.dmc_dma_address();
             assert!(!apu.dmc_dma_pending());
-            advance(apu, if request % 2 == 0 { 4 } else { 3 });
+            advance(apu, if request.is_multiple_of(2) { 4 } else { 3 });
             assert!(!apu.dmc_dma_pending());
             assert_eq!(apu.dmc_dma_address(), address);
             apu.dmc_dma_complete(value);

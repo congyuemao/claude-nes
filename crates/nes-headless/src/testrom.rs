@@ -189,9 +189,7 @@ fn screen_verdict(text: &str) -> Option<Status> {
     if up.contains("FAIL") {
         // The last number on screen is usually the failing test ("#3", "FAILED: 3").
         let code = up
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|s| !s.is_empty())
-            .last()
+            .split(|c: char| !c.is_ascii_digit()).rfind(|s| !s.is_empty())
             .and_then(|s| s.parse::<u8>().ok())
             .unwrap_or(1);
         return Some(Status::Fail(code.max(1)));

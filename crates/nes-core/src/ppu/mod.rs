@@ -27,6 +27,8 @@ mod registers;
 mod slots;
 mod spans;
 mod sprites;
+#[cfg(test)]
+mod tests;
 
 pub const WIDTH: usize = 256;
 pub const HEIGHT: usize = 240;
@@ -166,6 +168,10 @@ pub struct Ppu {
     /// Dots up to `dot` whose bus work is done and whose pixels are not.
     #[serde(skip)]
     undrawn: u8,
+    /// Take no shortcuts, to have something to compare them with.
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) plain: bool,
 }
 
 fn empty_line_phases() -> [u8; HEIGHT] {
@@ -273,6 +279,8 @@ impl Ppu {
             cart_watches_bus: true,
             pace: Pace::default(),
             undrawn: 0,
+            #[cfg(test)]
+            plain: false,
         };
         p.set_region(region);
         p.scanline = p.prerender_line;

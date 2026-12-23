@@ -90,8 +90,10 @@ impl NtscFilter {
         assert_eq!(frame.len(), WIDTH * HEIGHT);
         out.resize(OUTPUT_WIDTH * HEIGHT * 4, 0);
         for (y, (row, rgba)) in frame
-            .chunks_exact(WIDTH)
-            .zip(out.chunks_exact_mut(OUTPUT_WIDTH * 4))
+            .as_chunks::<WIDTH>()
+            .0
+            .iter()
+            .zip(out.as_chunks_mut::<{ OUTPUT_WIDTH * 4 }>().0)
             .enumerate()
         {
             let mut phase = usize::from(line_phases[y]) % 12;
@@ -104,7 +106,7 @@ impl NtscFilter {
             // dot plus the adjacent four samples on its left or right.
             let mut left = half((phase + 8) % 12, row[0]);
             let mut first = half(phase, row[0]);
-            for (x, pair) in rgba.chunks_exact_mut(8).enumerate() {
+            for (x, pair) in rgba.as_chunks_mut::<8>().0.iter_mut().enumerate() {
                 let second = half((phase + 4) % 12, row[x]);
                 phase = (phase + 8) % 12;
                 let right = half(phase, row[(x + 1).min(WIDTH - 1)]);

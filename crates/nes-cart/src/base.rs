@@ -78,7 +78,7 @@ impl CartBase {
             || self.ciram.len() != live.ciram.len()
             || self.prg_map.iter().any(|&p| p % 0x2000 != 0 || p / 0x2000 >= live.prg_banks_8k())
             || self.chr_map.iter().any(|&p| p % 0x400 != 0 || p / 0x400 >= live.chr_banks_1k())
-            || self.prg_ram_offset % 0x2000 != 0
+            || !self.prg_ram_offset.is_multiple_of(0x2000)
             || self.prg_ram_offset / 0x2000 >= (live.prg_ram.len() / 0x2000).max(1)
             || self.nt_map.iter().any(|source| match *source {
                 NtSource::Ciram(page) => usize::from(page) >= live.ciram.len() / 0x400,

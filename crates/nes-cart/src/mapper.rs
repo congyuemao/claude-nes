@@ -29,7 +29,7 @@ pub struct Hooks {
     /// The board's CPU side and PPU side affect each other between register
     /// writes, as when PPU addresses clock an IRQ counter that also counts CPU
     /// cycles. Without this the console may run the PPU many dots at a time,
-    /// catching up before any `cpu_write` or `snoop_cpu_write`.
+    /// catching up before every `cpu_write` and PPU register access.
     pub ppu_in_step: bool,
 }
 

@@ -13,6 +13,7 @@ use crate::script::Script;
 pub fn nestest(mut nes: Nes, log: &str) -> ExitCode {
     nes.pc = 0xC000;
     let mut line_no = 0;
+    let mut compared = 0;
     for line in log.lines() {
         line_no += 1;
         let Some(want) = parse_nestest_line(line) else { continue };
@@ -26,6 +27,11 @@ pub fn nestest(mut nes: Nes, log: &str) -> ExitCode {
             return ExitCode::from(1);
         }
         nes.step();
+        compared += 1;
+    }
+    if compared == 0 {
+        eprintln!("The log has no line to compare with.");
+        return ExitCode::FAILURE;
     }
     println!(
         "nestest: all {line_no} lines match (official+unofficial). $0002={:02X} $0003={:02X}",

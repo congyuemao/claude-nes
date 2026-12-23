@@ -43,6 +43,10 @@ pub(super) enum Pace {
 
 impl Ppu {
     pub(super) fn next_pace(&self) -> Pace {
+        #[cfg(test)]
+        if self.plain {
+            return Pace::Unknown;
+        }
         let settled = self.pending_v.is_none()
             && self.read_pipeline == 0
             && self.start_sprite_counters == 0
@@ -52,7 +56,9 @@ impl Ppu {
             Pace::Unknown
         } else if !self.is_render_line() && self.sprite_flags == self.next_sprite_flags {
             Pace::Idle
-        } else if self.scanline < 240 && self.rendering_enabled {
+        } else if self.scanline < 240 && self.rendering_enabled && self.dot & 1 == 0 {
+            // Not between a fetch's two dots: a $2007 read may just have moved
+            // v, and `fetch_dot` relies on the address staying as it was.
             Pace::Rendering
         } else {
             Pace::Unknown

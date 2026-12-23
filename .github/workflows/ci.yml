@@ -28,7 +28,6 @@ jobs:
         run: ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv --json accuracycoin.json --md accuracycoin.md
       - name: TASVideos accuracy list (including four DMC waveform checks)
         if: always()
-        continue-on-error: true
         run: ./target/release/nes-headless suite tests/tasvideos.txt --json tasvideos.json --md tasvideos.md
       - name: Star Basket (rebuild the built-in game from source, replay its demo and a scripted game)
         if: always()

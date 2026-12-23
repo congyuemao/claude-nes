@@ -8,7 +8,8 @@
 
 use bincode::Options;
 
-use super::{half_cycle_clocks, MachineState, Nes};
+use super::timing::half_cycle_clocks;
+use super::{MachineState, Nes};
 use crate::apu::{AudioHistory, AudioResampler, LegacyAudioHistory};
 
 const STATE_VERSION: u32 = 4;

@@ -22,7 +22,7 @@ pub use resampler::{AudioHistory, AudioResampler, LegacyAudioHistory};
 use triangle::Triangle;
 
 pub const NTSC_CPU_HZ: f64 = 1_789_772.727_272_7;
-pub const PAL_CPU_HZ: f64 = 1_662_607.03125;
+pub const PAL_CPU_HZ: f64 = 1_662_607.031_25;
 pub const DENDY_CPU_HZ: f64 = 1_773_447.5;
 
 /// The TV system, which sets the clock rates and the PPU frame layout.
@@ -75,6 +75,10 @@ pub struct Apu {
     quiet: u32,
     #[serde(skip)]
     planned: u32,
+    /// Skip nothing, to have something to compare with.
+    #[cfg(test)]
+    #[serde(skip)]
+    plain: bool,
 }
 
 fn stale() -> std::cell::Cell<bool> {
@@ -97,6 +101,8 @@ impl Apu {
             mix_stale: stale(),
             quiet: 0,
             planned: 0,
+            #[cfg(test)]
+            plain: false,
         }
     }
 

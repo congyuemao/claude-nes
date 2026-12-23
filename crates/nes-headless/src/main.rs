@@ -126,7 +126,7 @@ fn main() -> ExitCode {
                 for frame in 0..frames {
                     script.apply(&mut nes, frame);
                     nes.run_frame();
-                    if frame >= from && (frame - from) % every == 0 {
+                    if frame >= from && (frame - from).is_multiple_of(every) {
                         let path = format!("{stem}-{frame:05}.png");
                         if let Err(e) = png::save(&nes, &path, ntsc) {
                             return fail(format!("{path}: {e}"));

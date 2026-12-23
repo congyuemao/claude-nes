@@ -109,5 +109,9 @@ pub fn run(rom: &Path, table: &Path, json_out: Option<&str>, md: Option<&str>, p
         }
         let _ = std::fs::write(m, s);
     }
-    ExitCode::SUCCESS
+    if pass == total && total > 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }

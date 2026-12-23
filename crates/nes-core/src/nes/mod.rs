@@ -1,24 +1,23 @@
-//! The console: CPU registers, memory map, master-clock timing, DMA and interrupt lines.
-//!
-//! Timing model (same idea as Mesen): a master clock counter. Every CPU bus access is one
-//! CPU cycle split in two halves. The PPU belongs at the master clock at both halves,
-//! the APU and the cartridge are clocked once per CPU cycle at the start, and the interrupt
-//! lines are sampled at the end of each cycle (so the 6502 "poll on the second-to-last
-//! cycle" behavior falls out naturally).
-//!
-//! The PPU does not have to run at every half cycle to give the right answer. Unless the
-//! board ties the two sides together (`Hooks::ppu_in_step`), it is left behind until
-//! something could tell the difference: a register access, a write to the board, or the
-//! start or end of vertical blanking. It then catches up, whole tiles at a time.
+//! The console: CPU registers and devices, power, reset and running, and the
+//! switches and sockets a front end uses. The rest is in the submodules:
+//! - `timing`: the master clock, and what happens in every CPU cycle
+//! - `bus`: the CPU's memory map
+//! - `dma`: sprite and sample DMA
+//! - `state`: save states
 
+mod bus;
 mod dma;
 mod state;
+#[cfg(test)]
+mod tests;
+mod timing;
 
 use nes_cart::{BatteryFit, Hooks, Mapper, RomInfo, Timing};
 
 use crate::apu::{Apu, AudioResampler};
 use crate::controller::{Controller, InputDevice, Peripheral};
 use crate::ppu::Ppu;
+use timing::half_cycle_clocks;
 
 pub use crate::apu::Region;
 
@@ -28,16 +27,6 @@ fn region_for(timing: Timing) -> Region {
         Timing::Pal => Region::Pal,
         Timing::Dendy => Region::Dendy,
         _ => Region::Ntsc,
-    }
-}
-
-/// Master clocks in the first and second half of a CPU cycle, and how far the
-/// PPU's clock edge trails the CPU's.
-fn half_cycle_clocks(region: Region) -> (i64, i64, i64) {
-    match region {
-        Region::Ntsc => (6, 6, 1),
-        Region::Pal => (8, 8, 1),
-        Region::Dendy => (7, 8, 1),
     }
 }
 
@@ -66,8 +55,6 @@ macro_rules! define_console {
             hooks: Hooks,
             // The master clock up to which the PPU may be left behind.
             ppu_due: i64,
-            // The header named the TV system (NES 2.0, or the iNES PAL bit).
-            header_region: bool,
             resampler: Option<AudioResampler>,
         }
 
@@ -157,16 +144,6 @@ impl Nes {
         Ok(Nes::new(&info, mapper))
     }
 
-    /// iNES 1.0 headers rarely say whether a game was made for PAL. Like
-    /// FCEUX, take a European-only tag in the file name ("(E)", "(Europe)",
-    /// "(PAL)") as PAL when the header is silent. Call before running.
-    pub fn apply_name_region(&mut self, file_name: &str) {
-        if !self.header_region && crate::name_suggests_pal(file_name) && self.region == Region::Ntsc {
-            self.set_region(Region::Pal);
-            self.power_on();
-        }
-    }
-
     /// FDS sides (0 for a cartridge).
     pub fn disk_sides(&self) -> usize {
         self.cart.disk_sides()
@@ -247,7 +224,6 @@ impl Nes {
             bios_hook: cart.bios_hook_address(),
             hooks: cart.hooks(),
             ppu_due: i64::MIN,
-            header_region: info.nes2 || info.timing != nes_cart::Timing::Ntsc,
             cart,
             rom_crc32: info.crc32,
             resampler: None,
@@ -276,7 +252,8 @@ impl Nes {
         self.y = 0;
         self.p = 0x24;
         self.sp = 0xFD;
-        self.ram.iter_mut().for_each(|b| *b = 0);
+        self.ram.fill(0);
+        self.cycle_count = u64::MAX; // first increment makes it 0
         self.apu.reset(false);
         self.cart.reset(false);
         self.reset_sequence();
@@ -305,203 +282,11 @@ impl Nes {
         let lo = self.bus_read(0xFFFC) as u16;
         let hi = self.bus_read(0xFFFD) as u16;
         self.pc = (hi << 8) | lo;
-        self.cycle_count = u64::MAX; // first increment makes it 0
         for _ in 0..8 {
             self.start_cycle(true);
             self.end_cycle(true);
         }
         self.settle();
-    }
-
-    // ================================================================== cycle timing
-
-    /// Let the PPU reach the present if it could have changed something the
-    /// console sees by itself.
-    #[inline]
-    fn clock_ppu(&mut self) {
-        let now = self.master_clock - self.ppu_offset;
-        if now >= self.ppu_due {
-            self.ppu.run_until(now, &mut *self.cart);
-            if !self.hooks.ppu_in_step {
-                self.ppu_due = self.ppu.next_event();
-            }
-        }
-    }
-
-    /// Bring the PPU to the present: before anything looks at it, changes it
-    /// or changes what it reads from the cartridge.
-    fn catch_up_ppu(&mut self) {
-        self.ppu.run_until(self.master_clock - self.ppu_offset, &mut *self.cart);
-        self.ppu.draw_waiting_pixels();
-        if !self.hooks.ppu_in_step {
-            self.ppu_due = self.ppu.next_event();
-        }
-    }
-
-    #[inline]
-    pub(crate) fn start_cycle(&mut self, for_read: bool) {
-        self.master_clock += if for_read { self.start_clocks - 1 } else { self.start_clocks + 1 };
-        self.cycle_count = self.cycle_count.wrapping_add(1);
-        self.clock_ppu();
-        // The 2A03 transfers its $4016 output latch to the pins when a put cycle begins.
-        if self.cycle_count & 1 != 0 {
-            if let Some(value) = self.pending_strobe.take() {
-                for (controller, peripheral) in self.controllers.iter_mut().zip(&mut self.peripherals) {
-                    peripheral.write_strobe(value, controller.strobe);
-                    controller.write_strobe(value);
-                }
-            }
-        }
-        self.apu.clock();
-        if self.apu.dmc_dma_pending() {
-            self.start_dmc_dma();
-        }
-        if self.hooks.cpu_clock {
-            self.cart.cpu_clock();
-        }
-        if let Some(r) = &mut self.resampler {
-            let expansion = if self.hooks.audio { self.cart.audio_output() } else { 0.0 };
-            r.push(self.apu.output() + expansion);
-        }
-    }
-
-    #[inline]
-    pub(crate) fn end_cycle(&mut self, for_read: bool) {
-        self.master_clock += if for_read { self.end_clocks + 1 } else { self.end_clocks - 1 };
-        self.clock_ppu();
-
-        // NMI: edge detector sampled during phi2 of each cycle.
-        self.prev_need_nmi = self.need_nmi;
-        let nmi_line = self.ppu.nmi_output();
-        if !self.prev_nmi_line && nmi_line {
-            self.need_nmi = true;
-        }
-        self.prev_nmi_line = nmi_line;
-
-        // IRQ: level sampled; what matters is the state at the end of the second-to-last cycle.
-        self.prev_run_irq = self.run_irq;
-        self.run_irq = (self.apu.irq() || (self.hooks.irq && self.cart.irq())) && (self.p & crate::cpu::FLAG_I) == 0;
-    }
-
-    // ================================================================== CPU-visible access
-
-    /// One CPU read cycle (with DMA hijacking and full device clocking).
-    #[inline]
-    pub(crate) fn read(&mut self, addr: u16) -> u8 {
-        if self.need_halt || self.apu.dmc_halt_pulse() {
-            self.run_dma(addr);
-        }
-        self.start_cycle(true);
-        let v = self.bus_read(addr);
-        self.end_cycle(true);
-        v
-    }
-
-    /// One CPU write cycle.
-    #[inline]
-    pub(crate) fn write(&mut self, addr: u16, value: u8) {
-        self.start_cycle(false);
-        self.bus_write(addr, value);
-        self.end_cycle(false);
-    }
-
-    /// Memory map read (no clocking).
-    pub(crate) fn bus_read(&mut self, addr: u16) -> u8 {
-        self.read_bus(addr, addr)
-    }
-
-    fn read_controller(&mut self, port: usize) -> u8 {
-        self.catch_up_ppu(); // the Zapper looks at the screen
-        // /OE stays asserted throughout contiguous reads of the port, including
-        // a DMA get whose low five address bits select the same controller.
-        let edge = self.last_ctrl_read[port] != self.cycle_count.wrapping_sub(1);
-        self.last_ctrl_value[port] = self.peripherals[port].read(
-            &mut self.controllers[port], &self.ppu, edge, self.last_ctrl_value[port],
-        );
-        self.last_ctrl_read[port] = self.cycle_count;
-        (self.open_bus & 0xE0) | self.last_ctrl_value[port]
-    }
-
-    // The external address belongs to the current bus master. The 2A03's
-    // internal register select can still come from the halted CPU.
-    fn read_bus(&mut self, addr: u16, internal: u16) -> u8 {
-        let floating = if matches!(internal, 0x4016 | 0x4017) {
-            self.read_controller((internal & 1) as usize)
-        } else {
-            self.open_bus
-        };
-        let external = match addr {
-            0x0000..=0x1FFF => self.ram[(addr & 0x7FF) as usize],
-            0x2000..=0x3FFF => {
-                self.catch_up_ppu();
-                self.ppu.read_register(addr, &mut *self.cart)
-            }
-            0x4000..=0x401F => floating,
-            _ => self.cart.cpu_read(addr, floating),
-        };
-        self.open_bus = external;
-        self.internal_bus = match internal {
-            // APU status is internal. Its floating bit retains the 2A03's
-            // last value, even if a simultaneous DMA read drives the pins.
-            0x4015 => self.apu.read_status() | (self.internal_bus & 0x20),
-            0x4016 | 0x4017 => {
-                // DMA samples both drivers. Once the memory releases the bus,
-                // the controller's driven bits are what the next read sees.
-                self.open_bus = (external & 0xE0) | (floating & 0x1F);
-                self.open_bus & external
-            }
-            _ => external,
-        };
-        self.internal_bus
-    }
-
-    /// Memory map write (no clocking).
-    pub(crate) fn bus_write(&mut self, addr: u16, value: u8) {
-        self.open_bus = value;
-        self.internal_bus = value;
-        match addr {
-            0x0000..=0x1FFF => self.ram[(addr & 0x7FF) as usize] = value,
-            0x2000..=0x3FFF => {
-                self.catch_up_ppu();
-                self.cart.snoop_cpu_write(addr, value);
-                if !self.cart.owns_ppu_address(addr) {
-                    self.ppu.write_register(addr, value, &mut *self.cart);
-                }
-            }
-            0x4014 => {
-                self.cart.snoop_cpu_write(addr, value);
-                self.sprite_dma_transfer = true;
-                self.sprite_dma_offset = value;
-                self.need_halt = true;
-            }
-            0x4016 => {
-                self.cart.snoop_cpu_write(addr, value);
-                self.pending_strobe = Some(value);
-            }
-            0x4000..=0x4013 | 0x4015 | 0x4017 => {
-                self.cart.snoop_cpu_write(addr, value);
-                self.apu.write(addr, value);
-                if self.apu.dmc_dma_pending() {
-                    self.start_dmc_dma();
-                }
-            }
-            0x4018..=0x401F => self.cart.snoop_cpu_write(addr, value),
-            _ => {
-                self.catch_up_ppu();
-                self.cart.cpu_write(addr, value)
-            }
-        }
-    }
-
-    /// Side-effect-free peek of the CPU address space (debugging / tests).
-    pub fn peek(&self, addr: u16) -> u8 {
-        match addr {
-            0x0000..=0x1FFF => self.ram[(addr & 0x7FF) as usize],
-            0x2000..=0x3FFF => self.ppu.peek_register(addr),
-            0x4015 => self.apu.peek_status(),
-            0x4000..=0x401F => self.open_bus,
-            _ => self.cart.cpu_peek(addr),
-        }
     }
 
     // ================================================================== running
@@ -514,16 +299,6 @@ impl Nes {
     pub fn step(&mut self) {
         self.run_instruction();
         self.settle();
-    }
-
-    /// Bring every device to the present. The public functions that run the
-    /// console end with this, so whoever looks at it sees a consistent whole.
-    fn settle(&mut self) {
-        self.catch_up_ppu();
-        self.apu.settle();
-        if let Some(r) = &mut self.resampler {
-            r.settle();
-        }
     }
 
     /// `step`, leaving the PPU behind if it may be.
@@ -616,81 +391,5 @@ impl Nes {
     }
     pub fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
         self.cart.load_battery_ram(data)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_console() -> Nes {
-        let mut rom = vec![0; 16 + 0x4000];
-        rom[..5].copy_from_slice(b"NES\x1a\x01");
-        Nes::from_rom(&rom).unwrap()
-    }
-
-    #[test]
-    fn ntsc_phase_follows_the_executed_pre_render_dots() {
-        let mut nes = test_console();
-        nes.run_frame();
-        let mut first = nes.ppu.ntsc_line_phases()[0];
-        // Power-on enters an odd field. Leave rendering off for two frames,
-        // then enable it across two more pre-render lines.
-        for (mask, dots) in [(0, 89342), (0, 89342), (0x18, 89341), (0x18, 89342)] {
-            nes.write(0x2001, mask);
-            let before = *nes.ppu.ntsc_line_phases();
-            nes.run_frame();
-            assert_eq!(nes.ppu.ntsc_previous_line_phases(), &before);
-            first = (first + (dots % 3 * 8) as u8) % 12;
-            for (y, &phase) in nes.ppu.ntsc_line_phases().iter().enumerate() {
-                assert_eq!(phase, (first + (y % 3 * 4) as u8) % 12);
-            }
-        }
-    }
-
-    #[test]
-    fn zapper_never_samples_last_frames_pixel_in_the_output_pipeline() {
-        let mut nes = test_console();
-        nes.set_device(0, InputDevice::Zapper);
-        nes.set_zapper(0, Some((0, 0)), false);
-        nes.run_frame(); // start from vblank, after the power-on partial frame
-        nes.ppu.palette[0] = 0x30;
-        nes.run_frame();
-        assert_eq!(nes.frame_buffer()[0], 0x30);
-        nes.ppu.palette[0] = 0x0f;
-        while (nes.ppu.scanline, nes.ppu.dot) != (0, 8) {
-            nes.ppu.run_until(nes.ppu.master_clock + 4, &mut *nes.cart);
-            assert_eq!(nes.bus_read(0x4016) & 8, 8);
-        }
-        assert_eq!(nes.frame_buffer()[0], 0x0f);
-    }
-
-    #[test]
-    fn port_reads_restore_latched_vaus_and_live_zapper() {
-        let mut nes = test_console();
-        nes.set_device(0, InputDevice::Zapper);
-        nes.set_zapper(0, None, true);
-        nes.set_device(1, InputDevice::Vaus);
-        nes.set_vaus(1, 0b0101_1001, false);
-        nes.write(0x4016, 1);
-        nes.read(0);
-        nes.write(0x4016, 0);
-
-        // Space port reads with another bus cycle so /OE clocks each bit.
-        fn sample(nes: &mut Nes) -> u8 {
-            nes.write(0, 0xe0);
-            nes.read(0x4017)
-        }
-        assert_eq!(sample(&mut nes), 0xf0);
-        nes.set_vaus(1, 0, true); // button is live, position waits for the next strobe
-        assert_eq!(sample(&mut nes), 0xe8);
-        let state = nes.save_state();
-        nes.set_device(0, InputDevice::Joypad);
-        nes.set_device(1, InputDevice::Joypad);
-        nes.load_state(&state).unwrap();
-        assert_eq!(nes.read(0x4016), 0xf8);
-        for bit in [1, 0, 0, 1, 1, 0, 1] { // remaining six bits, then idle high
-            assert_eq!(sample(&mut nes), 0xe8 | (bit << 4));
-        }
     }
 }

@@ -36,17 +36,15 @@ impl From<LoadError> for String {
     }
 }
 
-/// Build and power on a console for `data`. `file_name` only matters for
-/// iNES 1.0 cartridges: see [`Nes::apply_name_region`].
+/// Build and power on a console for `data`. The file name only matters for
+/// cartridges with an iNES 1.0 header, which rarely say whether a game was
+/// made for PAL: like FCEUX, take a European-only tag in the name as PAL.
 pub fn load_game(data: &[u8], file_name: &str, fds_bios: Option<&[u8]>) -> Result<Nes, LoadError> {
-    let mut nes = if crate::is_disk_image(data) {
-        Nes::from_disk(data, fds_bios.ok_or(LoadError::NeedsFdsBios)?)
-    } else {
-        Nes::from_rom(data)
+    if crate::is_disk_image(data) {
+        return Nes::from_disk(data, fds_bios.ok_or(LoadError::NeedsFdsBios)?).map_err(LoadError::Invalid);
     }
-    .map_err(LoadError::Invalid)?;
-    nes.apply_name_region(file_name);
-    Ok(nes)
+    let (info, cart) = nes_cart::load_as(data, name_suggests_pal(file_name)).map_err(LoadError::Invalid)?;
+    Ok(Nes::new(&info, cart))
 }
 
 /// [`load_game`] for `data` read from `path`, with the BIOS from
@@ -122,6 +120,21 @@ mod tests {
         let nes = load_game(&cartridge(), "Game (E).nes", None).unwrap();
         assert_eq!(nes.region, crate::Region::Pal);
         let nes = load_game(&cartridge(), "Game (U).nes", None).unwrap();
+        assert_eq!(nes.region, crate::Region::Ntsc);
+
+        // The same console as with a header that says so.
+        let mut marked = cartridge();
+        marked[9] = 1;
+        let named = load_game(&cartridge(), "Game (E).nes", None).unwrap();
+        let marked = load_game(&marked, "Game.nes", None).unwrap();
+        assert!(named.save_state() == marked.save_state());
+    }
+
+    #[test]
+    fn disk_games_are_never_pal() {
+        let mut disk = b"\x01*NINTENDO-HVC*".to_vec();
+        disk.resize(65500, 0);
+        let nes = load_game(&disk, "Game (E).fds", Some(&[0; 0x2000])).unwrap();
         assert_eq!(nes.region, crate::Region::Ntsc);
     }
 }
