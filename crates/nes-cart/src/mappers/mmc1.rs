@@ -128,6 +128,14 @@ impl Mmc1 {
         self.base.prg_ram_enabled = !switch_off && !(self.snrom && pins & 0x10 != 0);
     }
 
+    /// On SNROM, SOROM, SUROM and SXROM the upper CHR address lines select PRG
+    /// ROM and RAM. With 4 KiB CHR banks they follow PPU A12, which makes a
+    /// difference if the two bank numbers differ there. Games avoid that.
+    fn fetches_steer_cpu(&self) -> bool {
+        let upper_lines_differ = (self.chr[0] ^ self.chr[1]) & 0x1c != 0;
+        self.chr_controls_cpu && (self.event.is_some() || self.control & 0x10 != 0 && upper_lines_differ)
+    }
+
     fn keep_wiring(&mut self, live: &mut Self) -> Result<(), String> {
         self.ram_switch = live.ram_switch;
         Ok(())
@@ -177,8 +185,7 @@ impl Mapper for Mmc1 {
             audio: false,
             // Only the NES-EVENT board (mapper 105) has a timer.
             irq: self.event.is_some(),
-            // Pattern fetches steer the CPU's banks on SOROM, SUROM and SXROM.
-            ppu: if self.chr_controls_cpu { crate::PpuSync::Strict } else { crate::PpuSync::Loose },
+            ppu: if self.fetches_steer_cpu() { crate::PpuSync::Strict } else { crate::PpuSync::Loose },
             ..crate::Hooks::ALL
         }
     }

@@ -20,9 +20,11 @@
 use crate::base::CartBase;
 
 /// Which of the hooks that run every CPU cycle or PPU dot a board implements.
-/// The console asks once, when the cartridge goes in, and then skips the calls
-/// the board would answer with the empty defaults below: most cartridges have
-/// no IRQ counter and no sound chip, yet these calls run millions of times a second.
+/// The console skips the calls the board would answer with the empty defaults
+/// below: most cartridges have no IRQ counter and no sound chip, yet these
+/// calls run millions of times a second. The answer may depend on the board's
+/// registers: the console asks when the cartridge goes in, after every write
+/// to `$8000-$FFFF` and after loading a state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hooks {
     pub cpu_clock: bool,

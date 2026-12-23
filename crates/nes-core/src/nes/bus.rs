@@ -33,6 +33,7 @@ impl Nes {
             0x0000..=0x1FFF => self.ram[(addr & 0x7FF) as usize],
             0x2000..=0x3FFF => {
                 self.catch_up_ppu();
+                self.plan_again();
                 self.ppu.read_register(addr, &mut *self.cart)
             }
             0x4000..=0x401F => floating,
@@ -65,6 +66,7 @@ impl Nes {
                 self.cart.snoop_cpu_write(addr, value);
                 if !self.cart.owns_ppu_address(addr) {
                     self.ppu.write_register(addr, value, &mut *self.cart);
+                    self.plan_again();
                 }
             }
             0x4014 => {
@@ -88,7 +90,9 @@ impl Nes {
             _ => {
                 self.catch_up_ppu();
                 self.cart.cpu_write(addr, value);
-                self.board_changed();
+                if addr >= 0x8000 {
+                    self.ask_board_again();
+                }
             }
         }
     }

@@ -50,19 +50,30 @@ impl Nes {
         };
     }
 
-    /// A write may have enabled the board's IRQ or changed its counter, so the
-    /// plan for the next catch-up no longer holds.
+    /// An access may have enabled the board's IRQ or clocked its counter at
+    /// once, so the plan for the next catch-up no longer holds.
     #[inline]
-    pub(super) fn board_changed(&mut self) {
+    pub(super) fn plan_again(&mut self) {
         if self.hooks.ppu == PpuSync::A12Counter {
             self.ppu_due = i64::MIN;
         }
     }
 
-    /// Decide how closely the PPU has to follow, between two CPU cycles and
-    /// with every device at the present.
+    /// After a write to the board's registers.
+    #[inline]
+    pub(super) fn ask_board_again(&mut self) {
+        if self.cart.hooks() != self.asked_hooks {
+            debug_assert!(self.asked_hooks.ppu != PpuSync::A12Counter, "cannot change in the middle of a cycle");
+            self.choose_ppu_sync();
+        }
+        self.plan_again();
+    }
+
+    /// Decide how closely the PPU has to follow. Every device must be at the
+    /// present, and for `A12Counter` between two CPU cycles.
     pub(super) fn choose_ppu_sync(&mut self) {
-        self.hooks = self.cart.hooks();
+        self.asked_hooks = self.cart.hooks();
+        self.hooks = self.asked_hooks;
         self.ppu_due = i64::MIN;
         // The order of dots and CPU clocks only repeats every cycle on NTSC,
         // and only from the usual alignment. Otherwise follow every cycle.

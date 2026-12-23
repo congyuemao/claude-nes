@@ -52,7 +52,9 @@ macro_rules! define_console {
             rom_crc32: u32,
             // The cart's BIOS hook address (FDS disk header check).
             bios_hook: Option<u16>,
-            // What the board needs in every cycle, as far as it is not the PPU's job.
+            // What the board asked for, and what of it is left to do in every
+            // cycle once the PPU has taken its share.
+            asked_hooks: Hooks,
             hooks: Hooks,
             // The master clock up to which the PPU may be left behind.
             ppu_due: i64,
@@ -223,6 +225,7 @@ impl Nes {
             mapper_id: info.mapper,
             submapper: info.submapper,
             bios_hook: cart.bios_hook_address(),
+            asked_hooks: cart.hooks(),
             hooks: cart.hooks(),
             ppu_due: i64::MIN,
             cart,
