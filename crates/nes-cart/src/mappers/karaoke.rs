@@ -45,6 +45,9 @@ impl Mapper for Karaoke {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks::NONE
+    }
     fn name(&self) -> &'static str {
         "Bandai Karaoke Studio"
     }

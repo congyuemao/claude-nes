@@ -62,6 +62,9 @@ impl Mapper for Action53 {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks::NONE
+    }
     fn name(&self) -> &'static str {
         "Action 53"
     }

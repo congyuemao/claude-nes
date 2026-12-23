@@ -5,6 +5,7 @@ use nes_cart::Mapper;
 
 use crate::nes::Region;
 
+use super::spans::Pace;
 use super::{Ppu, CTRL_INCREMENT_32};
 
 impl Ppu {
@@ -32,6 +33,8 @@ impl Ppu {
     // ================================================================== CPU interface
 
     pub fn read_register(&mut self, addr: u16, cart: &mut dyn Mapper) -> u8 {
+        self.draw_waiting_pixels();
+        self.pace = Pace::Unknown;
         match addr & 7 {
             2 => {
                 let vblank = self.vblank;
@@ -45,6 +48,7 @@ impl Ppu {
                 // Vblank is latched on M2 rise, but the sprite flags drive the
                 // bus until M2 falls. Finish this read phase before sampling them.
                 self.run_until(self.read_end_clock(), cart);
+                self.draw_waiting_pixels();
                 let v = (vblank as u8) << 7 | self.sprite_flags | (self.io_latch & 0x1F);
                 self.refresh_latch(v, 0xE0);
                 v
@@ -104,6 +108,8 @@ impl Ppu {
     }
 
     pub fn write_register(&mut self, addr: u16, value: u8, cart: &mut dyn Mapper) {
+        self.draw_waiting_pixels();
+        self.pace = Pace::Unknown;
         self.refresh_latch(value, 0xFF);
         match addr & 7 {
             0 => {
@@ -150,7 +156,7 @@ impl Ppu {
                 // read_write_2007: "read of $2007 just before write behaves normally").
                 if self.read_pipeline != 0 && !(self.rendering_enabled && self.is_render_line()) {
                     self.bus_addr = self.v & 0x3FFF;
-                    cart.ppu_bus_address(self.bus_addr);
+                    self.notify(cart, self.bus_addr);
                     let a = self.bus_addr;
                     self.read_buffer = self.fetch(cart, if a >= 0x3F00 { a - 0x1000 } else { a });
                     self.increment_v_after_access(cart);
@@ -159,9 +165,9 @@ impl Ppu {
                 let addr = self.v & 0x3FFF;
                 if addr >= 0x3F00 {
                     self.palette[Self::palette_index(addr)] = value & 0x3F;
-                    cart.ppu_bus_address(addr);
+                    self.notify(cart, addr);
                 } else {
-                    cart.ppu_bus_address(addr);
+                    self.notify(cart, addr);
                     cart.ppu_write(addr, value);
                 }
                 self.increment_v_after_access(cart);
@@ -178,7 +184,7 @@ impl Ppu {
         } else {
             let inc = if self.ctrl & CTRL_INCREMENT_32 != 0 { 32 } else { 1 };
             self.v = (self.v + inc) & 0x7FFF;
-            cart.ppu_bus_address(self.v & 0x3FFF);
+            self.notify(cart, self.v & 0x3FFF);
         }
     }
 
@@ -192,7 +198,7 @@ impl Ppu {
                 self.pending_v = None;
                 self.v = val;
                 if !(self.rendering_enabled && self.is_render_line()) {
-                    cart.ppu_bus_address(self.v & 0x3FFF);
+                    self.notify(cart, self.v & 0x3FFF);
                 }
             } else {
                 self.pending_v = Some((n - 1, val));
@@ -208,7 +214,7 @@ impl Ppu {
             let active = self.rendering_enabled && self.is_render_line();
             if !active && self.read_pipeline & 4 != 0 {
                 self.bus_addr = self.v & 0x3FFF;
-                cart.ppu_bus_address(self.bus_addr);
+                self.notify(cart, self.bus_addr);
             }
             if self.read_pipeline & 1 != 0 {
                 self.read_buffer = if active {

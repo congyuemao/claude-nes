@@ -16,9 +16,52 @@
 
 use crate::base::CartBase;
 
+/// Which of the hooks that run every CPU cycle or PPU dot a board implements.
+/// The console asks once, when the cartridge goes in, and then skips the calls
+/// the board would answer with the empty defaults below: most cartridges have
+/// no IRQ counter and no sound chip, yet these calls run millions of times a second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hooks {
+    pub cpu_clock: bool,
+    pub ppu_bus_address: bool,
+    pub irq: bool,
+    pub audio: bool,
+    /// The board's CPU side and PPU side affect each other between register
+    /// writes, as when PPU addresses clock an IRQ counter that also counts CPU
+    /// cycles. Without this the console may run the PPU many dots at a time,
+    /// catching up before any `cpu_write` or `snoop_cpu_write`.
+    pub ppu_in_step: bool,
+}
+
+impl Hooks {
+    pub const ALL: Hooks =
+        Hooks { cpu_clock: true, ppu_bus_address: true, irq: true, audio: true, ppu_in_step: true };
+    pub const NONE: Hooks =
+        Hooks { cpu_clock: false, ppu_bus_address: false, irq: false, audio: false, ppu_in_step: false };
+}
+
+/// How well a battery save file matched the cartridge's battery-backed memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum BatteryFit {
+    /// A size this board saves: all of it was used.
+    Exact,
+    /// Another size (an older version, or another emulator's idea of the
+    /// board). The common part was used; keep the file before replacing it.
+    Partial,
+    /// Nothing was used.
+    Refused,
+}
+
 pub trait Mapper: Send {
     fn base(&self) -> &CartBase;
     fn base_mut(&mut self) -> &mut CartBase;
+
+    /// The hooks this board needs. `Hooks::ALL` is always correct; leaving out
+    /// one the board overrides is a bug (`mappers/tests/hooks.rs` checks).
+    fn hooks(&self) -> Hooks {
+        Hooks::ALL
+    }
 
     /// Short board name, e.g. "MMC3".
     fn name(&self) -> &'static str;
@@ -109,17 +152,18 @@ pub trait Mapper: Send {
     }
 
     /// Accepts either just the battery-backed bank or a legacy save of all PRG RAM.
-    fn load_battery_ram(&mut self, data: &[u8]) {
+    fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
         let b = self.base_mut();
-        let fits = b.battery_offset + b.battery_len <= b.prg_ram.len();
-        if b.battery_len > 0 && fits && data.len() != b.prg_ram.len() {
-            let n = data.len().min(b.battery_len);
-            let off = b.battery_offset;
-            b.prg_ram[off..off + n].copy_from_slice(&data[..n]);
-        } else {
-            let n = data.len().min(b.prg_ram.len());
-            b.prg_ram[..n].copy_from_slice(&data[..n]);
+        if !b.battery || b.prg_ram.is_empty() || data.is_empty() {
+            return BatteryFit::Refused;
         }
+        let fits = b.battery_offset + b.battery_len <= b.prg_ram.len();
+        let ram = if b.battery_len > 0 && fits && data.len() != b.prg_ram.len() {
+            &mut b.prg_ram[b.battery_offset..b.battery_offset + b.battery_len]
+        } else {
+            &mut b.prg_ram[..]
+        };
+        copy_battery(ram, data)
     }
 
     /// Famicom Disk System sides in the drive's disk (0 for cartridges).
@@ -152,6 +196,17 @@ pub trait Mapper: Send {
     fn save_state(&self) -> Vec<u8>;
     /// Restore atomically, retaining the cartridge's ROM and board wiring.
     fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
+}
+
+/// Copy the common part of a battery file into `ram`.
+pub(crate) fn copy_battery(ram: &mut [u8], data: &[u8]) -> BatteryFit {
+    let n = data.len().min(ram.len());
+    ram[..n].copy_from_slice(&data[..n]);
+    if data.len() == ram.len() {
+        BatteryFit::Exact
+    } else {
+        BatteryFit::Partial
+    }
 }
 
 pub(crate) fn encode<T: serde::Serialize>(board: &T, base: &CartBase) -> Vec<u8> {

@@ -59,6 +59,9 @@ impl Mapper for Tc0190 {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks { audio: false, ..crate::Hooks::ALL }
+    }
     fn name(&self) -> &'static str {
         if self.tc0690() {
             "Taito TC0690"
@@ -212,6 +215,9 @@ impl Mapper for X1 {
     }
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
+    }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks { ppu_bus_address: false, audio: false, ppu_in_step: false, ..crate::Hooks::ALL }
     }
     fn name(&self) -> &'static str {
         if self.base.mapper_id == 82 {

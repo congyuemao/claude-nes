@@ -103,6 +103,9 @@ impl Mapper for OneBus {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks { audio: false, ..crate::Hooks::ALL }
+    }
     fn name(&self) -> &'static str {
         "OneBus"
     }

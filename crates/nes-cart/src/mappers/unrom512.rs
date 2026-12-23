@@ -71,6 +71,9 @@ impl Mapper for Unrom512 {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks::NONE
+    }
     fn name(&self) -> &'static str {
         "UNROM 512"
     }

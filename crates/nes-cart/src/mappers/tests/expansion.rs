@@ -485,7 +485,7 @@ fn bandai_serial_save_round_trip() {
         let save = m.battery_ram().unwrap().to_vec();
         assert_eq!(&save[0x36..0x38], &[0xb5, 0x49]);
         let mut restored = create(&i).unwrap();
-        restored.load_battery_ram(&save);
+        assert_eq!(restored.load_battery_ram(&save), crate::BatteryFit::Exact);
         let m = &mut *restored;
         start(m);
         if !small {

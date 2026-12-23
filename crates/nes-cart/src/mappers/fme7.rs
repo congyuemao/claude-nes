@@ -177,6 +177,9 @@ impl Mapper for Fme7 {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks { ppu_bus_address: false, ppu_in_step: false, ..crate::Hooks::ALL }
+    }
     fn cpu_read(&mut self, addr: u16, bus: u8) -> u8 {
         self.read(addr, bus)
     }

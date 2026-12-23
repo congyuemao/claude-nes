@@ -172,6 +172,16 @@ impl Mapper for Mmc1 {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks {
+            audio: false,
+            // Only the NES-EVENT board (mapper 105) has a timer.
+            irq: self.event.is_some(),
+            // Pattern fetches steer the CPU's banks on SOROM, SUROM and SXROM.
+            ppu_in_step: self.chr_controls_cpu,
+            ..crate::Hooks::ALL
+        }
+    }
     fn name(&self) -> &'static str {
         if self.event.is_some() {
             "NES-EVENT"

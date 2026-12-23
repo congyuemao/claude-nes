@@ -14,7 +14,7 @@ use audio::FdsAudio;
 pub use image::{is_disk_image, load};
 use image::{surface, LEAD_IN, SIDE_BYTES};
 
-use crate::{CartBase, Mapper, Mirroring, RomInfo};
+use crate::{BatteryFit, CartBase, Mapper, Mirroring, RomInfo};
 
 /// The BIOS routine that compares the inserted side's header with the 10
 /// bytes the game asks for (pointer in `$00/$01`, `$FF` matches anything).
@@ -361,6 +361,9 @@ impl Mapper for Fds {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks { ppu_bus_address: false, ppu_in_step: false, ..crate::Hooks::ALL }
+    }
     fn name(&self) -> &'static str {
         "FDS"
     }
@@ -458,10 +461,12 @@ impl Mapper for Fds {
         Some(&self.disk)
     }
 
-    fn load_battery_ram(&mut self, data: &[u8]) {
-        if data.len() == self.disk.len() {
-            self.disk.copy_from_slice(data);
+    /// A disk image is all or nothing: part of one is a damaged disk.
+    fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
+        if data.len() != self.disk.len() {
+            return BatteryFit::Refused;
         }
+        crate::mapper::copy_battery(&mut self.disk, data)
     }
 
     fn disk_sides(&self) -> usize {
@@ -721,9 +726,9 @@ mod tests {
         let after = fds.battery_ram().unwrap().to_vec();
         assert!(after.iter().filter(|&&b| b == 0x5a).count() >= 8);
         let mut other = drive();
-        other.load_battery_ram(&after);
+        assert_eq!(other.load_battery_ram(&after), BatteryFit::Exact);
         assert_eq!(other.battery_ram().unwrap(), &after[..]);
-        other.load_battery_ram(&before[..100]); // wrong size: ignored
+        assert_eq!(other.load_battery_ram(&before[..100]), BatteryFit::Refused);
         assert_eq!(other.battery_ram().unwrap(), &after[..]);
     }
 }

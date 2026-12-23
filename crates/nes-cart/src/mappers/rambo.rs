@@ -101,6 +101,9 @@ impl Mapper for Rambo {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks { audio: false, ..crate::Hooks::ALL }
+    }
     fn name(&self) -> &'static str {
         if self.base.mapper_id == 158 {
             "Tengen 800037"

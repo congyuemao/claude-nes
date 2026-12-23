@@ -1,7 +1,7 @@
 //! Single-threaded C ABI. All exported buffers are borrowed until the next mutating
 //! call. JavaScript must also refresh typed views whenever WebAssembly memory grows.
 
-use nes_core::{ntsc, palette, InputDevice, LoadError, Nes, WIDTH};
+use nes_core::{ntsc, palette, BatteryFit, InputDevice, LoadError, Nes, WIDTH};
 use std::{cell::RefCell, ptr, slice};
 
 struct Player {
@@ -356,8 +356,8 @@ pub extern "C" fn sram_ptr() -> *const u8 {
 pub unsafe extern "C" fn sram_load(data: *const u8, len: usize) -> i32 {
     let bytes = unsafe { host_bytes(data, len) };
     let fits = |nes: &Nes| !bytes.is_empty() && nes.battery_ram().is_some_and(|ram| ram.len() == bytes.len());
-    match with_game(|nes| fits(nes).then(|| nes.load_battery_ram(bytes))) {
-        Some(Some(())) => 0,
+    match with_game(|nes| fits(nes) && nes.load_battery_ram(bytes) == BatteryFit::Exact) {
+        Some(true) => 0,
         _ => 1,
     }
 }

@@ -62,6 +62,9 @@ impl Mapper for PatternBoard {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks { irq: false, ppu_in_step: false, ..crate::Hooks::ALL }
+    }
     fn name(&self) -> &'static str {
         match self.base.mapper_id {
             72 => "Jaleco JF-17",

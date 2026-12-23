@@ -323,6 +323,11 @@ impl Mapper for Bandai {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        // PPU addresses drive the SRAM bank or the EEPROM clock on these two.
+        let steered = matches!(self.board, Board::Sram | Board::Datach);
+        crate::Hooks { audio: false, ppu_bus_address: steered, ppu_in_step: steered, ..crate::Hooks::ALL }
+    }
     fn name(&self) -> &'static str {
         if self.fcg {
             "Bandai FCG"

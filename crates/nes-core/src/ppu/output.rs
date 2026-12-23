@@ -3,6 +3,7 @@
 
 use crate::nes::Region;
 
+use super::slots::SpritePixel;
 use super::{
     Ppu, ATTR_BEHIND_BG, DOTS_PER_LINE, HEIGHT, MASK_EMPHASIS, MASK_GREYSCALE, MASK_SHOW_BG, MASK_SHOW_BG_LEFT,
     MASK_SHOW_SPRITES, MASK_SHOW_SPRITES_LEFT, SPRITE_ZERO_HIT, WIDTH,
@@ -67,7 +68,7 @@ impl Ppu {
 
     pub(super) fn draw_pixel(&mut self) {
         let x = (self.dot - 1) as usize;
-        let sprite = self.clock_sprites();
+        let sprite = self.slots.clock(self.rendering_enabled);
         let raw = if self.rendering_enabled || (self.v & 0x3F00) != 0x3F00 {
             let c = self.pixel_color(sprite);
             let addr = if c & 3 != 0 { c as u16 } else { 0 };
@@ -87,19 +88,25 @@ impl Ppu {
         self.out_pipe[1] = incoming;
         if let Some((i, raw)) = leaving {
             let c = if self.mask & MASK_GREYSCALE != 0 { raw & 0x30 } else { raw };
-            let mut emphasis = ((self.mask & MASK_EMPHASIS) >> 5) as u16;
-            if self.region != Region::Ntsc {
-                // PAL/Dendy swap red and green emphasis.
-                emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
-            }
-            self.frame[i as usize] = c as u16 | (emphasis << 6);
+            self.frame[i as usize] = c as u16 | self.emphasis_bits();
         }
+    }
+
+    /// The colour emphasis part (bits 6-8) of a frame buffer value.
+    #[inline]
+    pub(super) fn emphasis_bits(&self) -> u16 {
+        let mut emphasis = ((self.mask & MASK_EMPHASIS) >> 5) as u16;
+        if self.region != Region::Ntsc {
+            // PAL/Dendy swap red and green emphasis.
+            emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
+        }
+        emphasis << 6
     }
 
     /// Background/sprite priority and sprite 0 hit. Returns a palette RAM index
     /// (0-31); colour 0 of any palette shows the backdrop.
-    fn pixel_color(&mut self, sprite: Option<(u8, u8, bool)>) -> u8 {
-        let dot = self.dot as usize;
+    fn pixel_color(&mut self, sprite: Option<SpritePixel>) -> u8 {
+        let dot = self.dot;
         let show_bg = self.mask & MASK_SHOW_BG != 0;
         let show_sp = self.mask & MASK_SHOW_SPRITES != 0;
         let bg_min = if self.mask & MASK_SHOW_BG_LEFT != 0 { 0 } else { 8 };
@@ -111,19 +118,27 @@ impl Ppu {
             bg = ((((self.shift_lo << fx) & 0x8000) >> 15) | (((self.shift_hi << fx) & 0x8000) >> 14)) as u8;
         }
 
-        if let Some((color, attr, is_sprite0)) = sprite {
-            if show_sp && dot > sp_min {
-                if is_sprite0 && bg != 0 && dot != 256 {
-                    self.next_sprite_flags |= SPRITE_ZERO_HIT;
-                }
-                if bg == 0 || attr & ATTR_BEHIND_BG == 0 {
-                    return 0x10 | ((attr & 3) << 2) | color;
-                }
-            }
-        }
-
         let bit = 7 - self.fine_x;
         let palette = ((self.attr_shift_lo >> bit) & 1) | (((self.attr_shift_hi >> bit) & 1) << 1);
-        (palette << 2) | bg
+        let background = (palette << 2) | bg;
+        match sprite {
+            Some(sprite) if show_sp && dot > sp_min => self.prioritize(background, sprite, dot),
+            _ => background,
+        }
+    }
+
+    /// A shown sprite pixel against the background's palette index: notes a
+    /// sprite 0 hit and returns the index in front.
+    #[inline]
+    pub(super) fn prioritize(&mut self, background: u8, sprite: SpritePixel, dot: u32) -> u8 {
+        let transparent = background & 3 == 0;
+        if sprite.is_sprite0 && !transparent && dot != 256 {
+            self.next_sprite_flags |= SPRITE_ZERO_HIT;
+        }
+        if transparent || sprite.attr & ATTR_BEHIND_BG == 0 {
+            0x10 | ((sprite.attr & 3) << 2) | sprite.color
+        } else {
+            background
+        }
     }
 }

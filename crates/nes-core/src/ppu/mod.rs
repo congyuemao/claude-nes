@@ -9,16 +9,23 @@
 //! - `registers`: the CPU side ($2000-$2007), the $2007 read sequencer, open bus
 //! - `background`: the scroll counters (v/t) and background tile fetch and shifters
 //! - `sprites`: sprite evaluation, sprite pattern fetch and the eight sprite slots
+//! - `slots`: the eight sprite output units
 //! - `output`: pixel priority, the two-dot output pipeline and NTSC line phases
+//! - `spans`: whole tiles and idle lines at once, when nothing can interfere
 
 use nes_cart::Mapper;
 
 use crate::nes::Region;
 
+use slots::SpriteSlots;
+use spans::Pace;
+
 mod background;
 mod bus;
 mod output;
 mod registers;
+mod slots;
+mod spans;
 mod sprites;
 
 pub const WIDTH: usize = 256;
@@ -68,16 +75,6 @@ const SPRITE_OVERFLOW: u8 = 0x20;
 const ATTR_BEHIND_BG: u8 = 0x20;
 const ATTR_FLIP_H: u8 = 0x40;
 const ATTR_FLIP_V: u8 = 0x80;
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
-struct SpriteSlot {
-    x: u8,
-    counting: bool,
-    lo: u8,
-    hi: u8,
-    attr: u8,
-    is_sprite0: bool,
-}
 
 // Save states serialize this struct with bincode: field order and types are the
 // on-disk format. Do not reorder, add or retype fields without a state version bump.
@@ -145,7 +142,7 @@ pub struct Ppu {
     sprite0_added: bool,
     overflow_bug_counter: u8,
     oam_copy_done: bool,
-    slots: [SpriteSlot; 8],
+    slots: SpriteSlots,
     start_sprite_counters: u8,
 
     frame: Vec<u16>,
@@ -159,10 +156,24 @@ pub struct Ppu {
     /// video output two dots later, where greyscale and colour emphasis from $2001 apply
     /// (nesdev "PPU rendering": output lags pixel generation; nmi_sync demo alignment).
     out_pipe: [Option<(u32, u8)>; 2],
+
+    /// The board wants to hear of every address (`Hooks::ppu_bus_address`).
+    #[serde(skip, default = "yes")]
+    pub(crate) cart_watches_bus: bool,
+    /// How the next dots may run (see `spans`).
+    #[serde(skip)]
+    pace: Pace,
+    /// Dots up to `dot` whose bus work is done and whose pixels are not.
+    #[serde(skip)]
+    undrawn: u8,
 }
 
 fn empty_line_phases() -> [u8; HEIGHT] {
     [0; HEIGHT]
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Ppu {
@@ -218,12 +229,15 @@ impl Ppu {
             sprite0_added: false,
             overflow_bug_counter: 0,
             oam_copy_done: false,
-            slots: [SpriteSlot::default(); 8],
+            slots: SpriteSlots::default(),
             start_sprite_counters: 0,
             frame: vec![0; WIDTH * HEIGHT],
             line_phases: empty_line_phases(),
             previous_line_phases: empty_line_phases(),
             out_pipe: [None; 2],
+            cart_watches_bus: true,
+            pace: Pace::default(),
+            undrawn: 0,
         };
         p.set_region(region);
         p.scanline = p.prerender_line;
@@ -232,6 +246,7 @@ impl Ppu {
     }
 
     pub fn set_region(&mut self, region: Region) {
+        self.pace = Pace::Unknown;
         self.region = region;
         match region {
             Region::Ntsc => {
@@ -257,6 +272,7 @@ impl Ppu {
 
     /// Reset button: $2000/$2001/$2005/$2006 latch and write toggle cleared.
     pub fn reset(&mut self) {
+        self.pace = Pace::Unknown;
         self.ctrl = 0;
         self.mask = 0;
         self.w = false;
@@ -299,9 +315,33 @@ impl Ppu {
     pub fn run_until(&mut self, target: i64, cart: &mut dyn Mapper) {
         self.sync_target = target;
         while self.master_clock + self.divider <= target {
+            if self.run_span(target, cart) {
+                continue;
+            }
             self.master_clock += self.divider;
-            self.tick(cart);
+            if !self.run_dot(cart) {
+                self.tick(cart);
+                self.pace = self.next_pace();
+            }
         }
+    }
+
+    /// The first `run_until` target at which the console could notice a change
+    /// by itself, without asking the PPU: vertical blanking starting (NMI, end
+    /// of the frame) or ending. May be a dot early, never late.
+    pub(crate) fn next_event(&self) -> i64 {
+        let here = i64::from(self.scanline * DOTS_PER_LINE + self.dot);
+        let start = i64::from(self.vblank_line * DOTS_PER_LINE + 1);
+        let end = i64::from(self.prerender_line * DOTS_PER_LINE + 1);
+        let dots = if here < start {
+            start - here
+        } else if here < end {
+            end - here
+        } else {
+            // The pre-render line may still lose its last dot.
+            i64::from((self.prerender_line + 1) * DOTS_PER_LINE) - here + start - 1
+        };
+        self.master_clock + dots * self.divider
     }
 
     // ================================================================== per-dot logic

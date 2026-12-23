@@ -50,6 +50,9 @@ impl Mapper for Racermate {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks { ppu_bus_address: false, audio: false, ppu_in_step: false, ..crate::Hooks::ALL }
+    }
     fn name(&self) -> &'static str {
         "RacerMate Challenge II"
     }
@@ -101,10 +104,8 @@ impl Mapper for Racermate {
     fn battery_ram(&self) -> Option<&[u8]> {
         Some(&self.base.chr[self.nvram_start..])
     }
-    fn load_battery_ram(&mut self, data: &[u8]) {
-        let ram = &mut self.base.chr[self.nvram_start..];
-        let len = ram.len().min(data.len());
-        ram[..len].copy_from_slice(&data[..len]);
+    fn load_battery_ram(&mut self, data: &[u8]) -> crate::BatteryFit {
+        crate::mapper::copy_battery(&mut self.base.chr[self.nvram_start..], data)
     }
     fn reset(&mut self, soft: bool) {
         if !soft {

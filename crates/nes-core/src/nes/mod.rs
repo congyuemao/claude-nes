@@ -1,15 +1,20 @@
 //! The console: CPU registers, memory map, master-clock timing, DMA and interrupt lines.
 //!
 //! Timing model (same idea as Mesen): a master clock counter. Every CPU bus access is one
-//! CPU cycle split in two halves. The PPU is caught up to the master clock at both halves,
+//! CPU cycle split in two halves. The PPU belongs at the master clock at both halves,
 //! the APU and the cartridge are clocked once per CPU cycle at the start, and the interrupt
 //! lines are sampled at the end of each cycle (so the 6502 "poll on the second-to-last
 //! cycle" behavior falls out naturally).
+//!
+//! The PPU does not have to run at every half cycle to give the right answer. Unless the
+//! board ties the two sides together (`Hooks::ppu_in_step`), it is left behind until
+//! something could tell the difference: a register access, a write to the board, or the
+//! start or end of vertical blanking. It then catches up, whole tiles at a time.
 
 mod dma;
 mod state;
 
-use nes_cart::{Mapper, RomInfo, Timing};
+use nes_cart::{BatteryFit, Hooks, Mapper, RomInfo, Timing};
 
 use crate::apu::{Apu, AudioResampler};
 use crate::controller::{Controller, InputDevice, Peripheral};
@@ -48,6 +53,9 @@ macro_rules! define_console {
             rom_crc32: u32,
             // The cart's BIOS hook address (FDS disk header check).
             bios_hook: Option<u16>,
+            hooks: Hooks,
+            // The master clock up to which the PPU may be left behind.
+            ppu_due: i64,
             // The header named the TV system (NES 2.0, or the iNES PAL bit).
             header_region: bool,
             resampler: Option<AudioResampler>,
@@ -227,17 +235,21 @@ impl Nes {
             mapper_id: info.mapper,
             submapper: info.submapper,
             bios_hook: cart.bios_hook_address(),
+            hooks: cart.hooks(),
+            ppu_due: i64::MIN,
             header_region: info.nes2 || info.timing != nes_cart::Timing::Ntsc,
             cart,
             rom_crc32: info.crc32,
             resampler: None,
         };
+        nes.ppu.cart_watches_bus = nes.hooks.ppu_bus_address;
         nes.set_region(region);
         nes.power_on();
         nes
     }
 
     pub fn set_region(&mut self, region: Region) {
+        self.catch_up_ppu();
         self.region = region;
         let (s, e) = match region {
             Region::Ntsc => (6, 6),
@@ -247,6 +259,7 @@ impl Nes {
         self.start_clocks = s;
         self.end_clocks = e;
         self.ppu.set_region(region);
+        self.ppu_due = i64::MIN;
         self.apu.set_region(region);
         if let Some(r) = &mut self.resampler {
             r.set_input_rate(region.cpu_hz());
@@ -267,6 +280,7 @@ impl Nes {
 
     /// Press the reset button.
     pub fn reset(&mut self) {
+        self.catch_up_ppu();
         self.sp = self.sp.wrapping_sub(3);
         self.p |= crate::cpu::FLAG_I;
         self.jammed = false;
@@ -296,11 +310,34 @@ impl Nes {
 
     // ================================================================== cycle timing
 
+    /// Let the PPU reach the present if it could have changed something the
+    /// console sees by itself.
+    #[inline]
+    fn clock_ppu(&mut self) {
+        let now = self.master_clock - self.ppu_offset;
+        if now >= self.ppu_due {
+            self.ppu.run_until(now, &mut *self.cart);
+            if !self.hooks.ppu_in_step {
+                self.ppu_due = self.ppu.next_event();
+            }
+        }
+    }
+
+    /// Bring the PPU to the present: before anything looks at it, changes it
+    /// or changes what it reads from the cartridge.
+    fn catch_up_ppu(&mut self) {
+        self.ppu.run_until(self.master_clock - self.ppu_offset, &mut *self.cart);
+        self.ppu.draw_waiting_pixels();
+        if !self.hooks.ppu_in_step {
+            self.ppu_due = self.ppu.next_event();
+        }
+    }
+
     #[inline]
     pub(crate) fn start_cycle(&mut self, for_read: bool) {
         self.master_clock += if for_read { self.start_clocks - 1 } else { self.start_clocks + 1 };
         self.cycle_count = self.cycle_count.wrapping_add(1);
-        self.ppu.run_until(self.master_clock - self.ppu_offset, &mut *self.cart);
+        self.clock_ppu();
         // The 2A03 transfers its $4016 output latch to the pins when a put cycle begins.
         if self.cycle_count & 1 != 0 {
             if let Some(value) = self.pending_strobe.take() {
@@ -314,16 +351,19 @@ impl Nes {
         if self.apu.dmc_dma_pending() {
             self.start_dmc_dma();
         }
-        self.cart.cpu_clock();
+        if self.hooks.cpu_clock {
+            self.cart.cpu_clock();
+        }
         if let Some(r) = &mut self.resampler {
-            r.push(self.apu.output() + self.cart.audio_output());
+            let expansion = if self.hooks.audio { self.cart.audio_output() } else { 0.0 };
+            r.push(self.apu.output() + expansion);
         }
     }
 
     #[inline]
     pub(crate) fn end_cycle(&mut self, for_read: bool) {
         self.master_clock += if for_read { self.end_clocks + 1 } else { self.end_clocks - 1 };
-        self.ppu.run_until(self.master_clock - self.ppu_offset, &mut *self.cart);
+        self.clock_ppu();
 
         // NMI: edge detector sampled during phi2 of each cycle.
         self.prev_need_nmi = self.need_nmi;
@@ -335,7 +375,7 @@ impl Nes {
 
         // IRQ: level sampled; what matters is the state at the end of the second-to-last cycle.
         self.prev_run_irq = self.run_irq;
-        self.run_irq = (self.apu.irq() || self.cart.irq()) && (self.p & crate::cpu::FLAG_I) == 0;
+        self.run_irq = (self.apu.irq() || (self.hooks.irq && self.cart.irq())) && (self.p & crate::cpu::FLAG_I) == 0;
     }
 
     // ================================================================== CPU-visible access
@@ -366,6 +406,7 @@ impl Nes {
     }
 
     fn read_controller(&mut self, port: usize) -> u8 {
+        self.catch_up_ppu(); // the Zapper looks at the screen
         // /OE stays asserted throughout contiguous reads of the port, including
         // a DMA get whose low five address bits select the same controller.
         let edge = self.last_ctrl_read[port] != self.cycle_count.wrapping_sub(1);
@@ -386,7 +427,10 @@ impl Nes {
         };
         let external = match addr {
             0x0000..=0x1FFF => self.ram[(addr & 0x7FF) as usize],
-            0x2000..=0x3FFF => self.ppu.read_register(addr, &mut *self.cart),
+            0x2000..=0x3FFF => {
+                self.catch_up_ppu();
+                self.ppu.read_register(addr, &mut *self.cart)
+            }
             0x4000..=0x401F => floating,
             _ => self.cart.cpu_read(addr, floating),
         };
@@ -413,6 +457,7 @@ impl Nes {
         match addr {
             0x0000..=0x1FFF => self.ram[(addr & 0x7FF) as usize] = value,
             0x2000..=0x3FFF => {
+                self.catch_up_ppu();
                 self.cart.snoop_cpu_write(addr, value);
                 if !self.cart.owns_ppu_address(addr) {
                     self.ppu.write_register(addr, value, &mut *self.cart);
@@ -436,7 +481,10 @@ impl Nes {
                 }
             }
             0x4018..=0x401F => self.cart.snoop_cpu_write(addr, value),
-            _ => self.cart.cpu_write(addr, value),
+            _ => {
+                self.catch_up_ppu();
+                self.cart.cpu_write(addr, value)
+            }
         }
     }
 
@@ -459,6 +507,12 @@ impl Nes {
 
     /// Execute one instruction (plus an interrupt sequence if one is pending afterwards).
     pub fn step(&mut self) {
+        self.run_instruction();
+        self.catch_up_ppu();
+    }
+
+    /// `step`, leaving the PPU behind if it may be.
+    fn run_instruction(&mut self) {
         if self.jammed {
             self.start_cycle(true);
             self.end_cycle(true);
@@ -478,18 +532,20 @@ impl Nes {
     pub fn run_frame(&mut self) {
         let f = self.ppu.frame_count;
         // Safety valve: a frame is ~29780 CPU cycles; never spin forever.
-        let limit = self.cycle_count + 200_000;
-        while self.ppu.frame_count == f && self.cycle_count < limit {
-            self.step();
+        let start = self.cycle_count;
+        while self.ppu.frame_count == f && self.cycle_count.wrapping_sub(start) < 200_000 {
+            self.run_instruction();
         }
+        self.catch_up_ppu();
     }
 
     /// Run a number of CPU cycles (at instruction granularity).
     pub fn run_cycles(&mut self, cycles: u64) {
-        let end = self.cycle_count + cycles;
-        while self.cycle_count < end {
-            self.step();
+        let start = self.cycle_count;
+        while self.cycle_count.wrapping_sub(start) < cycles {
+            self.run_instruction();
         }
+        self.catch_up_ppu();
     }
 
     /// 256x240 frame of 9-bit color indices (6-bit palette index | emphasis << 6).
@@ -543,7 +599,7 @@ impl Nes {
     pub fn battery_ram(&self) -> Option<&[u8]> {
         self.cart.battery_ram()
     }
-    pub fn load_battery_ram(&mut self, data: &[u8]) {
+    pub fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
         self.cart.load_battery_ram(data)
     }
 }

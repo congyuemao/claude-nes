@@ -1,5 +1,5 @@
 //! Sprites: evaluation into secondary OAM (dots 1-256), pattern fetches into the
-//! eight sprite slots (dots 257-320), and the per-pixel slot counters and shifters.
+//! eight sprite slots (dots 257-320). `slots` has the slots themselves.
 
 use nes_cart::Mapper;
 
@@ -109,9 +109,7 @@ impl Ppu {
             self.sec_oam_addr = (self.sec_oam_addr + 1).min(32);
         }
         if phase == 3 {
-            self.slots[i].x = self.oam_copybuffer;
-            self.slots[i].attr = self.sprite_bytes[2];
-            self.slots[i].is_sprite0 = i == 0 && self.sprite0_added;
+            self.slots.load(i, self.oam_copybuffer, self.sprite_bytes[2], i == 0 && self.sprite0_added);
         }
         match phase {
             0..=3 => { self.render_bus(cart, self.nt_addr(), dot & 1 != 0); }
@@ -149,11 +147,7 @@ impl Ppu {
             return;
         }
         let pixels = if !valid { 0 } else if attr & ATTR_FLIP_H != 0 { data.reverse_bits() } else { data };
-        if high {
-            self.slots[i].hi = pixels;
-        } else {
-            self.slots[i].lo = pixels;
-        }
+        self.slots.load_pattern(i, high, pixels);
     }
 
     /// The dot-339 start signal arrives after two more dots. On a short
@@ -163,40 +157,8 @@ impl Ppu {
         if self.start_sprite_counters != 0 {
             self.start_sprite_counters -= 1;
             if self.start_sprite_counters == 0 {
-                for slot in &mut self.slots {
-                    slot.counting = slot.x != 0;
-                }
+                self.slots.start();
             }
         }
-    }
-
-    /// Advance the eight sprite slots by one pixel. Returns the first opaque
-    /// sprite pixel as (colour 1-3, attributes, is sprite 0).
-    pub(super) fn clock_sprites(&mut self) -> Option<(u8, u8, bool)> {
-        // Fast path: with every pattern byte clear no slot can output a pixel
-        // and shifting changes nothing; only the X counters advance.
-        if self.slots.iter().all(|slot| slot.lo | slot.hi == 0) {
-            for slot in &mut self.slots {
-                let counting = slot.counting;
-                slot.x = slot.x.saturating_sub(counting as u8);
-                slot.counting = counting & (slot.x != 0);
-            }
-            return None;
-        }
-        let mut pixel = None;
-        for slot in &mut self.slots {
-            if slot.counting {
-                slot.x = slot.x.saturating_sub(1);
-                slot.counting = slot.x != 0;
-            } else if self.rendering_enabled {
-                let color = (slot.lo >> 7) | ((slot.hi >> 6) & 2);
-                if color != 0 && pixel.is_none() {
-                    pixel = Some((color, slot.attr, slot.is_sprite0));
-                }
-                slot.lo <<= 1;
-                slot.hi <<= 1;
-            }
-        }
-        pixel
     }
 }

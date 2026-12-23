@@ -10,7 +10,7 @@ pub mod mappers;
 pub mod rom;
 
 pub use base::{CartBase, NtSource};
-pub use mapper::Mapper;
+pub use mapper::{BatteryFit, Hooks, Mapper};
 pub use mappers::{create as create_mapper, CartError, SUPPORTED};
 pub use rom::{parse as parse_rom, ConsoleType, Mirroring, RomError, RomInfo, Timing};
 

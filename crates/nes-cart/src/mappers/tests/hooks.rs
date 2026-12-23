@@ -1,0 +1,105 @@
+//! The console skips every hook a board leaves out of `Mapper::hooks`, so an
+//! omitted hook must really do nothing, whatever the game writes.
+
+use super::board;
+use crate::{Mapper, SUPPORTED};
+
+/// Panics if one of the omitted hooks of `cart` has an effect.
+fn check_omitted(cart: &mut dyn Mapper, address: u16, label: &str) {
+    let hooks = cart.hooks();
+    let before = cart.save_state();
+    if !hooks.cpu_clock {
+        cart.cpu_clock();
+    }
+    if !hooks.ppu_bus_address {
+        cart.ppu_bus_address(address & 0x3fff);
+    }
+    assert!(cart.save_state() == before, "{label}: an omitted hook changed the board");
+    assert!(hooks.irq || !cart.irq(), "{label}: IRQ without the irq hook");
+    assert!(hooks.audio || cart.audio_output() == 0.0, "{label}: sound without the audio hook");
+}
+
+#[test]
+fn boards_declare_every_hook_they_use() {
+    for &mapper in SUPPORTED {
+        for sub in 0..=5 {
+            let Ok(mut cart) = super::create(&super::info(mapper, sub, 8, 8)) else { continue };
+            let label = format!("mapper {mapper}.{sub} ({})", cart.name());
+            let mut random = 0x1234_5678u32;
+            for step in 0..300 {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                let (address, value) = ((random >> 8) as u16, random as u8);
+                if step % 8 == 0 {
+                    check_omitted(&mut *cart, address, &label);
+                }
+                // Keep the hooks the board does use running between writes.
+                let hooks = cart.hooks();
+                for i in 0..4 {
+                    if hooks.cpu_clock {
+                        cart.cpu_clock();
+                    }
+                    if hooks.ppu_bus_address {
+                        cart.ppu_bus_address((address >> 2 ^ i << 12) & 0x3fff);
+                    }
+                }
+                cart.snoop_cpu_write(0x2000 | (address & 0x1fff), value);
+                cart.cpu_write(address | 0x4020, value);
+                cart.cpu_write(address | 0x8000, value);
+            }
+            assert_eq!(cart.hooks(), super::create(&super::info(mapper, sub, 8, 8)).unwrap().hooks(), "{label}: hooks must not change");
+        }
+    }
+    // The helper itself notices: MMC3 without its hooks would be caught.
+    let mut mmc3 = board(4, 0, 8, 8);
+    let before = mmc3.save_state();
+    mmc3.cpu_clock();
+    assert!(mmc3.save_state() != before);
+}
+
+/// Without `ppu_in_step` the console may move a run of PPU work past CPU
+/// cycles, so the order of the two sides must not show between writes.
+#[test]
+fn boards_out_of_step_do_not_notice_the_order() {
+    for &mapper in SUPPORTED {
+        for sub in 0..=5 {
+            let make = || super::create(&super::info(mapper, sub, 8, 8));
+            let (Ok(mut mixed), Ok(mut apart)) = (make(), make()) else { continue };
+            if mixed.hooks().ppu_in_step {
+                continue;
+            }
+            let label = format!("mapper {mapper}.{sub} ({})", mixed.name());
+            let mut random = 0x0bad_cafeu32;
+            let mut next = || {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                random >> 7
+            };
+            let cpu = |cart: &mut dyn Mapper, address: u16| {
+                cart.cpu_clock();
+                (cart.cpu_read(address | 0x4020, 0x5a), cart.irq(), cart.audio_output().to_bits())
+            };
+            let ppu = |cart: &mut dyn Mapper, address: u16| {
+                let address = address % 0x3f00;
+                cart.ppu_bus_address(address);
+                cart.ppu_read(address)
+            };
+            for _ in 0..200 {
+                let plan: [(u16, u16); 12] = std::array::from_fn(|_| (next() as u16, next() as u16));
+                let mixed_seen = plan.map(|(c, p)| (cpu(&mut *mixed, c), ppu(&mut *mixed, p)));
+                let cpu_seen = plan.map(|(c, _)| cpu(&mut *apart, c));
+                let ppu_seen = plan.map(|(_, p)| ppu(&mut *apart, p));
+                assert_eq!(mixed_seen.map(|seen| seen.0), cpu_seen, "{label}: CPU side");
+                assert_eq!(mixed_seen.map(|seen| seen.1), ppu_seen, "{label}: PPU side");
+                assert!(mixed.save_state() == apart.save_state(), "{label}: state");
+                let (address, value) = (next() as u16 | 0x4020, next() as u8);
+                for cart in [&mut mixed, &mut apart] {
+                    cart.cpu_write(address, value);
+                    cart.cpu_write(address | 0x8000, value);
+                }
+            }
+        }
+    }
+}

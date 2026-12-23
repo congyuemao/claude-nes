@@ -314,6 +314,9 @@ impl Mapper for Multicart {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks::NONE
+    }
     fn name(&self) -> &'static str {
         match self.base.mapper_id {
             15 => "Contra Function 16",

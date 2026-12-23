@@ -21,7 +21,7 @@ impl Game {
         if nes.battery_ram().is_some() {
             match fs::read(&save_path) {
                 Ok(bytes) => {
-                    nes.load_battery_ram(&bytes);
+                    let _ = nes.load_battery_ram(&bytes);
                     last_save = nes.battery_ram().map(<[u8]>::to_vec);
                 }
                 // Write a save only once the game changes the initial contents.

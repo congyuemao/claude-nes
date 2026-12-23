@@ -352,6 +352,9 @@ impl Mapper for Mmc3 {
     fn base_mut(&mut self) -> &mut CartBase {
         &mut self.base
     }
+    fn hooks(&self) -> crate::Hooks {
+        crate::Hooks { audio: false, ..crate::Hooks::ALL }
+    }
     fn name(&self) -> &'static str {
         match self.board {
             Board::Mmc3 => "MMC3",

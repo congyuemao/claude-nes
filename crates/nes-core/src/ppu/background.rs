@@ -58,7 +58,7 @@ impl Ppu {
     }
 
     #[inline]
-    fn at_addr(&self) -> u16 {
+    pub(super) fn at_addr(&self) -> u16 {
         0x23C0 | (self.v & 0x0C00) | ((self.v >> 4) & 0x38) | ((self.v >> 2) & 0x07)
     }
 
@@ -95,16 +95,21 @@ impl Ppu {
         let data = self.render_bus(cart, addr, phase & 1 == 0);
         match phase {
             1 => self.nt_byte = data,
-            3 => {
-                let shift = ((self.v >> 4) & 4) | (self.v & 2);
-                self.tile_palette = ((data >> shift) & 3) << 2;
-            }
+            3 => self.latch_attributes(data),
             5 => self.tile_lo = data,
             7 => self.tile_hi = data,
             _ => {}
         }
     }
 
+    /// Pick the current tile's two palette bits out of an attribute byte.
+    #[inline]
+    pub(super) fn latch_attributes(&mut self, data: u8) {
+        let shift = ((self.v >> 4) & 4) | (self.v & 2);
+        self.tile_palette = ((data >> shift) & 3) << 2;
+    }
+
+    #[inline]
     pub(super) fn bg_pattern_addr(&self, high: bool) -> u16 {
         let table: u16 = if self.ctrl & CTRL_BG_TABLE != 0 { 0x1000 } else { 0 };
         table | ((self.nt_byte as u16) << 4) | ((high as u16) << 3) | ((self.v >> 12) & 7)
