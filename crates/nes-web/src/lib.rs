@@ -254,7 +254,7 @@ pub extern "C" fn set_vaus(port: usize, position: u8, fire: bool) {
 #[no_mangle]
 pub extern "C" fn audio_init(rate: u32) {
     PLAYER.with_borrow_mut(|p| {
-        if (8_000..=192_000).contains(&rate) && p.sample_rate != rate {
+        if (8_000..=768_000).contains(&rate) && p.sample_rate != rate {
             p.sample_rate = rate;
             if let Some(nes) = &mut p.game {
                 nes.enable_audio(rate);

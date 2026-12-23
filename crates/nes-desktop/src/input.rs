@@ -17,7 +17,7 @@ Pads  D-pad moves, east = A, south = B (Nintendo layout), Start / Back = Start /
 Esc quits, P pauses, Ctrl+R resets, hold Tab for 4x (muted)
 1–4 select a state slot (default 1), F5 saves, F8 loads
 With a game open, drop a .state or .state1–.state4 file to load it.
-Drop a .sav or .srm to replace the battery save and reset. The previous .sav is kept as .sav.bak.
+Drop a .sav or .srm to replace the battery save and reset. The previous .sav is kept as .sav.bak (.bak2, ...).
 F7 turns the Famicom Disk System disk to its next side (sides also change automatically when a game asks)
 F9 toggles the NTSC composite filter. F11 or Alt+Enter toggles fullscreen. Drop a .nes or .fds file to open it. F1 shows controls.";
 

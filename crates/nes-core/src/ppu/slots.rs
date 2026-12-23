@@ -5,7 +5,6 @@
 //! Save states hold them slot by slot (`SpriteSlot`).
 
 const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
-const LOW_BITS: u64 = 0x0101_0101_0101_0101;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Default)]
 struct SpriteSlot {
@@ -30,7 +29,9 @@ pub(super) struct SpritePixel {
 pub(super) struct SpriteSlots {
     /// Dots until the slot starts to output.
     x: [u8; 8],
-    /// $FF while the X counter runs, else 0. A running counter is never zero.
+    /// $FF while the X counter runs, else 0. A running counter can be zero for
+    /// a dot: when rendering comes on in the middle of the pre-render line's
+    /// sprite fetches, X is loaded over a count left from the last line.
     counting: [u8; 8],
     lo: [u8; 8],
     hi: [u8; 8],
@@ -42,7 +43,7 @@ impl From<[SpriteSlot; 8]> for SpriteSlots {
     fn from(slots: [SpriteSlot; 8]) -> Self {
         Self {
             x: slots.map(|s| s.x),
-            counting: slots.map(|s| if s.counting && s.x != 0 { 0xFF } else { 0 }),
+            counting: slots.map(|s| if s.counting { 0xFF } else { 0 }),
             lo: slots.map(|s| s.lo),
             hi: slots.map(|s| s.hi),
             attr: slots.map(|s| s.attr),
@@ -88,12 +89,13 @@ impl SpriteSlots {
     /// shifters only move while rendering is on; the counters always do.
     #[inline]
     pub fn clock(&mut self, shifting: bool) -> Option<SpritePixel> {
+        // 1 in every byte that is not zero.
+        let nonzero = |bytes: u64| ((((bytes & !HIGH_BITS) + !HIGH_BITS) | bytes) & HIGH_BITS) >> 7;
         let counting = u64::from_le_bytes(self.counting);
-        // No byte borrows from its neighbour: a running counter is at least 1.
-        let x = u64::from_le_bytes(self.x).wrapping_sub(counting & LOW_BITS);
+        let x = u64::from_le_bytes(self.x);
+        let x = x.wrapping_sub(counting & nonzero(x)); // no byte borrows from the next
         self.x = x.to_le_bytes();
-        let nonzero = (((x & !HIGH_BITS) + !HIGH_BITS) | x) & HIGH_BITS;
-        self.counting = (counting & (nonzero >> 7).wrapping_mul(0xFF)).to_le_bytes();
+        self.counting = (counting & nonzero(x).wrapping_mul(0xFF)).to_le_bytes();
 
         let (lo, hi) = (u64::from_le_bytes(self.lo), u64::from_le_bytes(self.hi));
         if !shifting || lo | hi == 0 {
@@ -178,7 +180,7 @@ mod tests {
                 let shown = next() & 1 != 0;
                 *slot = SpriteSlot {
                     x,
-                    counting: x != 0,
+                    counting: x != 0 || next() & 7 == 0,
                     lo: if shown { next() } else { 0 },
                     hi: if shown { next() } else { 0 },
                     attr: next(),

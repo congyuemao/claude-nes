@@ -8,7 +8,7 @@ export function batteryRam(wasm) {
   return new Uint8Array(wasm.memory.buffer, wasm.sram_ptr(), wasm.sram_len());
 }
 
-export function createBattery(player, storage, notice) {
+export function createBattery(player, storage, notice, ask) {
   async function restore() {
     const { wasm, game } = player;
     notice("");
@@ -70,9 +70,10 @@ export function createBattery(player, storage, notice) {
 
   async function canSwitch() {
     if (await persist()) return true;
-    if (confirm("Couldn’t save. Discard unsaved progress and open another game? " +
-      "Cancel to keep playing and export your in-game save.\n" +
-      "保存失败。要丢弃未保存的进度并打开其他游戏吗？取消可继续当前游戏并导出游戏内存档。")) return true;
+    if (await ask("This browser couldn’t save the game’s progress. Open another game anyway and lose it? " +
+      "Cancel to keep playing and export your in-game save.",
+    "浏览器没能存下这个游戏的进度。仍要打开别的游戏、丢掉这些进度吗？取消可以继续玩，并导出游戏内存档。",
+    "Lose it (丢掉)")) return true;
     notice("Kept the current game. Export the in-game save. (已保留当前游戏，请导出游戏内存档。)");
     return false;
   }

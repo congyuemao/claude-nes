@@ -33,7 +33,7 @@ function snapshot(wasm) {
   return new Uint8Array(wasm.memory.buffer, wasm.state_ptr(), length).slice();
 }
 
-export function createSaves(player, storage, battery, { status, stateLoaded, resetGame }) {
+export function createSaves(player, storage, battery, { status, stateLoaded, resetGame, ask }) {
   // Quick saves and dropped files report next to the game, the buttons below
   // it where they are.
   const beside = $("state-note"), panel = $("transfer-note");
@@ -57,6 +57,7 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
     if (!player.game) { note.textContent = openFirst; return; }
     if (player.busy || player.statePending) return;
     player.statePending = true;
+    note.textContent = "";
     status();
     try {
       note.textContent = await task(player.wasm, player.game);
@@ -105,8 +106,8 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
         load(bytes);
         return "State imported. Press F5 to keep it. (已导入即时存档，按 F5 保存。)";
       }
-      if (!confirm("Replace the current in-game save with “" + file.name + "” and reset? This cannot be undone.\n" +
-        "要用“" + file.name + "”替换当前的游戏内存档并重置游戏吗？此操作无法撤销。")) {
+      if (!await ask("Replace this game’s in-game save with “" + file.name + "” and restart the game? This cannot be undone.",
+        "要用“" + file.name + "”替换这个游戏现在的游戏内存档，并重新开始游戏吗？替换后无法撤销。", "Replace (替换)")) {
         return "Import cancelled (已取消导入)";
       }
       const fit = withBytes(wasm, bytes, wasm.sram_load);

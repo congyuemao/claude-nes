@@ -11,6 +11,8 @@ pub struct Game {
     rom_path: PathBuf,
     last_save: Option<Vec<u8>>,
     backup_needed: bool,
+    /// The `.sav` next to the game does not fit it and was left alone.
+    pub save_refused: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,11 +38,13 @@ impl Game {
             nes_core::load_game_at(path, &rom).map_err(|e| format!("{}: {e}", path.display()))?;
         let save_path = path.with_added_extension("sav");
         let mut last_save = None;
-        let mut backup_needed = false;
+        let (mut backup_needed, mut save_refused) = (false, false);
         if nes.battery_ram().is_some() {
             match fs::read(&save_path) {
                 Ok(bytes) => {
-                    backup_needed = nes.load_battery_ram(&bytes) != BatteryFit::Exact;
+                    let fit = nes.load_battery_ram(&bytes);
+                    backup_needed = fit != BatteryFit::Exact;
+                    save_refused = fit == BatteryFit::Refused;
                     last_save = nes.battery_ram().map(<[u8]>::to_vec);
                 }
                 // Write a save only once the game changes the initial contents.
@@ -61,6 +65,7 @@ impl Game {
             rom_path: path.to_owned(),
             last_save,
             backup_needed,
+            save_refused,
         })
     }
 
@@ -84,18 +89,21 @@ impl Game {
             self.load_state_file(path)?;
             return Ok("Loaded imported state");
         }
-        if self.nes.battery_ram().is_none() {
+        let Some(current) = self.nes.battery_ram().map(<[u8]>::to_vec) else {
             return Err("This game has no battery save.".into());
-        }
-        // A failed read must leave the existing backup intact.
+        };
         let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        self.save()?; // so the backup has the latest progress
-        backup_save(&self.rom_path.with_added_extension("sav"))?;
         let notice = match self.nes.load_battery_ram(&bytes) {
             BatteryFit::Refused => return Err("Wrong battery save size. No data loaded.".into()),
             BatteryFit::Partial => "Save size differs. Loaded the part that fits and reset.",
             BatteryFit::Exact => "Imported battery save and reset",
         };
+        // Keep what the game had, including progress not written yet.
+        let imported = self.nes.battery_ram().map(<[u8]>::to_vec).unwrap_or_default();
+        let _ = self.nes.load_battery_ram(&current);
+        self.save()?;
+        backup_save(&self.rom_path.with_added_extension("sav"))?;
+        let _ = self.nes.load_battery_ram(&imported);
         self.nes.reset();
         self.backup_needed = false;
         // An explicit import must create the file even if RAM hasn't changed.
@@ -121,14 +129,27 @@ impl Game {
     }
 }
 
+/// Copy a save to `.bak`, or to `.bak2`, `.bak3`, ... if there are other
+/// backups already: each may be the only copy of something.
 fn backup_save(path: &Path) -> Result<(), String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let backup = path.with_added_extension("bak");
-    replace_save(&backup, &bytes).map_err(|e| format!("{}: {e}", backup.display()))
+    let mut backup = path.with_added_extension("bak");
+    let mut number = 1;
+    loop {
+        match fs::read(&backup) {
+            Ok(old) if old == bytes => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return replace_save(&backup, &bytes).map_err(|e| format!("{}: {e}", backup.display()));
+            }
+            _ => {}
+        }
+        number += 1;
+        backup = path.with_added_extension(format!("bak{number}"));
+    }
 }
 
 // Keep the previous save intact if writing or replacing it fails. The sibling
@@ -202,6 +223,35 @@ mod tests {
         assert!(game.import(&file, SaveKind::Battery).is_err());
         assert_eq!(fs::read(&save).unwrap(), written);
         assert_eq!(game.nes.battery_ram().unwrap(), written.as_slice());
+        assert_eq!(fs::read(&backup).unwrap(), initial);
+
+        // Progress the game has not written yet goes into a second backup.
+        let progress = vec![0x77; initial.len()];
+        assert_eq!(game.nes.load_battery_ram(&progress), BatteryFit::Exact);
+        fs::write(&file, &initial).unwrap();
+        game.import(&file, SaveKind::Battery).unwrap();
+        assert_eq!(fs::read(&save).unwrap(), initial);
+        assert_eq!(fs::read(&backup).unwrap(), initial);
+        assert_eq!(fs::read(save.with_added_extension("bak2")).unwrap(), progress);
+        fs::remove_dir_all(rom.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_import_keeps_a_save_that_never_fitted() {
+        let rom = battery_game("battery-foreign");
+        let save = rom.with_added_extension("sav");
+        let foreign = vec![0x5a; 0x8000];
+        fs::write(&save, &foreign).unwrap();
+        let mut game = Game::load(&rom).unwrap();
+        let progress = vec![0x33; game.nes.battery_ram().unwrap().len()];
+        assert_eq!(game.nes.load_battery_ram(&progress), BatteryFit::Exact);
+        let file = rom.with_added_extension("srm");
+        let wanted = vec![0x44; progress.len()];
+        fs::write(&file, &wanted).unwrap();
+        game.import(&file, SaveKind::Battery).unwrap();
+        assert_eq!(fs::read(&save).unwrap(), wanted);
+        let backups = ["bak", "bak2"].map(|e| fs::read(save.with_added_extension(e)).unwrap());
+        assert_eq!(backups, [foreign, progress]);
         fs::remove_dir_all(rom.parent().unwrap()).unwrap();
     }
 

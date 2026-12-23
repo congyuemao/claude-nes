@@ -34,7 +34,7 @@ test("unplugging player one leaves player two in place and frees the first port"
 
 function batteryFixture(saved) {
   const ram = Uint8Array.of(1, 2);
-  const notices = [], writes = [];
+  const notices = [], writes = [], answers = { yes: false };
   const db = {
     transaction() {
       const tx = {
@@ -49,8 +49,8 @@ function batteryFixture(saved) {
     sram_ptr: () => 0,
     sram_len: () => ram.length
   };
-  const battery = createBattery({ game: { crc: 42 }, wasm }, storage, message => notices.push(message));
-  return { ram, battery, notices, writes, wasm };
+  const battery = createBattery({ game: { crc: 42 }, wasm }, storage, message => notices.push(message), async () => answers.yes);
+  return { ram, battery, notices, writes, wasm, answers };
 }
 
 test("a shorter save from an older player still loads", async () => {
@@ -77,16 +77,10 @@ test("a longer stored save is untouched until a confirmed import", async () => {
   assert.equal(await imported, true);
 });
 
-test("switch waits for the pending write and keeps the game on failure unless discarded", async t => {
-  const { ram, battery, notices, writes } = batteryFixture();
+test("switch waits for the pending write and keeps the game on failure unless discarded", async () => {
+  const { ram, battery, notices, writes, answers } = batteryFixture();
   await battery.restore();
-  let discard = false;
-  const original = globalThis.confirm;
-  globalThis.confirm = () => discard;
-  t.after(() => {
-    if (original === undefined) delete globalThis.confirm;
-    else globalThis.confirm = original;
-  });
+  answers.yes = false;
   ram[1] = 7;
   const autosave = battery.persist();
   const switching = battery.canSwitch();
@@ -95,7 +89,7 @@ test("switch waits for the pending write and keeps the game on failure unless di
   assert.equal(await autosave, false);
   assert.equal(await switching, false);
   assert.match(notices.at(-1), /Kept.*Export the in-game save/);
-  discard = true;
+  answers.yes = true;
   const retry = battery.canSwitch();
   writes[1].tx.onabort();
   assert.equal(await retry, true);

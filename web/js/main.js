@@ -1,4 +1,4 @@
-import { $, error, focusScreen } from "./ui.js";
+import { $, ask, error, focusScreen } from "./ui.js";
 import { drawCartridge } from "./cartridge-art.js";
 import { createDisplay } from "./display.js";
 import { createAudio } from "./audio.js";
@@ -19,7 +19,7 @@ async function asset(id, url) {
 }
 
 function main() {
-  const player = { wasm: null, game: null, busy: false, paused: false, statePending: false };
+  const player = { wasm: null, game: null, busy: false, paused: false, asking: false, statePending: false };
   const display = createDisplay(player);
   const audio = createAudio(player);
   const storage = createStorage();
@@ -27,8 +27,8 @@ function main() {
   const battery = createBattery(player, storage, message => {
     const note = $("save-note");
     if (note.textContent !== message) note.textContent = message;
-  });
-  const saves = createSaves(player, storage, battery, { status, stateLoaded, resetGame });
+  }, askPlayer);
+  const saves = createSaves(player, storage, battery, { status, stateLoaded, resetGame, ask: askPlayer });
   const input = createInput(player, { flush: audio.flush, quickState: saves.quickState, resetGame, togglePause });
   let frameMs = 1000 / 60, previous = null, credit = 0, fpsStart = 0, frames = 0;
   let request = 0;
@@ -36,6 +36,16 @@ function main() {
   drawCartridge();
   setInterval(battery.persist, 4000);
 
+  // The game waits for the answer.
+  async function askPlayer(...question) {
+    player.asking = true;
+    input.clearInput();
+    try { return await ask(...question); }
+    finally {
+      player.asking = false;
+      clockReset();
+    }
+  }
   function stateLoaded() {
     input.restoreDevice();
     frameMs = 1e6 / player.wasm.frame_rate_milli();
@@ -93,8 +103,8 @@ function main() {
     } catch (e) { error("Fullscreen unavailable (无法全屏)", e); }
   };
   function tick(now) {
-    const { game, paused, busy, wasm } = player;
-    if (game && !paused && !busy && !document.hidden) {
+    const { game, paused, busy, asking, wasm } = player;
+    if (game && !paused && !busy && !asking && !document.hidden) {
       if (previous !== null) credit = Math.min(credit + Math.max(0, now - previous), 3 * frameMs);
       previous = now;
       if (credit >= frameMs) {

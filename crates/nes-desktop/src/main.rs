@@ -141,11 +141,10 @@ fn desktop(path: Option<&Path>, limit: Option<u64>) -> Result<(), String> {
     let mut events = sdl.event_pump().map_err(|e| e.to_string())?;
 
     if let Some(path) = path {
-        if let Err(e) = session.load(path) {
-            if limit.is_some() {
-                return Err(e);
-            }
-            screen.error("Could not open ROM", &e);
+        match session.load(path) {
+            Ok(()) => warn_about_save(&screen, &session),
+            Err(e) if limit.is_some() => return Err(e),
+            Err(e) => screen.error("Could not open ROM", &e),
         }
     }
     let result = event_loop(&mut screen, &mut session, &mut input, &mut events, limit);
@@ -155,6 +154,17 @@ fn desktop(path: Option<&Path>, limit: Option<u64>) -> Result<(), String> {
         return Err(e);
     }
     result
+}
+
+/// The game starts without a save that does not fit it. Say so.
+fn warn_about_save(screen: &Screen, session: &Session) {
+    if session.game.as_ref().is_some_and(|game| game.save_refused) {
+        screen.error(
+            "Save not loaded",
+            "The .sav file next to this game does not fit it, so the game starts without it. \
+             The file will be kept as .sav.bak before the game saves.",
+        );
+    }
 }
 
 /// What the window loop keeps between iterations, apart from the game.
@@ -302,6 +312,7 @@ fn handle_event(
                     state.fps_frames = 0;
                     state.fps_start = Instant::now();
                     screen.set_title(&session.title(0.0))?;
+                    warn_about_save(screen, session);
                 }
                 Err(e) if state.limit.is_some() => return Err(e),
                 Err(e) => screen.error("Could not open ROM", &e),
