@@ -8,6 +8,8 @@ Poll `dmc_dma_pending()` after every clock and register write. A true result is 
 
 Bit 5 of `$4015` is zero in the returned byte. The CPU bus supplies its open-bus bit. A debugger can call `peek_status()` without acknowledging the frame IRQ. [NESdev APU status](https://www.nesdev.org/wiki/APU_Status)
 
+`clock()` does nothing but count while no unit has an event coming (`quiet.rs`). Register accesses and DMA completion settle the counters themselves. Anything else that looks inside, such as saving the state, needs a `settle()` first. The resampler works the same way for runs of equal levels.
+
 ## Frame sequencer
 
 The table gives elapsed CPU cycles from the effective sequencer reset. The three middle columns show quarter-only, quarter-plus-half, and four-step IRQ events. Each sequence wraps one cycle after its final quarter-plus-half clock.

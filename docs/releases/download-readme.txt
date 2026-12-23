@@ -27,6 +27,13 @@ KEYS / 按键
   Disk side 换面   F7        (Famicom Disk System; sides also change automatically 也会自动换面)
   Gamepads 手柄    standard gamepads work for players 1 and 2
 
+SAVES / 存档
+  Saves are kept next to the game: game.nes.sav (what the game saved) and game.nes.state1 to
+  .state4 (F5 / F8). The browser player exports and imports the same files: put its export next
+  to the game, or drop a save onto the window while the game is open.
+  存档就在游戏文件旁边：游戏.nes.sav 是游戏自己存的，游戏.nes.state1 到 .state4 是 F5 / F8 存的。
+  网页版导出、导入的是同样的文件：把导出的存档放到游戏旁边，或者开着游戏时把存档拖进窗口。
+
 UNSIGNED BINARIES / 未签名
   These files are built by GitHub Actions from the tagged source and are not code-signed.
   Windows may show SmartScreen: choose "More info" -> "Run anyway".

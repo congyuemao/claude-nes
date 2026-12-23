@@ -1,7 +1,8 @@
 //! Board implementations and the mapper factory.
 //!
 //! To add a board: create `src/mappers/<name>.rs` implementing `Mapper`, declare the module
-//! below, and add its iNES number(s) to `create` and `SUPPORTED`.
+//! below, and add its iNES number(s) to `create` and `SUPPORTED`. Its `hooks` can stay at the
+//! default until it works; then name only what it uses, and `tests/hooks.rs` checks the claim.
 
 use crate::mapper::Mapper;
 use crate::rom::{Mirroring, RomInfo};

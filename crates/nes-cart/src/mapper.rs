@@ -13,6 +13,9 @@
 //!   VRAM address. This is what MMC3-style A12 IRQ counters watch.
 //! * `ppu_read` / `ppu_write` are the actual data accesses to `$0000-$3EFF`.
 //! * `irq()` is sampled by the CPU every cycle.
+//!
+//! That is what a board gets by default (`Hooks::ALL`). Few boards need all of it, so `hooks()`
+//! names what may be left out, delivered in bulk or done late (`PpuSync`).
 
 use crate::base::CartBase;
 
