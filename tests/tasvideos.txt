@@ -34,10 +34,10 @@
 ../test-roms/ntr/dmc_dma_during_read4/dma_4016_read.nes 3600
 ../test-roms/ntr/dmc_dma_during_read4/double_2007_read.nes 600 accept=85CFD627,F018C287,440EF923,E52F41A5
 ../test-roms/ntr/dmc_dma_during_read4/read_write_2007.nes 3600
-../test-roms/ntr/dmc_tests/buffer_retained.nes 3600
-../test-roms/ntr/dmc_tests/latency.nes 3600
-../test-roms/ntr/dmc_tests/status_irq.nes 3600
-../test-roms/ntr/dmc_tests/status.nes 3600
+../test-roms/ntr/dmc_tests/buffer_retained.nes 5 dmc=buffer_retained
+../test-roms/ntr/dmc_tests/latency.nes 5 dmc=latency
+../test-roms/ntr/dmc_tests/status_irq.nes 5 dmc=status_irq
+../test-roms/ntr/dmc_tests/status.nes 5 dmc=status
 ../test-roms/ntr/dpcmletterbox/dpcmletterbox.nes 300 crc=29A76066
 ../test-roms/ntr/volume_tests/volumes.nes 2700 volume=volume_reference_nes001.txt
 # TASVideos: CPU tests

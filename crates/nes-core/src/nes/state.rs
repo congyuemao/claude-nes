@@ -2,15 +2,16 @@
 //! payload (machine, mapper bytes, optional audio history), the framebuffer's
 //! NTSC line phases, and CRC32 of the preceding payload.
 //!
+//! Version 4 adds the resampler tail. Version 3 used the original audio layout.
 //! Version 2 (before the line phases were saved) still loads: the phases are
 //! then reconstructed from the PPU's state.
 
 use bincode::Options;
 
 use super::{MachineState, Nes};
-use crate::apu::{AudioHistory, AudioResampler};
+use crate::apu::{AudioHistory, AudioResampler, LegacyAudioHistory};
 
-const STATE_VERSION: u32 = 3;
+const STATE_VERSION: u32 = 4;
 
 fn checksum(bytes: &[u8]) -> u32 {
     let mut crc = nes_cart::rom::Crc32::new();
@@ -38,9 +39,9 @@ impl Nes {
             return Err("Invalid CNES save-state header".into());
         }
         let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
-        if version != 2 && version != STATE_VERSION {
+        if !(2..=STATE_VERSION).contains(&version) {
             return Err(format!(
-                "Unsupported save-state version {version} (expected {STATE_VERSION})"
+                "Unsupported save-state version {version} (expected 2..={STATE_VERSION})"
             ));
         }
         let crc = u32::from_le_bytes(data[8..12].try_into().unwrap());
@@ -67,12 +68,17 @@ impl Nes {
             }
             (machine, Some(phases))
         };
-        let (mut machine, mapper, audio): (MachineState, &[u8], Option<AudioHistory>) =
-            bincode::DefaultOptions::new()
-                .with_fixint_encoding()
-                .with_limit(payload.len() as u64)
-                .deserialize(payload)
-                .map_err(|e| format!("Invalid save-state payload: {e}"))?;
+        let options = bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .with_limit(payload.len() as u64);
+        let invalid = |e| format!("Invalid save-state payload: {e}");
+        let (mut machine, mapper, audio): (MachineState, &[u8], Option<AudioHistory>) = if version < 4 {
+            let (machine, mapper, old): (MachineState, &[u8], Option<LegacyAudioHistory>) =
+                options.deserialize(payload).map_err(invalid)?;
+            (machine, mapper, old.map(AudioHistory::from))
+        } else {
+            options.deserialize(payload).map_err(invalid)?
+        };
         if machine.mapper_id != self.mapper_id
             || machine.submapper != self.submapper
             || machine.ram.len() != 0x800

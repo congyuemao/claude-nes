@@ -42,6 +42,8 @@ pub enum Grader {
     HolyMapperel,
     /// blargg apu_mixer: the tone and its DMC inverse cancel (tag "mixer").
     ApuMixer,
+    /// blargg DMC waveform test (tag "dmc=<case>").
+    Dmc(String),
     /// volume_tests: relative channel levels against a hardware reference
     /// file (tag "volume=<file relative to the suite>").
     Volume(PathBuf),
@@ -82,9 +84,11 @@ pub fn parse(path: &Path) -> Vec<SuiteEntry> {
             input: Script::default(),
         };
         let (mut crc, mut ntsc, mut holy, mut mixer, mut accept, mut volume) = (None, false, false, false, None, None);
+        let mut dmc = None;
         for tag in parts {
             match tag.split_once('=') {
                 Some(("input", script)) => entry.input = Script::parse(script),
+                Some(("dmc", case)) => dmc = Some(case.to_owned()),
                 Some(("volume", file)) => volume = Some(base.join(file)),
                 Some(("accept", list)) => accept = Some(list.split(',').map(String::from).collect()),
                 Some(("crc", hex)) => crc = u32::from_str_radix(hex, 16).ok(),
@@ -99,7 +103,9 @@ pub fn parse(path: &Path) -> Vec<SuiteEntry> {
                 },
             }
         }
-        entry.grader = if let Some(reference) = volume {
+        entry.grader = if let Some(case) = dmc {
+            Grader::Dmc(case)
+        } else if let Some(reference) = volume {
             Grader::Volume(reference)
         } else if let Some(results) = accept {
             Grader::Accept(results)
@@ -123,6 +129,7 @@ fn grade(e: &SuiteEntry) -> TestResult {
         Grader::Accept(results) => testrom::run_accept(&e.path, e.frames, e.pal, &e.input, results),
         Grader::FrameCrc { crc, ntsc } => testrom::run_frame_crc(&e.path, e.frames, *crc, &e.input, *ntsc),
         Grader::HolyMapperel => testrom::run_holy_mapperel(&e.path, e.frames),
+        Grader::Dmc(case) => audio::dmc::run(&e.path, e.frames, case, e.pal),
         Grader::ApuMixer => audio::run_apu_mixer(&e.path, e.frames),
         Grader::Volume(reference) => audio::run_volume_test(&e.path, e.frames, reference),
     }

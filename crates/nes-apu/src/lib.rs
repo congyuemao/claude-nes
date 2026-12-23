@@ -2,6 +2,7 @@
 //! including on stalled cycles. Poll DMC DMA after clocking and after writes.
 //! Cycle zero is a DMA get. Even cycles are gets, odd cycles are puts.
 
+mod bandlimit;
 mod dmc;
 mod frame_counter;
 mod noise;
@@ -16,7 +17,7 @@ use dmc::Dmc;
 use frame_counter::{Clocks, FrameCounter};
 use noise::Noise;
 use pulse::Pulse;
-pub use resampler::{AudioHistory, AudioResampler};
+pub use resampler::{AudioHistory, AudioResampler, LegacyAudioHistory};
 use triangle::Triangle;
 
 pub const NTSC_CPU_HZ: f64 = 1_789_772.727_272_7;

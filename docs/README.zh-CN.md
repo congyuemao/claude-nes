@@ -26,16 +26,16 @@ A cycle-accurate NES emulator written from scratch by AI in one night · **[Engl
 <tr>
 <td align="center"><h2>8991 / 8991</h2>nestest CPU 日志逐行一致<br>连周期数都一致</td>
 <td align="center"><h2>147 / 147</h2>AccuracyCoin<br>硬件实测精度考卷</td>
-<td align="center"><h2>227 / 227</h2>计分测试 ROM<br>（blargg 等）</td>
+<td align="center"><h2>231 / 231</h2>计分测试 ROM<br>（blargg 等）</td>
 <td align="center"><h2>1921 / 1933</h2>正版卡带能进入<br>正常画面</td>
 </tr>
 </table>
 
 ## ✨ 亮点
 
-- ⏱️ **周期级精确。** CPU 按总线周期、PPU 按像素点运行，共用一个主时钟，DMA 像真机一样“偷”周期：计分测试 ROM 227/227，AccuracyCoin 147/147。
+- ⏱️ **周期级精确。** CPU 按总线周期、PPU 按像素点运行，共用一个主时钟，DMA 像真机一样“偷”周期：计分测试 ROM 231/231，AccuracyCoin 147/147。
 - 🧩 **120 种卡带芯片，外加 FDS 磁碟机。** BootGod 卡带数据库里的芯片全部实现，从 NROM 到 MMC5；游戏要换盘面时会自动换。
-- 🔊 **声音按真机校准。** 各声道音量和 NES-001 真机录音相比平均误差 4.4%，还支持 FDS、VRC6、VRC7（FM 合成）、Sunsoft 5B、Namco 163、MMC5 扩展音源。
+- 🔊 **声音按真机校准。** 36 段测试音对照 NES-001 录音的平均相对电平误差为 4.4%，采用[带限降采样](audio-resampling.md)，还支持 FDS、VRC6、VRC7（FM 合成）、Sunsoft 5B、Namco 163、MMC5 扩展音源。
 - 📺 **想要显像管味就有。** 模拟 NTSC 复合视频信号的解码；真机画面每秒 30 次的彩色纹路闪烁被混合掉，液晶屏上也是稳的。
 - 🌐 **到处能跑。** 单文件网页版（WebAssembly，免安装），以及 Windows、macOS、Linux 桌面版。
 - 🎮 **细节齐全。** 即时存档、电池存档、光枪和打砖块旋钮、双手柄、手机触屏按键、快进。
@@ -71,8 +71,8 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 | 考核 | 结果 | 说明 |
 |---|---|---|
 | nestest（CPU 全部官方 + 非官方指令） | **8991 / 8991 行完全一致**，连每条指令的周期数都一致 | 与标准日志逐行对比 |
-| 测试 ROM 合集（blargg 等业内通用考卷） | **227 / 227 道计分考卷全部通过** | 共运行 232 个 ROM，其中 5 个无法计分，原因见下 |
-| [TASVideos NES 精度考卷清单](https://tasvideos.org/EmulatorResources/NESAccuracyTests)（156 个 ROM） | **152 / 156** | 差的 4 个是只发声音的 `dmc_tests`（见下），我们照实算作未通过，不自称满分 |
+| 测试 ROM 合集（blargg 等业内通用考卷） | **231 / 231 道计分考卷全部通过** | 共运行 232 个 ROM，其中 1 个噪声测试仅作参考 |
+| [TASVideos NES 精度考卷清单](https://tasvideos.org/EmulatorResources/NESAccuracyTests)（156 个 ROM） | **本地 156 / 156** | 不是官方成绩。152 个按原来的方式判分；另外 4 个 `dmc_tests` 只发声音、自己不给结论，由[我们自定的波形标准](dmc-tests.md)判分，依据是 blargg 公开的真机实验。v0.3.0 及以前这 4 个算未通过 |
 | AccuracyCoin（147 项硬件实测精度考卷，2025 年新出） | **147 / 147 满分** | 版本 `a4807f1`（2026-12-03），ROM SHA-1 `e7d784e0...` |
 | Holy Mapperel（卡带芯片考卷：换页、存档 RAM、CHR、IRQ） | **40 / 40 全部通过** | v0.02 发布版的全部配置 |
 | 声音和真机对比（volume_tests，36 个音） | 与 NES-001 真机录音相比，**各声道音量平均误差 4.4%** | 考卷自带的约 2010 年版本模拟器录音：FCEUX 9.5%，Nintendulator 17% |
@@ -92,6 +92,7 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 | 精灵 0 碰撞（11 个）、精灵溢出（5 个，含时序） | 全部通过 |
 | APU（apu_test、blargg 2005 合集、APU 复位、PAL 制式 APU） | 全部通过 |
 | APU 混音（方波、三角波、DMC）：测试音和它的反相波形必须互相抵消，程序实测残余音量 | 全部通过（残余为提示音的 2–3%，标准是 10% 以内） |
+| DMC 缓冲保留、延迟、状态轮询与中断 | 全部通过，按[我们自定的波形标准](dmc-tests.md)判分，依据是 blargg 公开的真机实验 |
 | 各声道音量和真机录音对比（volume_tests） | 通过（平均误差 4.4%，标准是 6% 以内） |
 | DMA（精灵 DMA 与 DMC DMA 冲突、读寄存器时的 DMA） | 全部通过 |
 | 手柄：read_joy3（程序模拟按键）、打砖块旋钮 PaddleTest3（程序模拟转动旋钮） | 全部通过 |
@@ -101,13 +102,11 @@ GitHub Actions 在每次提交时自动重跑，完整表格公开在每次运�
 
 不计分的考卷及原因：
 
-- `dmc_tests` 4 个：只发出声音，屏幕上不显示结果，我们也没找到可供对比的真机录音。程序能完整跑完。
-  这也正是 TASVideos 清单里我们没算通过的 4 个。
 - `apu_mixer/noise`：按设计噪音会渐强渐弱，其他混音考卷用的“两声提示音之间应当安静”的测量方法不适用。
 
 评分方式全部公开，不靠主观判断：ROM 自带结果码（blargg 的 `$6000` 协议）或屏幕上的结论文字；
 只打印数值的 ROM 对照其源码里写明的正确值（[tests/suite.txt](../tests/suite.txt) 中的 `accept=`）；
-混音和音量考卷用音频实测；只有画面输出的 ROM 用眼睛核对后记录的画面校验码。
+DMC、混音和音量考卷用音频实测；只有画面输出的 ROM 用眼睛核对后记录的画面校验码。
 
 三个 MMC3 系列考卷（`6-MMC3_alt`、`5.MMC3_rev_A`、`6-MMC6`）考的是老版芯片，而它们的 iNES 文件头无法标明芯片版本。
 和其他模拟器的游戏数据库一样，[crates/nes-cart/src/db.rs](../crates/nes-cart/src/db.rs) 按 CRC32 识别这三个文件并设定芯片版本；
@@ -170,6 +169,9 @@ Bandai 16 号根据游戏发出的第一个字节分辨 X24C01 和 24C02 存档�
 | 磁盘换面 | <kbd>F7</kbd> | “换面”按钮 |
 | NTSC 滤镜 | <kbd>F9</kbd> | “显示 → NTSC filter（CRT 滤镜）” |
 | 全屏 | <kbd>F11</kbd> 或 <kbd>Alt</kbd>+<kbd>回车</kbd> | 全屏按钮 |
+
+即时存档使用 CNES v4 格式，新版能读旧版的存档（v2、v3），但 v0.3.0 及以前的版本打不开新存档。桌面版如果还要换回旧版玩，请存到另一个槽位（1–4）；
+网页版每个游戏只有一个即时存档，网站上的各个版本共用，在新版里存档会覆盖旧版页面要读的那一份。电池存档格式不变。
 
 **FDS 磁碟机游戏**（`.fds`）：磁碟机的 BIOS 属于任天堂，不随本项目提供。把你自己的 `disksys.rom`（8 KB）放在游戏旁边或 `claude-nes` 旁边即可；
 网页版第一次会请你选择一次，之后浏览器会记住。游戏要求换面时会自动换（BIOS 检查盘面时自动插入对应的一面；游戏等待换盘时自动弹出再插入）。

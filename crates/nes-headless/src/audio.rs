@@ -1,5 +1,7 @@
 //! Audio: graded audio test ROMs and the `audio` recording command.
 
+pub mod dmc;
+
 use std::path::Path;
 use std::process::ExitCode;
 

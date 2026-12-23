@@ -1,21 +1,41 @@
-//! Fractional box integration followed by the console's analog output filters.
+//! Band-limited downsampling followed by the console's analog output filters.
 //!
-//! Output filter calibration: the commonly cited NES-001 chain (high-pass 90 Hz + 440 Hz,
+//! Historical calibration (before step correction): the commonly cited NES-001 chain (high-pass 90 Hz + 440 Hz,
 //! low-pass 14 kHz, nesdev "APU Mixer") was compared against the hardware recording that
 //! ships with tepples' volume_tests (`recordings/nes-001.ogg`). Measuring the relative
 //! peak-to-peak level of all 36 test tones, a single 37 Hz high-pass plus the 14 kHz
 //! low-pass matches the console best: 4.3% mean error, versus 8.7% for 90 + 440 Hz
 //! (the 440 Hz stage made square waves overshoot and pushed DMC tones 33% too loud).
 
-/// Only the uncompleted sample and filter delays affect future samples.
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct AudioHistory {
+use crate::bandlimit::BandLimit;
+
+/// Layout used in CNES v2/v3, before the step correction was added.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct LegacyAudioHistory {
     output_rate: u32,
     phase: f64,
     area: f64,
     /// High-pass, an unused slot (the removed 440 Hz stage; kept so save
     /// states keep their layout), low-pass.
     delays: [f64; 3],
+}
+
+/// In-flight contributions are needed even after the host queue is drained.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct AudioHistory {
+    base: LegacyAudioHistory,
+    primed: bool,
+    band: BandLimit,
+}
+
+impl From<LegacyAudioHistory> for AudioHistory {
+    fn from(base: LegacyAudioHistory) -> Self {
+        Self {
+            base,
+            primed: true,
+            band: BandLimit::default(),
+        }
+    }
 }
 
 /// A mono sample-rate converter. Each input sample holds for one CPU cycle.
@@ -26,6 +46,7 @@ pub struct AudioResampler {
     // units. Integer rates therefore have exact rational sample counts.
     phase: f64,
     area: f64,
+    band: BandLimit,
     high_pass: Filter,
     low_pass: Filter,
     ready: Vec<f32>,
@@ -45,6 +66,7 @@ impl AudioResampler {
             output_rate: rate,
             phase: 0.0,
             area: 0.0,
+            band: BandLimit::default(),
             high_pass: Filter::new(rate, 37.0, true),
             low_pass: Filter::new(rate, 14_000.0, false),
             ready: Vec::new(),
@@ -54,10 +76,14 @@ impl AudioResampler {
 
     pub fn history(&self) -> AudioHistory {
         AudioHistory {
-            output_rate: self.output_rate as u32,
-            phase: self.phase,
-            area: self.area,
-            delays: [self.high_pass.state, 0.0, self.low_pass.state],
+            base: LegacyAudioHistory {
+                output_rate: self.output_rate as u32,
+                phase: self.phase,
+                area: self.area,
+                delays: [self.high_pass.state, 0.0, self.low_pass.state],
+            },
+            primed: self.primed,
+            band: self.band.clone(),
         }
     }
 
@@ -65,11 +91,14 @@ impl AudioResampler {
     pub fn restore_history(&mut self, input_rate: f64, history: Option<AudioHistory>) {
         self.input_rate = input_rate;
         self.ready.clear();
-        let history = history.filter(|h| h.output_rate == self.output_rate as u32);
-        self.phase = history.as_ref().map_or(0.0, |h| h.phase);
-        self.area = history.as_ref().map_or(0.0, |h| h.area);
-        self.primed = history.is_some();
-        let [high, _, low] = history.map_or([0.0; 3], |h| h.delays);
+        let history = history
+            .filter(|h| h.base.output_rate == self.output_rate as u32)
+            .unwrap_or_default();
+        self.primed = history.primed;
+        self.band = history.band;
+        self.phase = history.base.phase;
+        self.area = history.base.area;
+        let [high, _, low] = history.base.delays;
         self.high_pass.state = high;
         self.low_pass.state = low;
     }
@@ -77,19 +106,34 @@ impl AudioResampler {
     /// Change the CPU clock while preserving elapsed audio time and filter history.
     pub fn set_input_rate(&mut self, input_rate_hz: f64) {
         assert!(input_rate_hz.is_finite() && input_rate_hz > 0.0);
+        // PAL/NTSC changes normally stay in the same mode. Crossing the
+        // downsampling boundary invalidates the previous input edge.
+        if (self.input_rate > self.output_rate) != (input_rate_hz > self.output_rate) {
+            self.band = BandLimit::default();
+        }
         let scale = input_rate_hz / self.input_rate;
         self.phase *= scale;
         self.area *= scale;
         self.input_rate = input_rate_hz;
     }
 
-    /// Integrate one input. An input crossing a boundary contributes to both bins.
+    /// Schedule the mixed DAC edge before reducing the sample rate.
     pub fn push(&mut self, sample: f32) {
+        if self.output_rate < self.input_rate {
+            self.band
+                .push(f64::from(sample), self.phase, self.input_rate);
+        }
+        self.push_box(sample);
+    }
+
+    // The underlying integrator splits a cycle that crosses a bin boundary.
+    pub(crate) fn push_box(&mut self, sample: f32) {
         let sample = f64::from(sample);
         let mut span = self.output_rate;
         while self.phase + span >= self.input_rate {
             let used = self.input_rate - self.phase;
             let value = (self.area + used * sample) / self.input_rate;
+            let value = value + self.band.next_correction();
             if !self.primed {
                 // Steady state of the high-pass for a constant input: output 0.
                 self.high_pass.state = -self.high_pass.b0 * value;

@@ -29,12 +29,12 @@ During the three-cycle IRQ window, a simultaneous `$4015` read observes the set 
 
 - The first `clock()` after power or reset is a CPU reset bus cycle. With the seven CPU reset cycles counted, the first opcode follows the implicit `$4017` write by about ten clocks, within the range measured by `apu_reset`. A soft reset reapplies the last mode and IRQ-inhibit setting, disables the channels, clears IRQs, preserves the triangle DAC phase, and retains bit zero of the DMC DAC. The model uses deterministic initial timer phases and a noise shift-register seed of one. Hardware revisions and reset-pulse duration can affect initial divider state. [NESdev CPU power-up state](https://www.nesdev.org/wiki/CPU_power_up_state)
 - Dendy uses the NTSC frame, noise and DMC tables with the Dendy CPU frequency. That produces a frame counter rate near 59.45 Hz. A live region change preserves channel registers, pending DMA and the current countdown. A frame position past the end of the new sequence wraps into that sequence. [NESdev cycle reference chart](https://www.nesdev.org/wiki/Cycle_reference_chart)
-- The triangle starts at DAC zero, holds its current value when gated, and steps at periods zero and one. Its ultrasonic waveform goes through the nonlinear mixer before resampling. [NESdev APU Triangle](https://www.nesdev.org/wiki/APU_Triangle)
-- The resampler integrates each held CPU sample across fractional host-sample boundaries, then applies first-order high-pass stages at 90 and 440 Hz and a first-order low-pass at 14 kHz. Each stage uses a prewarped bilinear transform. For low host rates, corners are limited to 0.499 times the sample rate. Box averaging gives finite stopband attenuation. [NESdev APU Mixer](https://www.nesdev.org/wiki/APU_Mixer)
+- The triangle starts at sequencer step zero (DAC 15), holds its current value when gated, and steps at periods zero and one. Its ultrasonic waveform goes through the nonlinear mixer before resampling. [NESdev APU Triangle](https://www.nesdev.org/wiki/APU_Triangle)
+- The resampler corrects fractional box averages with [band-limited DAC steps](../../docs/audio-resampling.md) when downsampling. A 37 Hz high-pass and a 14 kHz low-pass then approximate the console output. [NESdev APU Mixer](https://www.nesdev.org/wiki/APU_Mixer)
 
-## ROM verification still needed
+## ROM verification
 
-The unit tests run single-cycle bus traces. The blargg ROMs still require verification with the emulator's CPU and bus.
+The unit tests exercise single-cycle bus traces. The headless suites also exercise the CPU and bus, including [four DMC waveform checks](../../docs/dmc-tests.md).
 
 - `apu_test/4-jitter`, `5-len_timing`, `6-irq_flag_timing`, and the corresponding 2005 timing tests depend on the CPU register access landing on the documented cycle. `08.irq_timing` additionally checks the CPU's interrupt sampling and instruction boundary. The unit tests observe the APU line and status register directly.
 - `apu_reset/4017_timing` and `09.reset_timing` depend on where the CPU starts counting its reset cycles. The integrated emulator must clock the APU during those cycles. Revision-specific cold-start phase and the observed variability of the inhibit latch on reset still need hardware comparison.

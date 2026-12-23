@@ -26,7 +26,7 @@ jobs:
       - name: AccuracyCoin
         if: always()
         run: ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv --json accuracycoin.json --md accuracycoin.md
-      - name: TASVideos accuracy list (152/156 expected; the 4 dmc_tests only make sound)
+      - name: TASVideos accuracy list (including four DMC waveform checks)
         if: always()
         continue-on-error: true
         run: ./target/release/nes-headless suite tests/tasvideos.txt --json tasvideos.json --md tasvideos.md

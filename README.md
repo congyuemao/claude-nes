@@ -26,7 +26,7 @@
 <tr>
 <td align="center"><h2>8991 / 8991</h2>nestest CPU log lines,<br>cycle counts included</td>
 <td align="center"><h2>147 / 147</h2>AccuracyCoin<br>hardware-verified tests</td>
-<td align="center"><h2>227 / 227</h2>scored test ROMs<br>(blargg, kevtris, …)</td>
+<td align="center"><h2>231 / 231</h2>scored test ROMs<br>(blargg, kevtris, …)</td>
 <td align="center"><h2>1,921 / 1,933</h2>licensed cartridges reach<br>a correct screen</td>
 </tr>
 </table>
@@ -34,10 +34,11 @@
 ## ✨ Highlights
 
 - ⏱️ **Cycle-accurate.** The CPU runs bus cycle by bus cycle and the PPU dot by dot on one master clock, with
-  DMA stealing cycles the way the hardware does: 227/227 scored test ROMs, 147/147 AccuracyCoin.
+  DMA stealing cycles the way the hardware does: 231/231 scored test ROMs, 147/147 AccuracyCoin.
 - 🧩 **120 mappers and the Famicom Disk System.** Every board in the BootGod NesCartDB, from NROM to MMC5,
   plus disk sides that change by themselves when a game asks for another.
-- 🔊 **Sound calibrated against a real console.** Channel levels within 4.4 % of an NES-001 recording,
+- 🔊 **Sound calibrated against a real console.** Mean relative level error of 4.4 % across 36 tones,
+  [band-limited downsampling](docs/audio-resampling.md),
   and expansion audio from FDS, VRC6, VRC7 (FM), Sunsoft 5B, Namco 163 and MMC5.
 - 📺 **CRT look on request.** An NTSC composite-signal decoder, with the 30 Hz color-fringe flicker of real
   hardware blended away so it stays still on an LCD.
@@ -80,8 +81,8 @@ summary. Failures are listed, not hidden.
 | Benchmark | Result | Notes |
 |---|---|---|
 | **nestest** (CPU, official + unofficial opcodes) | **8991 / 8991 log lines match**, including cycle counts | compared line by line against the reference log |
-| **Test ROM suite** (blargg, kevtris, bisqwit, etc.) | **227 / 227 scored tests pass** | 232 ROMs run; 5 are not scorable, see below |
-| **[TASVideos NES accuracy tests](https://tasvideos.org/EmulatorResources/NESAccuracyTests)** (156 ROMs) | **152 / 156** | the 4 missing are `dmc_tests`, which only make sound (see below). We count them as not passed rather than claim them |
+| **Test ROM suite** (blargg, kevtris, bisqwit, etc.) | **231 / 231 scored tests pass** | 232 ROMs run, one informational noise test |
+| **[TASVideos NES accuracy tests](https://tasvideos.org/EmulatorResources/NESAccuracyTests)** (156 ROMs) | **156 / 156 locally** | not an official score. 152 are graded as before; the other 4 (`dmc_tests`) only make sound and print no verdict, so [our own waveform criteria](docs/dmc-tests.md), derived from blargg's published hardware tests, grade them. Up to v0.3.0 we counted them as not passed |
 | **AccuracyCoin** (147 hardware-verified tests) | **147 / 147** | version `a4807f1` (2026-12-03), ROM SHA-1 `e7d784e0...` |
 | **Holy Mapperel** (board tests: banking, WRAM, CHR RAM/ROM, IRQ) | **40 / 40 pass** | every configuration in release v0.02 |
 | **Sound vs. a real console** (volume_tests, 36 tones) | **4.4 % mean level error** against the NES-001 hardware recording | recordings bundled with the test, made with ~2010 emulator versions: FCEUX 9.5 %, Nintendulator 17 % |
@@ -104,6 +105,7 @@ summary. Failures are listed, not hidden.
 | Sprite 0 hit (11) and sprite overflow (5, incl. timing) | all pass |
 | APU (apu_test, blargg 2005 set, apu_reset, PAL APU tests) | all pass |
 | APU mixer (square, triangle, DMC): the test tone and its inverse must cancel; the residual is measured | all pass (residual 2-3 % of the beep, limit 10 %) |
+| DMC retention, latency, status and IRQ | all pass, by [our own waveform criteria](docs/dmc-tests.md) based on blargg's published hardware tests |
 | APU channel balance against a hardware recording (volume_tests) | pass (4.4 % mean error, limit 6 %) |
 | DMA (sprdma_and_dmc_dma, DMC DMA during reads) | all pass |
 | Controllers: read_joy3 with scripted button presses, Arkanoid paddle (PaddleTest3) with a scripted knob | all pass |
@@ -113,14 +115,12 @@ summary. Failures are listed, not hidden.
 
 Not scored, and why:
 
-- `dmc_tests/*` (4): they make sounds and show nothing on screen, and we found no hardware recording to
-  compare against. They run to completion. They are also the 4 TASVideos tests we do not claim.
 - `apu_mixer/noise`: by design its noise fades in and out, so the silence measurement used for the other
   mixer tests does not apply.
 
 How tests are graded, so nothing hides behind a judgment call: blargg's `$6000` result protocol or the
 on-screen verdict text where a ROM prints one; documented correct values (`accept=` in
-[tests/suite.txt](tests/suite.txt)) for ROMs that print numbers; audio measurements for the mixer and volume
+[tests/suite.txt](tests/suite.txt)) for ROMs that print numbers; audio measurements for the DMC, mixer and volume
 tests; and a frame CRC, recorded after an eye check, for ROMs whose only output is a picture.
 
 Three MMC3-family test ROMs (`6-MMC3_alt`, `5.MMC3_rev_A`, `6-MMC6`) test chip revisions that their iNES
@@ -215,8 +215,11 @@ alternates between two phases every frame, so the color fringes flip 30 times a 
 blends them; on an LCD they shimmer. Both players therefore show each frame blended with the previous
 frame's phase, which is steady. Add `--ntsc` to `nes-headless shot` to capture the single-frame signal.
 
-Quick saves use CNES v3 and include the selected devices and composite scanline phases. The player also
-reads v2 saves. Earlier CNES v1 quick saves require the previous player.
+Quick saves use CNES v4 to preserve pending audio corrections. The player reads v2 and v3 saves.
+Players up to v0.3.0 cannot open v4 quick saves. On the desktop, use another slot (1-4) if you still switch
+between versions. The web player has one quick save per game, shared by every version on the site, so saving
+in the new player replaces the one the old pages read. Battery saves are unchanged. Earlier CNES v1 quick
+saves require the previous player.
 
 ## ⭐ Built-in game: Star Basket (接星星)
 
