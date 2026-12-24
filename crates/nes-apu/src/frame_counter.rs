@@ -115,8 +115,18 @@ impl FrameCounter {
         }
     }
 
+    /// The last step of the sequence.
+    fn end(&self, region: Region) -> u16 {
+        let steps = Steps::for_region(region);
+        if self.five_step {
+            steps.fifth
+        } else {
+            steps.fourth
+        }
+    }
+
     pub(crate) fn plausible(&self, region: Region) -> bool {
-        self.next <= Steps::for_region(region).fifth + 1 && self.delay <= 4
+        self.next <= self.end(region) + 1 && self.delay <= 4
     }
 
     /// Cycles before the next step, or none while a write, a read or the last
@@ -126,7 +136,7 @@ impl FrameCounter {
             return 0;
         }
         let steps = Steps::for_region(region);
-        let end = if self.five_step { steps.fifth } else { steps.fourth };
+        let end = self.end(region);
         [steps.first, steps.second, steps.third, end - 1]
             .into_iter()
             .find(|&step| step >= self.next)
@@ -139,11 +149,7 @@ impl FrameCounter {
 
     pub(crate) fn tick(&mut self, region: Region, get: bool) -> Clocks {
         let steps = Steps::for_region(region);
-        let end = if self.five_step {
-            steps.fifth
-        } else {
-            steps.fourth
-        };
+        let end = self.end(region);
         let phase = self.next;
         self.next = if phase == end + 1 { 1 } else { phase + 1 };
 
@@ -180,5 +186,21 @@ impl FrameCounter {
         }
         self.previous = clocks;
         clocks
+    }
+}
+
+/// Past the end of its sequence the counter would run on to 65535.
+#[test]
+fn a_counter_past_the_end_of_its_sequence_is_not_plausible() {
+    for region in [Region::Ntsc, Region::Pal] {
+        for five_step in [false, true] {
+            let mut frame = FrameCounter { five_step, ..FrameCounter::new() };
+            for _ in 0..90_000 {
+                assert!(frame.plausible(region));
+                frame.tick(region, false);
+            }
+            frame.next = frame.end(region) + 2;
+            assert!(!frame.plausible(region));
+        }
     }
 }

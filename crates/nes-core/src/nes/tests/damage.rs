@@ -5,8 +5,7 @@ use super::boards::{for_each_case, headers, image, load, nth_case, thoroughness,
 use super::*;
 
 /// Where the interesting bytes of `state` are: everything but the console's
-/// and the cartridge's memory and the picture, which may hold any value, and
-/// the APU, which has tests of its own.
+/// and the cartridge's memory and the picture, which may hold any value.
 fn registers(nes: &Nes, state: &[u8]) -> Vec<std::ops::Range<usize>> {
     fn size<T: serde::Serialize + ?Sized>(value: &T) -> usize {
         bincode::serialized_size(value).unwrap() as usize
@@ -27,6 +26,7 @@ fn registers(nes: &Nes, state: &[u8]) -> Vec<std::ops::Range<usize>> {
         12..ram,
         ram + 0x800..picture,
         picture_end..ppu_end,
+        ppu_end..apu_end,
         apu_end..machine_end + 8,
         bank_maps - 144..bank_maps,
         bank_maps..mapper_end - chr_ram,

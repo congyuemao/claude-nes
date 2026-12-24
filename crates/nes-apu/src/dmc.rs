@@ -156,9 +156,10 @@ impl Dmc {
     }
 
     pub(crate) fn plausible(&self) -> bool {
-        // A fetch that still counts has a byte left to fetch.
+        // A fetch that still counts has a byte left to fetch, and so has a request for one.
         let fetching = self.transfer.as_ref().is_some_and(|transfer| !transfer.cancelled);
-        self.level <= 127 && (1..=8).contains(&self.bits) && (self.active() || !fetching)
+        let waiting = fetching || self.request_delay.is_some();
+        self.level <= 127 && (1..=8).contains(&self.bits) && (self.active() || !waiting)
     }
 
     /// Get cycles before the output clock, or `None` while a request or a stop
@@ -225,4 +226,13 @@ impl Dmc {
             }
         }
     }
+}
+
+#[test]
+fn a_request_without_a_byte_to_fetch_is_not_plausible() {
+    let mut dmc = Dmc::new();
+    dmc.enable(true, false);
+    assert!(dmc.request_delay.is_some() && dmc.plausible());
+    dmc.remaining = 0;
+    assert!(!dmc.plausible());
 }
