@@ -444,7 +444,82 @@ fn a_killed_window_leaves_the_old_save_and_no_files() {
     }
 }
 
-// ------------------------------------------------------------------- failures
+// --------------------------------------------------- failures at every step
+
+fn write_state(rom: &Path, slot: u8, progress: u64) {
+    let mut game = Game::load(rom).unwrap();
+    play(&mut game, progress);
+    fs::write(file(rom, &format!(".state{slot}")), game.nes.save_state()).unwrap();
+}
+
+/// A session that writes every kind of file. Returns the progress that has to
+/// be found somewhere afterwards. `check` is told about every result.
+fn eventful_session(rom: &Path, mut check: impl FnMut(&mut Session, Result<(), String>)) -> Vec<u64> {
+    let mut a = open(rom);
+    let mut b = open(rom);
+    play(game(&mut a), 1);
+    a.autosave();
+    check(&mut a, Ok(()));
+    // Another window's progress is in the way.
+    play(game(&mut b), 2);
+    b.autosave();
+    check(&mut b, Ok(()));
+    // The state in slot 1 has 50 in its battery RAM.
+    let loaded = game(&mut a).load_state(1);
+    check(&mut a, loaded);
+    let kept = game(&mut a).save_state(2);
+    check(&mut a, kept);
+    a.autosave();
+    check(&mut a, Ok(()));
+    play(game(&mut a), 3);
+    let import = elsewhere(rom);
+    fs::write(&import, 4u64.to_le_bytes().repeat(0x400)).unwrap();
+    let imported = a.import(&import, SaveKind::Battery).map(|_| ());
+    let done = imported.is_ok();
+    check(&mut a, imported);
+    let result = a.put_away();
+    check(&mut a, result);
+    let result = b.put_away();
+    check(&mut b, result);
+    let mut progress = vec![1, 2, 3];
+    progress.extend(done.then_some(4));
+    progress
+}
+
+fn eventful_game(test: &str) -> PathBuf {
+    let rom = battery_game(test);
+    // A longer file from another emulator: it has to end up in a backup.
+    fs::write(file(&rom, ".sav"), 100u64.to_le_bytes().repeat(0x800)).unwrap();
+    write_state(&rom, 1, 50);
+    fs::write(file(&rom, ".state2"), b"an old state").unwrap();
+    rom
+}
+
+/// Everything next to the game after [`eventful_session`], and that nothing is
+/// torn, left behind or missing.
+fn check_everything_is_there(rom: &Path, progress: &[u64], what: &str) {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(rom.parent().unwrap()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let bytes = || fs::read(rom.with_file_name(&name)).unwrap();
+        if name.ends_with(".sav") || name.contains(".sav.bak") {
+            let bytes = bytes();
+            let small = &bytes[..bytes.len().min(0x2000)];
+            let progress = progress_in(small).unwrap_or_else(|| panic!("{what}: torn: {name}, {} bytes", bytes.len()));
+            assert!(bytes.len() == 0x2000 || (progress, bytes.len()) == (100, 0x4000), "{what}: {name}");
+            found.push(progress);
+        } else if name.contains(".state") {
+            let bytes = bytes();
+            let mut game = Game::load(rom).unwrap();
+            assert!(bytes == b"an old state" || game.nes.load_state(&bytes).is_ok(), "{what}: torn: {name}");
+        } else {
+            assert!(name == "test.nes" || name == "system-temp", "{what}: left behind: {name}");
+        }
+    }
+    for progress in progress.iter().chain(&[100]) {
+        assert!(found.contains(progress), "{what}: {progress} is missing, found {found:?}");
+    }
+}
 
 /// Let step number `at` go wrong with `fault`, and count the steps.
 fn fail_at(at: usize, fault: impl Fn(Step) -> io::Result<()> + 'static) -> impl FnMut(Step) -> io::Result<()> {
@@ -468,6 +543,99 @@ fn break_step(step: Step) -> io::Result<()> {
             Err(ErrorKind::StorageFull.into())
         }
         Step::Rename => Err(ErrorKind::PermissionDenied.into()),
+    }
+}
+
+/// Run an [`eventful_session`] on a new game for every step it has, letting
+/// that step fail. Returns the number of steps.
+fn steps_in(test: &str) -> usize {
+    let rom = eventful_game(test);
+    let steps = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = steps.clone();
+    let count = move |_: Step| {
+        counter.set(counter.get() + 1);
+        Ok(())
+    };
+    let progress = with_faults(count, || {
+        eventful_session(&rom, |session, result| {
+            result.unwrap();
+            assert!(session.messages.iter().all(|m| m.title == MOVED), "{:?}", session.messages);
+        })
+    });
+    check_everything_is_there(&rom, &progress, "no fault");
+    remove(&rom);
+    steps.get()
+}
+
+#[test]
+fn nothing_is_lost_when_any_one_step_fails() {
+    let steps = steps_in("count-steps");
+    assert!(steps >= 20, "{steps}");
+    for at in 1..=steps {
+        let rom = eventful_game("one-fault");
+        let mut told = 0;
+        let progress = with_faults(fail_at(at, break_step), || {
+            eventful_session(&rom, |session, result| {
+                told += usize::from(result.is_err());
+                told += session.messages.drain(..).filter(|m| m.title == NOT_YET).count();
+            })
+        });
+        check_everything_is_there(&rom, &progress, &format!("step {at}"));
+        // Less often is fine: the progress may be safe in a copy after all.
+        assert!(told <= 1, "step {at}: told {told} times");
+        remove(&rom);
+    }
+}
+
+#[test]
+fn nothing_saved_is_lost_when_the_player_dies_at_any_step() {
+    // The process ends without cleaning up, as if killed at that step.
+    const AT: &str = "CLAUDE_NES_TEST_DIE_AT";
+    if let (Some(rom), Some(at)) = (std::env::var_os(WINDOW), std::env::var_os(AT)) {
+        let at = at.to_str().unwrap().parse().unwrap();
+        let mut log = fs::File::create(elsewhere(Path::new(&rom)).with_extension("log")).unwrap();
+        with_faults(fail_at(at, |_| std::process::exit(9)), || {
+            eventful_session(Path::new(&rom), |_, _| writeln!(log).unwrap());
+        });
+        std::process::exit(0);
+    }
+    let steps = steps_in("count-deaths");
+    let start = |at: usize| {
+        let rom = eventful_game(&format!("death-{at}"));
+        let process = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "window_tests::nothing_saved_is_lost_when_the_player_dies_at_any_step"])
+            .env(WINDOW, &rom)
+            .env(AT, at.to_string())
+            .envs(["TMP", "TEMP", "TMPDIR"].map(|name| (name, rom.with_file_name("system-temp"))))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        (at, rom, process)
+    };
+    // A few at a time: starting programs is slow on some systems.
+    for some in (1..=steps).collect::<Vec<_>>().chunks(4) {
+        for (at, rom, mut process) in some.iter().copied().map(start).collect::<Vec<_>>() {
+            assert_eq!(process.wait().unwrap().code(), Some(9), "step {at}");
+            // The other processes have locks of their own.
+            files::set_lock_folder(rom.with_file_name("system-temp"));
+            let results = fs::read(elsewhere(&rom).with_extension("log")).unwrap().len();
+            // An empty file may remain that had only just reserved its name.
+            for entry in fs::read_dir(rom.parent().unwrap()).unwrap() {
+                let entry = entry.unwrap();
+                if entry.path().is_file() && entry.metadata().unwrap().len() == 0 {
+                    fs::remove_file(entry.path()).unwrap();
+                }
+            }
+            let mut session = open(&rom);
+            // What each of its results up to then had promised.
+            let safe = [&[][..], &[1], &[1, 2], &[1, 2], &[1, 2], &[1, 2], &[1, 2, 3, 4]][results.min(6)];
+            check_everything_is_there(&rom, safe, &format!("death at step {at}"));
+            play(game(&mut session), 7);
+            session.put_away().unwrap();
+            check_everything_is_there(&rom, &[7], &format!("after death at step {at}"));
+            remove(&rom);
+        }
     }
 }
 
@@ -844,6 +1012,97 @@ fn backups_with_the_same_name_do_not_replace_each_other() {
     assert_eq!(progress_in(&fs::read(&backup).unwrap()), Some(77));
     assert_eq!(fs::read(file(&rom, ".sav.bak2")).unwrap().len(), 0x4000);
     assert_eq!(fs::read(file(&rom, ".sav")).unwrap()[0], 1);
+    remove(&rom);
+}
+
+#[test]
+fn saves_replaced_by_states_are_kept() {
+    let rom = battery_game("replaced");
+    let state = elsewhere(&rom);
+    let mut other = open(&rom);
+    play(game(&mut other), 50);
+    fs::write(&state, game(&mut other).nes.save_state()).unwrap();
+    drop(other);
+
+    let mut session = open(&rom);
+    let minutes = |session: &mut Session, minutes: u64| game(session).nes.ppu.frame_count += minutes * 60 * 60;
+    let load = |session: &mut Session| {
+        session.import(&state, SaveKind::State).unwrap();
+        assert_eq!(progress_of(game(session)), 50);
+    };
+    // A game that never saved has nothing to keep.
+    load(&mut session);
+    session.autosave();
+    assert_eq!(saves(&rom), listed(&[(".sav", 50)]));
+    // The older progress that was in the state goes into the usual file, and
+    // the newer one, which has not even been written yet, next to it.
+    minutes(&mut session, 90);
+    play(game(&mut session), 1);
+    load(&mut session);
+    session.autosave();
+    let expected = |replaced: &[u64]| {
+        let names: Vec<_> = (1..=replaced.len()).map(|n| format!(" (replaced {n}).sav")).collect();
+        let mut files = listed(&[(".sav", 50)]);
+        files.extend(names.into_iter().zip(replaced.iter().copied()));
+        files
+    };
+    assert_eq!(saves(&rom), expected(&[1]));
+    // Loading the same state again replaces nothing.
+    load(&mut session);
+    session.autosave();
+    assert_eq!(saves(&rom), expected(&[1]));
+    // Quick retries share one file, however many there are.
+    for retry in 10..30 {
+        minutes(&mut session, 1);
+        play(game(&mut session), retry);
+        session.autosave();
+        load(&mut session);
+        session.autosave();
+        assert_eq!(saves(&rom), expected(&[retry, 1]));
+    }
+    // After a longer time of play each is kept, up to five.
+    for longer in 2..=4 {
+        minutes(&mut session, 5);
+        play(game(&mut session), longer);
+        load(&mut session);
+        session.put_away().unwrap();
+    }
+    assert_eq!(saves(&rom), expected(&[4, 3, 2, 29, 1]));
+    minutes(&mut session, 5);
+    play(game(&mut session), 5);
+    load(&mut session);
+    session.put_away().unwrap();
+    assert_eq!(saves(&rom), expected(&[5, 4, 3, 2, 29]));
+    // The same progress again moves to the front instead of filling another.
+    minutes(&mut session, 5);
+    play(game(&mut session), 3);
+    load(&mut session);
+    session.put_away().unwrap();
+    assert_eq!(saves(&rom), expected(&[3, 5, 4, 2, 29]));
+    remove(&rom);
+}
+
+#[test]
+fn a_state_slot_filled_by_somebody_else_is_kept_once() {
+    let rom = battery_game("slot-backup");
+    let (mut a, mut b) = (open(&rom), open(&rom));
+    let slot = |suffix: &str| {
+        let mut game = Game::load(&rom).unwrap();
+        game.nes.load_state(&fs::read(file(&rom, suffix)).unwrap()).unwrap();
+        progress_of(&game)
+    };
+    for progress in [1, 2] {
+        play(game(&mut a), progress);
+        game(&mut a).save_state(1).unwrap();
+    }
+    assert!(!file(&rom, ".state1.bak").exists(), "this window's own state");
+    play(game(&mut b), 3);
+    game(&mut b).save_state(1).unwrap();
+    assert_eq!((slot(".state1"), slot(".state1.bak")), (3, 2));
+    game(&mut a).load_state(1).unwrap();
+    play(game(&mut a), 4);
+    game(&mut a).save_state(1).unwrap();
+    assert_eq!((slot(".state1"), slot(".state1.bak")), (4, 2), "this window had loaded it");
     remove(&rom);
 }
 

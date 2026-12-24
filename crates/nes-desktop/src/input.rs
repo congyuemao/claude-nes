@@ -19,6 +19,7 @@ Esc quits, P pauses, Ctrl+R resets, hold Tab for 4x (muted)
 With a game open, drop a .state or .state1–.state4 file to load it.
 Drop a .sav or .srm to replace the battery save and reset. The previous .sav is kept as .sav.bak (.bak2, ...).
 If another window saved the same game first, this one saves to \"Game.nes (copy 1).sav\". Drop that file to go on from it.
+In-game saves that a loaded state replaces are kept as \"Game.nes (replaced 1).sav\" (the newest) to 5.
 F7 turns the Famicom Disk System disk to its next side (sides also change automatically when a game asks)
 F9 toggles the NTSC composite filter. F11 or Alt+Enter toggles fullscreen. Drop a .nes or .fds file to open it. F1 shows controls.";
 

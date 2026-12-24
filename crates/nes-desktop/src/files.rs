@@ -122,7 +122,7 @@ pub fn create(names: impl Iterator<Item = PathBuf>, bytes: &[u8], _turn: &Guard)
     Err(ErrorKind::AlreadyExists.into())
 }
 
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     step(Step::Rename)?;
     // On Windows a virus scanner or a sync tool may hold a file for a moment.
     for _ in 0..10 {
@@ -175,10 +175,10 @@ fn is_temporary_name(name: &str) -> bool {
 }
 
 /// A complete file that has no name of its own yet. Deleted unless renamed.
-struct Temporary(PathBuf);
+pub struct Temporary(PathBuf);
 
 impl Temporary {
-    fn write(folder: &Path, bytes: &[u8]) -> io::Result<Self> {
+    pub fn write(folder: &Path, bytes: &[u8]) -> io::Result<Self> {
         let mut number = 0;
         // An earlier process with the same id may have left files behind.
         let (temporary, mut file) = loop {
@@ -197,7 +197,7 @@ impl Temporary {
         Ok(temporary)
     }
 
-    fn rename(self, to: &Path) -> io::Result<()> {
+    pub fn rename(self, to: &Path) -> io::Result<()> {
         rename(&self.0, to)?;
         std::mem::forget(self);
         Ok(())

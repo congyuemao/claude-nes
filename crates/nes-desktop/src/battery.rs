@@ -4,11 +4,14 @@
 //! Anything else belongs to another window (or a sync tool, or the player) and
 //! stays, and this window goes on in a file of its own.
 
-use crate::files::{self, beside, Guard};
+use crate::files::{self, beside, Guard, Temporary};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// How many saves that a loaded state took the place of are kept.
+const REPLACED: usize = 5;
 
 #[derive(Debug)]
 pub enum SaveError {
@@ -54,8 +57,17 @@ pub struct Battery {
     clean: Vec<u8>,
     /// The file did not fit the game: keep it before the first write.
     misfit: bool,
+    /// Progress that a loaded state took the place of, until it is written.
+    replaced: Option<Replaced>,
+    /// The last one written after only a short time of play.
+    retry: Option<Vec<u8>>,
     /// Where to put a copy if the game's own folder cannot be written.
     pub spare_folder: Option<PathBuf>,
+}
+
+struct Replaced {
+    ram: Vec<u8>,
+    brief: bool,
 }
 
 impl Battery {
@@ -72,13 +84,15 @@ impl Battery {
             known,
             clean: ram.to_vec(),
             misfit,
+            replaced: None,
+            retry: None,
             spare_folder: None,
         }
     }
 
     pub fn save(&mut self, ram: &[u8], wait: Duration) -> Result<(), SaveError> {
         // Until the game changes something there is nothing to write.
-        if self.clean == ram {
+        if self.replaced.is_none() && self.clean == ram {
             return Ok(());
         }
         let turn = files::lock(wait).map_err(SaveError::Failed)?;
@@ -86,6 +100,7 @@ impl Battery {
     }
 
     fn save_in_turn(&mut self, ram: &[u8], turn: &Guard) -> Result<(), SaveError> {
+        self.keep_replaced(ram, turn)?;
         if self.clean == ram {
             return Ok(());
         }
@@ -115,6 +130,12 @@ impl Battery {
     /// cannot be written, so this does not depend on having the turn.
     pub fn save_copy(&mut self, ram: &[u8]) -> Result<PathBuf, SaveError> {
         let turn = files::lock(files::QUICK).unwrap_or(Guard::none());
+        if let Some(replaced) = self.replaced.as_ref().map(|replaced| replaced.ram.clone()) {
+            if self.known.as_ref() != Some(&replaced) {
+                self.save_copy_in_turn(&replaced, &turn)?;
+            }
+            self.replaced = None;
+        }
         self.save_copy_in_turn(ram, &turn)
     }
 
@@ -180,5 +201,59 @@ impl Battery {
         }
         files::create((1..).map(name), bytes, turn).map_err(failed(&name(1)))?;
         Ok(())
+    }
+
+    /// A state was loaded over the progress `ram`. The next save keeps it.
+    /// `brief`: it is only a short time of play away from another state.
+    pub fn state_loaded(&mut self, ram: Vec<u8>, brief: bool) {
+        // The start of a game that has never saved is no progress.
+        let saved = self.known.is_some() && !self.misfit;
+        // Between two saves only the first one counts: it was played the longest.
+        if self.replaced.is_none() && (saved || ram != self.clean) {
+            self.replaced = Some(Replaced { ram, brief });
+        }
+    }
+
+    /// Write replaced progress to `Game.nes (replaced 1).sav`, moving older
+    /// ones up to number 5.
+    ///
+    /// Many games keep changing their battery RAM while they run, so every
+    /// retry from a state replaces a slightly different save. A few retries
+    /// must not push out what was there before them: they share one file.
+    fn keep_replaced(&mut self, ram: &[u8], turn: &Guard) -> Result<(), SaveError> {
+        let Some(replaced) = self.replaced.take() else { return Ok(()) };
+        if replaced.ram == ram {
+            return Ok(());
+        }
+        let result = self.rotate(&replaced, turn).map_err(failed(&self.replaced_path(1)));
+        if result.is_ok() {
+            self.retry = replaced.brief.then_some(replaced.ram);
+        } else {
+            self.replaced = Some(replaced);
+        }
+        result
+    }
+
+    fn replaced_path(&self, number: usize) -> PathBuf {
+        beside(&self.rom, &format!(" (replaced {number}).sav"))
+    }
+
+    fn rotate(&self, replaced: &Replaced, _turn: &Guard) -> io::Result<()> {
+        let kept: Vec<_> = (1..=REPLACED).map(|n| files::read(&self.replaced_path(n))).collect();
+        let holds = |n: usize, bytes: Option<&Vec<u8>>| kept[n - 1].as_ref().is_ok_and(|kept| kept.as_ref() == bytes);
+        let retry = replaced.brief && self.retry.is_some() && holds(1, self.retry.as_ref());
+        // The number to give up: the one with the same contents, the last
+        // retry, a free one, or else the oldest.
+        let last = (1..=REPLACED)
+            .find(|&n| holds(n, Some(&replaced.ram)))
+            .or(retry.then_some(1))
+            .or((1..=REPLACED).find(|&n| holds(n, None)))
+            .unwrap_or(REPLACED);
+        // With the new one on the disk, only renaming is left to go wrong.
+        let new = Temporary::write(files::folder(&self.rom), &replaced.ram)?;
+        for n in (1..last).rev().filter(|&n| !holds(n, None)) {
+            files::rename(&self.replaced_path(n), &self.replaced_path(n + 1))?;
+        }
+        new.rename(&self.replaced_path(1))
     }
 }

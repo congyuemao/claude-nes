@@ -4,8 +4,12 @@ use crate::battery::{Battery, SaveError};
 use crate::files;
 use nes_core::{BatteryFit, Nes};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Loading a state again within five minutes of play (in frames) is a retry.
+const RETRY: u64 = 5 * 60 * 60;
 
 pub struct Game {
     pub nes: Nes,
@@ -13,6 +17,10 @@ pub struct Game {
     rom_path: PathBuf,
     /// `None` for a game that does not save by itself.
     battery: Option<Battery>,
+    /// The PPU's frame count when a state was last loaded.
+    state_loaded_at: Option<u64>,
+    /// Hashes of the states this window knows in slots 1 to 4.
+    slots: [Option<u64>; 4],
     /// The `.sav` next to the game does not fit it and was left alone.
     pub save_refused: bool,
 }
@@ -35,6 +43,12 @@ impl SaveKind {
 
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Power on the game in the file `path`, without its save.
@@ -69,6 +83,8 @@ impl Game {
             name,
             rom_path: path.to_owned(),
             battery,
+            state_loaded_at: None,
+            slots: [None; 4],
             save_refused,
         })
     }
@@ -80,15 +96,47 @@ impl Game {
         }
     }
 
-    pub fn save_state(&self, slot: u8) -> Result<(), String> {
+    pub fn save_state(&mut self, slot: u8) -> Result<(), String> {
         let path = self.rom_path.with_added_extension(format!("state{slot}"));
+        let state = self.nes.save_state();
+        let known = &mut self.slots[usize::from(slot) - 1];
+        let error = |e| format!("{}: {e}", path.display());
         let turn = files::lock(files::PATIENT)?;
-        files::replace(&path, &self.nes.save_state(), &turn).map_err(|e| format!("{}: {e}", path.display()))
+        // Another window or an earlier session may have left something here
+        // that the player has forgotten about.
+        if let Some(old) = files::read(&path).map_err(error)? {
+            if *known != Some(hash(&old)) {
+                let backup = files::beside(&self.rom_path, &format!(".state{slot}.bak"));
+                files::replace(&backup, &old, &turn).map_err(|e| format!("{}: {e}", backup.display()))?;
+            }
+        }
+        files::replace(&path, &state, &turn).map_err(error)?;
+        *known = Some(hash(&state));
+        Ok(())
     }
 
     pub fn load_state(&mut self, slot: u8) -> Result<(), String> {
         let path = self.rom_path.with_added_extension(format!("state{slot}"));
-        self.nes.load_state(&read_file(&path)?)
+        let bytes = read_file(&path)?;
+        self.apply_state(&bytes)?;
+        self.slots[usize::from(slot) - 1] = Some(hash(&bytes));
+        Ok(())
+    }
+
+    /// A state also puts back what the game had saved at the time. Whatever
+    /// that replaces is kept.
+    fn apply_state(&mut self, state: &[u8]) -> Result<(), String> {
+        let ram = self.nes.battery_ram().map(<[u8]>::to_vec);
+        let frame = self.nes.ppu.frame_count;
+        self.nes.load_state(state)?;
+        let brief = self.state_loaded_at.is_some_and(|start| frame.saturating_sub(start) < RETRY);
+        if ram.as_deref() != self.nes.battery_ram() {
+            if let (Some(battery), Some(ram)) = (&mut self.battery, ram) {
+                battery.state_loaded(ram, brief);
+            }
+        }
+        self.state_loaded_at = Some(self.nes.ppu.frame_count);
+        Ok(())
     }
 
     /// Load a state or battery save from any file. Returns what to tell the
@@ -96,7 +144,7 @@ impl Game {
     pub fn import(&mut self, path: &Path, kind: SaveKind) -> Result<(&'static str, Option<SaveError>), String> {
         let bytes = read_file(path)?;
         if kind == SaveKind::State {
-            self.nes.load_state(&bytes)?;
+            self.apply_state(&bytes)?;
             return Ok(("Loaded imported state", None));
         }
         let (Some(battery), Some(current)) = (&mut self.battery, self.nes.battery_ram().map(<[u8]>::to_vec)) else {
@@ -113,6 +161,7 @@ impl Game {
         let moved = battery.import(&current, &imported).map_err(|e| e.to_string())?;
         let _ = self.nes.load_battery_ram(&imported);
         self.nes.reset();
+        self.state_loaded_at = None;
         Ok((notice, moved))
     }
 
