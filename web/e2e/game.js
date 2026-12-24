@@ -29,6 +29,30 @@ export function makeGame(id = 0) {
   return { name: "Game " + id + ".nes", mimeType: "application/octet-stream", buffer: rom };
 }
 
+// Needs the Family BASIC keyboard, says its NES 2.0 header. The screen has one
+// colour while A is held on it and another while it isn't.
+const typing = [
+  ...program.slice(0, 30), // up to the end of the picture, which the loop waits for
+  0xa9, 0x3f, 0x8d, 0x06, 0x20, 0xa9, 0, 0x8d, 0x06, 0x20, 0xa5, 3, 0x8d, 0x07, 0x20, // colour
+  0xa9, 0x3f, 0x8d, 0x06, 0x20, 0xa9, 0, 0x8d, 0x06, 0x20,
+  0xa9, 5, 0x8d, 0x16, 0x40, 0xa2, 6, // go to the seventh row of keys
+  0xa9, 6, 0x8d, 0x16, 0x40, 0xa9, 4, 0x8d, 0x16, 0x40, 0xca, 0xd0, 0xf3,
+  0xad, 0x17, 0x40, 0x29, 0x10, 0x4a, 0x4a, 0x4a, 0x4a, 0x09, 0x16, 0x85, 3, // $16 or $17
+  0x4c, 0x19, 0xc0
+];
+export function makeTypingGame() {
+  const game = makeGame(200), rom = game.buffer;
+  rom.set([0, 0x08, 0, 0, 0, 0x07, 0, 0, 0, 0x23], 6);
+  rom.set(typing, 16);
+  return { ...game, name: "Typing.nes" };
+}
+
+export function makeArcadeGame() {
+  const game = makeGame(201);
+  game.buffer[7] = 1; // a Vs. cabinet
+  return { ...game, name: "Arcade.nes" };
+}
+
 export function makeSave(...bytes) {
   const save = Buffer.alloc(0x2000);
   save.set(bytes);

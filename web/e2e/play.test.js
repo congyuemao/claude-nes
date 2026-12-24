@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { startServer, launch, profile, ready, press, answer, says, dist, list, button } from "./setup.js";
-import { makeGame, makeSave } from "./game.js";
+import { makeGame, makeSave, makeTypingGame, makeArcadeGame } from "./game.js";
 
 let browser, host;
 before(async () => { [browser, host] = await Promise.all([launch(), startServer()]); });
@@ -145,5 +145,55 @@ test("the games of a page don't mix", async () => {
     document.querySelector("#state").dataset.mode === "playing");
   await page.keyboard.press("F8");
   await says(page, "state-note", "No state saved for this ROM");
+  await close();
+});
+
+test("a game with a keyboard gets the keys, until the player takes it away", async () => {
+  const { open, close } = await profile(browser, host.origin);
+  const page = await open("web", makeTypingGame());
+  const device = page.locator("#port2"), mode = () => page.locator("#state").getAttribute("data-mode");
+  const red = () => page.evaluate(() => document.querySelector("#screen").getContext("2d").getImageData(99, 99, 1, 1).data[1]);
+  assert.equal(await device.inputValue(), "3");
+  assert.ok(await page.locator("#typing-note").isVisible());
+  const up = await red();
+  const becomes = async want => {
+    for (let i = 0; i < 100 && (await red() === up) !== want; i++) await page.waitForTimeout(20);
+    assert.equal(await red() === up, want);
+  };
+  await page.keyboard.down("a");
+  await becomes(false);
+  await page.keyboard.up("a");
+  await becomes(true);
+  // These are keys of the game now, not of the player.
+  for (const key of ["p", "F5", "F8", "Control+r"]) await page.keyboard.press(key, { delay: 40 });
+  assert.equal(await mode(), "playing");
+  assert.equal(await page.locator("#state-note").textContent(), "");
+  // A key held while the window loses the focus does not stay down.
+  await page.keyboard.down("a");
+  await becomes(false);
+  await page.locator("#volume").focus();
+  await becomes(true);
+  await page.keyboard.up("a");
+  await device.selectOption("0");
+  assert.equal(await page.locator("#typing-note").isVisible(), false);
+  await page.keyboard.press("p");
+  assert.equal(await mode(), "paused");
+  // The next game does not inherit a keyboard.
+  await page.keyboard.press("p");
+  await device.selectOption("3");
+  await page.setInputFiles("#file", makeGame(3));
+  await page.waitForFunction(() => document.querySelector("#rom-name").textContent === "Game 3.nes");
+  assert.equal(await device.inputValue(), "0");
+  await close();
+});
+
+test("an arcade game says how to begin and keeps its own controls", async () => {
+  const { open, close } = await profile(browser, host.origin);
+  const page = await open("web", makeArcadeGame());
+  await says(page, "state-note", "Select drops a coin");
+  for (const device of ["1", "2", "3"]) {
+    await page.locator("#port2").selectOption(device);
+    assert.equal(await page.locator("#port2").inputValue(), "0");
+  }
   await close();
 });

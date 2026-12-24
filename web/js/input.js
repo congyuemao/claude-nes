@@ -1,5 +1,9 @@
 import { $, focusScreen } from "./ui.js";
 import { createTouch } from "./touch.js";
+import { withBytes } from "./wasm.js";
+
+// The devices of port 2, as the player's core numbers them.
+const CONTROLLER = "0", ZAPPER = "1", KEYBOARD = "3";
 
 // Reserve both surviving indices before filling either empty port.
 export function assignPads(ports, gamepads) {
@@ -28,24 +32,44 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
   }
   const port2 = $("port2");
   let pointer = null, pendingPress = null, paddle = 128;
-  function selectDevice() {
-    pointer = pendingPress = null;
-    paddle = 128;
+  // Shows what is connected: an arcade cabinet takes no other device, and a
+  // loaded state can bring one.
+  function showDevice() {
+    if (player.game) port2.value = String(player.wasm.get_device(1));
     screen.dataset.device = port2.value;
+    $("typing-note").hidden = port2.value !== KEYBOARD;
+    pointer = pendingPress = null;
+  }
+  function selectDevice() {
+    paddle = 128;
     if (player.game) player.wasm.set_device(1, Number(port2.value));
+    showDevice();
+  }
+  // A game that needs the keyboard comes with it. Otherwise the device chosen
+  // before stays, but not the keyboard, which would take all keys.
+  function gameOpened() {
+    if (String(player.wasm.get_device(1)) === KEYBOARD) port2.value = KEYBOARD;
+    else if (port2.value === KEYBOARD) port2.value = CONTROLLER;
+    selectDevice();
   }
   port2.onchange = () => {
+    clearInput();
     selectDevice();
     if (player.game) focusScreen();
   };
+  const points = () => port2.value !== CONTROLLER && port2.value !== KEYBOARD;
+  // Whether the key belongs to the game's keyboard.
+  function typed(code, pressed) {
+    return withBytes(player.wasm, new TextEncoder().encode(code), (ptr, len) => player.wasm.keyboard_key(ptr, len, pressed));
+  }
   function pointerInput(sample = pointer) {
-    if (port2.value === "0") return;
+    if (!points()) return;
     // The canvas rectangle already includes integer scaling, aspect and fullscreen.
     const rect = screen.getBoundingClientRect();
     const x = sample ? Math.floor((sample.x - rect.left) * 256 / rect.width) : -1;
     const y = sample ? Math.floor((sample.y - rect.top) * 240 / rect.height) : -1;
     const fire = !!sample?.fire;
-    if (port2.value === "1") {
+    if (port2.value === ZAPPER) {
       player.wasm.set_zapper(1, x, y, fire);
     } else {
       if (sample) paddle = Math.min(255, Math.max(0, x));
@@ -53,13 +77,13 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     }
   }
   function trackPointer(e) {
-    if (!e.isPrimary || port2.value === "0") return;
+    if (!e.isPrimary || !points()) return;
     pointer = { x: e.clientX, y: e.clientY, fire: !!(e.buttons & 1) };
   }
   screen.addEventListener("pointerenter", trackPointer);
   screen.addEventListener("pointermove", trackPointer);
   screen.addEventListener("pointerdown", e => {
-    if (!e.isPrimary || e.button !== 0 || port2.value === "0") return;
+    if (!e.isPrimary || e.button !== 0 || !points()) return;
     e.preventDefault();
     focusScreen();
     screen.setPointerCapture(e.pointerId);
@@ -77,7 +101,12 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     held.clear();
     clear();
     pointer = pendingPress = null;
-    if (player.game) { player.wasm.set_buttons(0, 0); player.wasm.set_buttons(1, 0); pointerInput(); }
+    if (player.game) {
+      player.wasm.set_buttons(0, 0);
+      player.wasm.set_buttons(1, 0);
+      player.wasm.keyboard_release();
+      pointerInput();
+    }
   }
   let padsAllowed = true;
   let ports = [null, null];
@@ -106,7 +135,14 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     player.wasm.set_buttons(1, gamepadBits(pads[1]));
   }
   document.addEventListener("keydown", e => {
-    if (!player.game || e.metaKey || e.altKey) return;
+    if (!player.game || e.metaKey) return;
+    // Typing: Tab and Esc keep their meaning, everything else is the game's.
+    if (port2.value === KEYBOARD && document.activeElement === screen && !player.busy && !player.held && !player.paused &&
+        e.code !== "Tab" && e.code !== "Escape" && typed(e.code, true)) {
+      e.preventDefault();
+      return;
+    }
+    if (e.altKey) return;
     if (!e.ctrlKey && (e.code === "F5" || e.code === "F8")) {
       e.preventDefault();
       if (!e.repeat) quickState(e.code === "F5");
@@ -128,6 +164,7 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
   });
   document.addEventListener("keyup", e => {
     held.delete(e.code);
+    if (player.game && port2.value === KEYBOARD) typed(e.code, false);
     if (e.code === "Tab") setFast(false);
   });
   screen.addEventListener("blur", clearInput);
@@ -137,10 +174,5 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     pointerInput(pointer?.fire ? pointer : pendingPress ?? pointer);
     pendingPress = null;
   }
-  function restoreDevice() {
-    port2.value = String(player.wasm.get_device(1));
-    screen.dataset.device = port2.value;
-    pointer = pendingPress = null;
-  }
-  return { aim, clearInput, pollInput, selectDevice, restoreDevice, get fast() { return fast; } };
+  return { aim, clearInput, pollInput, gameOpened, showDevice, get fast() { return fast; } };
 }

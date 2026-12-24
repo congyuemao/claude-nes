@@ -81,7 +81,7 @@ function main() {
     focusScreen();
   };
   function stateLoaded() {
-    input.restoreDevice();
+    input.showDevice();
     frameMs = 1e6 / player.wasm.frame_rate_milli();
     clockReset();
     display.render();
@@ -226,7 +226,10 @@ function main() {
       $("state-note").textContent = "";
       conflict(false);
       player.game = { name, crc: wasm.rom_crc32() >>> 0 };
-      input.selectDevice();
+      input.gameOpened();
+      if (wasm.is_vs_system()) {
+        $("state-note").textContent = "Arcade game: Select drops a coin, Start begins. (街机游戏：Select 投币，Start 开始。)";
+      }
       player.paused = false;
       frameMs = 1e6 / wasm.frame_rate_milli();
       $("rom-name").textContent = $("rom-name").title = label ?? name;
