@@ -44,7 +44,9 @@ export function createAudio(player) {
     } catch {
       audioBlocked = true;
       $("audio-note").textContent = "Audio unavailable here (当前环境无法播放声音)";
-      $("audio-note").hidden = false;
+      // Not before the click that brought us here is over: the note moves the
+      // buttons below it, and the click would miss.
+      setTimeout(() => { $("audio-note").hidden = false; }, 400);
     }
   }
   function sendAudio(mute = false) {
