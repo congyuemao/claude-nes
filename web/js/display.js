@@ -24,7 +24,7 @@ export function createDisplay(player) {
   try { ntsc.checked = localStorage.getItem("nes.ntsc") === "1"; } catch {}
   function applyFilter() {
     const { wasm, game } = player;
-    if (!wasm) return;
+    if (!wasm || player.stopped) return;
     wasm.set_ntsc(ntsc.checked);
     screen.width = wasm.frame_width();
     screen.style.imageRendering = ntsc.checked ? "auto" : "";

@@ -463,6 +463,24 @@ test("nothing is saved while a replacement is under way", async () => {
   assert.deepEqual([browser.main(1), browser.copies(1)], [[1, 1], []]);
 });
 
+test("a core that crashes on a state does not leave the state's older save behind", async () => {
+  const browser = createBrowser(), a = await browser.open();
+  await a.press(5, 5);
+  a.set(5, 6);
+  await assert.rejects(a.battery.swap(() => { a.set(2, 2); throw Error("unreachable"); }, () => {}, "state"), /unreachable/);
+  assert.deepEqual([...a.battery.ram()], [5, 6], "also for the export");
+  assert.equal(await a.battery.persist(), true);
+  assert.deepEqual([browser.main(1), browser.copies(1)], [[5, 6], []]);
+  await a.close();
+  await browser.open();
+  assert.deepEqual(browser.main(1), [5, 6]);
+  // One that is merely refused changes nothing, and the game goes on.
+  const b = await browser.open();
+  await assert.rejects(b.battery.swap(() => { throw Error("different ROM"); }, () => {}, "state"), /different/);
+  assert.equal(await b.press(5, 7), true);
+  assert.deepEqual(browser.main(1), [5, 7]);
+});
+
 test("a loaded state with an older save keeps the newer one", async () => {
   const browser = createBrowser(), a = await browser.open();
   await a.press(5, 5);

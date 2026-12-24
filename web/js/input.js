@@ -135,7 +135,7 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     player.wasm.set_buttons(1, gamepadBits(pads[1]));
   }
   document.addEventListener("keydown", e => {
-    if (!player.game || e.metaKey) return;
+    if (!player.game || player.stopped || e.metaKey) return;
     // Typing: Tab and Esc keep their meaning, everything else is the game's.
     if (port2.value === KEYBOARD && document.activeElement === screen && !player.busy && !player.held && !player.paused &&
         e.code !== "Tab" && e.code !== "Escape" && typed(e.code, true)) {

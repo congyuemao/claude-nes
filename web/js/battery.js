@@ -43,6 +43,7 @@ export function batteryRam(wasm) {
 //   told             the player has been asked which one to go on with
 //   misfit           the main record can't be loaded by this game
 //   swap, before     a replacement under way, and the RAM it began with
+//   rescued          this page's progress, if the core's RAM is not that any more
 //   seen, turns      the RAM at the last autosave, and how many found it changed
 //   time             of the last record this page made
 //
@@ -51,6 +52,8 @@ export function batteryRam(wasm) {
 export function createBattery(player, storage, notice, ask, page = {}) {
   const transact = createTransactions(storage);
   const { conflict = () => {}, changed = () => {} } = page;
+  // A core that crashed while loading may have left another save in its RAM.
+  const ram = () => player.game?.rescued ?? batteryRam(player.wasm);
 
   async function restore() {
     const { wasm, game } = player;
@@ -137,7 +140,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
       const now = main.result, known = knows(game, turn.result);
       // A page that has nothing else goes along with a decision made in another
       // one, but not if the game has saved again since this transaction began.
-      out.turn = now === undefined || same(batteryRam(player.wasm), bytes) ? turn.result : game.turn;
+      out.turn = now === undefined || same(ram(), bytes) ? turn.result : game.turn;
       if (now !== undefined && !known(now) && !same(now, bytes) && !(idle && has(game, now))) {
         try { standBeside(store, out, game, bytes); }
         catch (e) { out.error = e; }
@@ -219,8 +222,8 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   }
 
   function write(look = false) {
-    const { wasm, game } = player;
-    const bytes = batteryRam(wasm).slice(), out = { own: game.own }, { act } = game;
+    const { game } = player;
+    const bytes = ram().slice(), out = { own: game.own }, { act } = game;
     const idle = look && !act && !game.unsafe && !game.beside && same(bytes, game.stored);
     // This begins at once: the page may be on its way out.
     const written = transact("sram", tx => {
@@ -261,11 +264,11 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   // Resolves to true once the progress of the running game is its main save.
   // `act` says that the player wants the RAM to be the save, whatever that is.
   async function persist(act) {
-    const { wasm, game } = player;
+    const { game } = player;
     if (!game?.stored) return true;
     if (game.swap) return game.swap;
     if (act) game.act = act;
-    const unchanged = same(batteryRam(wasm), game.queued ?? game.stored);
+    const unchanged = same(ram(), game.queued ?? game.stored);
     if (!act && unchanged && (game.queued || !game.unsafe && !game.act)) return game.pending ?? !game.beside;
     return write();
   }
@@ -273,10 +276,10 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   // Once a second. A save is written as soon as the game is done with it. Some
   // games change their RAM all the time; those are saved every four seconds.
   function autosave() {
-    const { wasm, game } = player;
+    const { game } = player;
     if (!game?.stored) return;
-    const ram = batteryRam(wasm), done = same(ram, game.seen);
-    if (!done) game.seen = ram.slice();
+    const bytes = ram(), done = same(bytes, game.seen);
+    if (!done) game.seen = bytes.slice();
     game.turns = done ? 0 : (game.turns ?? 0) + 1;
     if (done || game.turns % 4 === 0) persist();
   }
@@ -291,10 +294,10 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   // The page may be gone before the database answers. So first leave word for
   // the next start (leaving.js), then save as always and take it back.
   function leave(closing = false) {
-    const { wasm, game } = player;
+    const { game } = player;
     if (!game?.stored) return;
     // While a replacement is under way, the RAM is not this page's progress.
-    const { swap } = game, bytes = swap ? game.before : batteryRam(wasm).slice();
+    const { swap } = game, bytes = swap ? game.before : ram().slice();
     const news = game.queued || game.unsafe || !same(bytes, game.stored);
     if (!news && (swap || !closing || !game.beside)) return;
     // A save that was put in and not stored yet does not come from what is in
@@ -328,9 +331,14 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   // persist(why). The game must not run meanwhile.
   async function swap(change, undo, why) {
     const { wasm, game } = player;
-    const before = batteryRam(wasm).slice();
-    change();
-    const after = batteryRam(wasm).slice(), out = { own: game.own };
+    const before = ram().slice();
+    try { change(); }
+    catch (e) {
+      // Refused, with nothing changed, unless the core crashed on it halfway.
+      if (!same(batteryRam(wasm), before)) game.rescued = before;
+      throw e;
+    }
+    const after = ram().slice(), out = { own: game.own };
     if (!game.stored || why === "state" && same(before, after)) return { saved: true };
     const saved = await swapping(game, before, tx => replace(tx, out, game, before, after, why));
     if (!saved) undo();
@@ -353,10 +361,10 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   // not run meanwhile. Resolves to false if nothing changed.
   async function takeOther() {
     const { wasm, game } = player;
-    const before = batteryRam(wasm).slice(), out = { own: game.own };
+    const before = ram().slice(), out = { own: game.own };
     if (!await swapping(game, before, tx => replace(tx, out, game, before, undefined, "choice"))) return false;
     game.misfit = withBytes(wasm, out.main, wasm.sram_load) === 1;
-    swapped(game, out, batteryRam(wasm).slice());
+    swapped(game, out, ram().slice());
     return !game.misfit;
   }
 
@@ -388,7 +396,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     notice("Kept the current game. Export the in-game save. (已保留当前游戏，请导出游戏内存档。)");
     return false;
   }
-  return { restore, persist, autosave, check, leave, swap, takeOther, canSwitch };
+  return { ram, restore, persist, autosave, check, leave, swap, takeOther, canSwitch };
 }
 
 // The start of a game. Progress that a page left behind becomes the main save

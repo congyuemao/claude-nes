@@ -3,7 +3,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { startServer, launch, profile, ready, press, answer, says, dist, list, button } from "./setup.js";
+import { startServer, launch, profile, ready, openGame, press, inGame, answer, says, dist, list, button } from "./setup.js";
 import { makeGame, makeSave, makeTypingGame, makeArcadeGame } from "./game.js";
 
 let browser, host;
@@ -90,6 +90,46 @@ test("a frame that fails stops the game with a word, not the page", async () => 
   await page.locator("#pause").click();
   await press(page, "A");
   await close();
+});
+
+test("after a crash of the core the game's save can still be taken along", async () => {
+  const { context, open, saved, errors } = await profile(browser, host.origin);
+  // The page never hands out its core, so hold on to it where it is made.
+  await context.addInitScript(() => {
+    window.autosaveEvery = 1e6;
+    const { instantiate } = WebAssembly;
+    WebAssembly.instantiate = async (...args) => {
+      const result = await instantiate.apply(WebAssembly, args);
+      window.core = result.instance.exports;
+      return result;
+    };
+  });
+  const page = await open();
+  await press(page, "A", 3);
+  await page.evaluate(() => { try { window.core.state_load(0xfffff000, 0x2000); } catch { /* It has crashed. */ } });
+  const works = async () => {
+    await page.locator("#error-title", { hasText: "The emulator has stopped" }).waitFor();
+    assert.equal(await page.locator("#state").getAttribute("data-mode"), "stopped");
+    for (const id of ["open", "save-state", "load-state", "import-save", "pause", "reset"]) {
+      assert.equal(await page.locator("#" + id).isDisabled(), true, id);
+    }
+    assert.deepEqual(await inGame(page), [3, 0]);
+  };
+  await works();
+  await saved(3, 0);
+  // Files dropped on the page and the switches of the screen don't lock it up.
+  await page.locator("#dismiss").click();
+  await page.setInputFiles("#file", makeGame(3));
+  await works();
+  await page.setInputFiles("#save-file", makeSave(9));
+  await says(page, "transfer-note", "Reload the page first");
+  await page.locator("#ntsc").check();
+  await works();
+  assert.deepEqual(errors, []);
+  await page.reload();
+  await openGame(page);
+  assert.deepEqual(await inGame(page), [3, 0]);
+  await context.close();
 });
 
 test("the game is heard, and pausing ends the sound", async t => {

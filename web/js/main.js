@@ -6,7 +6,7 @@ import { createInput } from "./input.js";
 import { createStorage, idbPut } from "./storage.js";
 import { createBattery } from "./battery.js";
 import { createSaves, saveKind } from "./saves.js";
-import { withBytes, lastError } from "./wasm.js";
+import { withBytes, guard, lastError } from "./wasm.js";
 import { readCartridge } from "./zip.js";
 
 // Embedded as base64 in the single-file build, a file next to the page otherwise.
@@ -19,7 +19,7 @@ async function asset(id, url) {
 }
 
 function main() {
-  const player = { wasm: null, game: null, busy: false, paused: false, held: 0, statePending: false };
+  const player = { wasm: null, game: null, busy: false, paused: false, held: 0, statePending: false, stopped: false };
   const display = createDisplay(player);
   const audio = createAudio(player);
   const storage = createStorage();
@@ -55,6 +55,7 @@ function main() {
   let pausedFor = false;
   function conflict(on) {
     const box = $("conflict");
+    if (on && player.stopped) return;
     if (on) {
       box.hidden = $("keep-later").hidden = false;
       if (box.showPopover) {
@@ -95,20 +96,23 @@ function main() {
   }
   function status() {
     const { game, busy, paused, statePending, wasm } = player;
-    const mode = busy ? "loading" : !game ? "idle" : paused ? "paused" : "playing";
-    const labels = { loading: "Loading (载入中)", idle: "Standby (待机)", paused: "Paused (暂停)", playing: "Playing (运行中)" };
+    const { stopped } = player;
+    const mode = stopped ? "stopped" : busy ? "loading" : !game ? "idle" : paused ? "paused" : "playing";
+    const labels = {
+      loading: "Loading (载入中)", idle: "Standby (待机)", paused: "Paused (暂停)", playing: "Playing (运行中)", stopped: "Stopped (已停止)"
+    };
     if ($("state").dataset.mode !== mode) {
       $("state").textContent = labels[mode];
       $("state").dataset.mode = mode;
     }
     $("open").disabled = $("drop-hint").disabled = $("builtin").disabled = $("builtin-side").disabled =
-      !wasm || busy || statePending;
-    $("import-save").disabled = busy || statePending;
+      !wasm || busy || statePending || stopped;
+    $("import-save").disabled = busy || statePending || stopped;
     $("export-battery").hidden = !game || !wasm.sram_len();
     for (const id of ["save-state", "load-state", "export-state", "export-battery", "earlier", "keep-other", "keep-mine"]) {
-      $(id).disabled = !game || busy || statePending;
+      $(id).disabled = !game || busy || statePending || stopped && !["export-battery", "earlier"].includes(id);
     }
-    $("reset").disabled = $("pause").disabled = $("disk").disabled = !game || busy;
+    $("reset").disabled = $("pause").disabled = $("disk").disabled = !game || busy || stopped;
     showDisk();
     $("pause").lastElementChild.textContent = paused ? "Resume (继续)" : "Pause (暂停)";
     $("pause").firstElementChild.textContent = paused ? "▷" : "Ⅱ";
@@ -144,11 +148,29 @@ function main() {
     requestAnimationFrame(tick);
     try { play(now); }
     catch (e) {
+      if (player.stopped) return;
       // Not a frozen picture without a word.
       error("The game stopped. If it doesn’t resume, reload the page to go on from the last save " +
         "(游戏中断，如果无法继续，请刷新页面，从上次存档接着玩)", e);
       setPaused(true);
     }
+  }
+  // The core has crashed. What the game has saved is still in its memory.
+  const reload = "Reload the page and open the game again. To be safe, export the in-game save first. " +
+    "(请刷新页面，重新打开游戏；保险起见可以先导出游戏内存档。)";
+  function stopped(e) {
+    player.stopped = player.paused = true;
+    // While a game is being opened the RAM may be that of another one already.
+    // The last game has been saved by then.
+    if (player.busy) player.game = null;
+    console.error(e);
+    // The call that failed has yet to return to whoever made it.
+    setTimeout(() => {
+      audio.flush();
+      status();
+      error("The emulator has stopped (模拟器已停止)", reload);
+      battery.persist();
+    });
   }
   function play(now) {
     const { game, paused, busy, held, wasm } = player;
@@ -200,6 +222,7 @@ function main() {
   async function openFile(file, label) {
     const { wasm } = player;
     if (!file || player.busy || player.statePending || !wasm) return;
+    if (player.stopped) { error("The emulator has stopped (模拟器已停止)", reload); return; }
     request++;
     player.busy = true;
     $("error").hidden = true;
@@ -324,7 +347,7 @@ function main() {
 
   async function boot() {
     const { instance } = await WebAssembly.instantiate(await asset("nes-wasm", "nes_web.wasm"), {});
-    const wasm = instance.exports;
+    const wasm = guard(instance.exports, stopped);
     const bios = await storedBios();
     if (bios instanceof Uint8Array) withBytes(wasm, bios, wasm.set_fds_bios);
     player.wasm = wasm;

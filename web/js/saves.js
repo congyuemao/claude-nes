@@ -1,7 +1,6 @@
 import { $, focusScreen } from "./ui.js";
 import { withBytes, lastError } from "./wasm.js";
 import { createTransactions } from "./storage.js";
-import { batteryRam } from "./battery.js";
 import { same, readCopies, addCopies, keepCopies } from "./copies.js";
 import { createEarlier } from "./earlier.js";
 
@@ -47,6 +46,7 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
 
   async function run(note, action, task) {
     if (!player.game) { note.textContent = openFirst; return; }
+    if (player.stopped) { note.textContent = "The emulator has stopped. Reload the page first. (模拟器已停止，请先刷新页面。)"; return; }
     if (player.busy || player.statePending) return;
     player.statePending = true;
     note.textContent = "";
@@ -177,7 +177,7 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
     try {
       const { game, wasm } = player;
       const name = exportName(game.name, kind);
-      download(name, kind === "state" ? snapshot(wasm) : batteryRam(wasm));
+      download(name, kind === "state" ? snapshot(wasm) : battery.ram());
       note.textContent = "Download started (已开始下载) · " + name;
     } catch (e) {
       note.textContent = "Export failed (导出失败) · " + (e.message || e);

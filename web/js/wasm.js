@@ -9,6 +9,27 @@ export function withBytes(wasm, bytes, fn) {
   }
 }
 
+// A trap stops the module in the middle of a call. Nothing works after it, only
+// sram_ptr and sram_len still find what the game has saved. The other calls do
+// nothing from then on, instead of trapping again wherever the page makes one:
+// it has to stay usable for saving, exporting and saying what happened.
+export function guard(exports, stopped) {
+  let running = true;
+  const calls = {};
+  for (const [name, call] of Object.entries(exports)) {
+    calls[name] = typeof call !== "function" || name === "sram_ptr" || name === "sram_len" ? call : (...args) => {
+      if (!running) return 0;
+      try { return call(...args); }
+      catch (e) {
+        running = false;
+        stopped(e);
+        throw e;
+      }
+    };
+  }
+  return calls;
+}
+
 export function lastError(wasm) {
   return Error(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.last_error_ptr(), wasm.last_error_len())));
 }
