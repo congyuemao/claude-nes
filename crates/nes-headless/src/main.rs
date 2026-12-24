@@ -8,6 +8,7 @@ mod accuracycoin;
 mod args;
 mod audio;
 mod debug;
+mod inputs;
 mod json;
 mod list;
 mod png;
@@ -29,6 +30,8 @@ use script::Script;
 const USAGE: &str = "usage:
   nes-headless run <rom> [--frames N] [--png out.png]          grade one test ROM
   nes-headless suite <list.txt> [--json F] [--md F] [--filter S] [--observe]
+  nes-headless inventory <list.txt>...                         what the lists consist of
+  nes-headless inputs <inputs.sha256>                          check the ROMs the lists use
   nes-headless nestest <nestest.nes> <nestest.log>
   nes-headless accuracycoin <AccuracyCoin.nes> <tests.tsv> [--json F] [--md F] [--png F] [--partial]
   nes-headless statetest <rom> <frames>                        save/load determinism
@@ -71,6 +74,14 @@ fn plan(command: &str, rest: &[String]) -> Result<Job, String> {
                 };
                 suite::run(Path::new(a.word("list.txt")), &options)
             })
+        }
+        "inventory" => {
+            let a = Args::parse(rest, &["list.txt..."], &[], &[])?;
+            Box::new(move || inputs::inventory(&a.words("list.txt...")))
+        }
+        "inputs" => {
+            let a = Args::parse(rest, &["inputs.sha256"], &[], &[])?;
+            Box::new(move || inputs::check(Path::new(a.word("inputs.sha256"))))
         }
         "nestest" => {
             let a = Args::parse(rest, &["nestest.nes", "nestest.log"], &[], &[])?;

@@ -13,7 +13,8 @@ pub struct Args {
 
 impl Args {
     /// Sort `raw` into the positional `words`, the `options` that take a
-    /// value and the `switches` that don't. The error lists every mistake.
+    /// value and the `switches` that don't. A last word called "name..." can
+    /// be given several times. The error lists every mistake.
     pub fn parse(
         raw: &[String],
         words: &[&'static str],
@@ -25,7 +26,8 @@ impl Args {
         let mut rest = raw.iter().peekable();
         while let Some(word) = rest.next() {
             if !word.starts_with('-') {
-                match words.get(args.words.len()) {
+                let last = words.last().filter(|name| name.ends_with("..."));
+                match words.get(args.words.len()).or(last) {
                     Some(&name) => args.words.push((name, word.clone())),
                     None => mistakes.push(format!("unexpected argument \"{word}\"")),
                 }
@@ -60,6 +62,10 @@ impl Args {
 
     pub fn word(&self, name: &str) -> &str {
         self.words.iter().find(|(n, _)| *n == name).map_or("", |(_, v)| v)
+    }
+
+    pub fn words(&self, name: &str) -> Vec<&str> {
+        self.words.iter().filter(|(n, _)| *n == name).map(|(_, v)| v.as_str()).collect()
     }
 
     pub fn option(&self, name: &str) -> Option<&str> {
@@ -146,6 +152,14 @@ mod tests {
         assert_eq!(error("a.nes 60 --png --ntsc"), "--png needs a value");
         assert_eq!(error("a.nes 60 --png a --png b"), "--png is given twice");
         assert_eq!(error("a.nes 60 --ntsc --ntsc"), "--ntsc is given twice");
+    }
+
+    #[test]
+    fn a_last_word_with_dots_repeats() {
+        let raw = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let parse = |words: &[&str]| Args::parse(&raw(words), &["list..."], &[], &[]);
+        assert_eq!(parse(&["a", "b", "c"]).unwrap().words("list..."), ["a", "b", "c"]);
+        assert_eq!(parse(&[]).err().unwrap(), "<list...> is missing");
     }
 
     #[test]
