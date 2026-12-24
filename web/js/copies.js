@@ -9,10 +9,11 @@
 //                           overwrites without looking, has been there since
 //   [crc, "turn"]           only in "sram": a random number, another one after
 //                           every time the player decided between saves
-//   [crc, created, random]  a copy: { bytes, time, why, open, bases, turn }
+//   [crc, created, random]  a copy: { bytes, time, why, open, … }
 //
-// `open` marks the progress of a page that is still open, `bases` and `turn`
-// progress that a page left behind on its way out (leaving.js).
+// `open` marks the progress of a page that is still open. What a page left
+// behind on its way out (leaving.js) has three more: the `bases` it can follow,
+// the `turn` it knew, and `instead`, which names what it took over from others.
 
 export function same(a, b) {
   if (!(a instanceof Uint8Array && b instanceof Uint8Array) || a.length !== b.length) return false;

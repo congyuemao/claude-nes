@@ -33,6 +33,8 @@ export function batteryRam(wasm) {
 //                    before, so `bases` alone would not show it
 //   queued, pending  the latest write under way and its outcome
 //   unsafe           the latest write failed: try again even without a change
+//   adopted          { ids, keys } of what a closed page left, while this page
+//                    has loaded it but could not store it yet as the main save
 //   act              why the RAM is to replace the save whatever that is, as
 //                    long as this could not be stored
 //   beside, own      the main record is another page's; this page's progress is
@@ -54,7 +56,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     game.bases = [];
     if (!wasm.sram_len()) return;
     try {
-      const { main, found, turn } = await start(game.crc);
+      const { stored, main = stored, found, turn, adopted } = await start(game.crc);
       game.turn = turn;
       // An empty record says nothing. Players up to v0.3.0 stored less for some
       // boards, always from the start. A longer save would lose its end, so
@@ -65,7 +67,10 @@ export function createBattery(player, storage, notice, ask, page = {}) {
         notice(misfit);
         return;
       }
-      if (main !== undefined) game.bases.push(main);
+      if (stored !== undefined) game.bases.push(stored);
+      // The next autosave tries again, and says so if it can't either.
+      game.unsafe = !!adopted;
+      game.adopted = adopted;
       if (found) {
         notice("Progress from another page is under “Earlier saves” below. " +
           "(另一个页面里的进度在下面的“之前的存档”里。)");
@@ -77,15 +82,18 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     }
   }
 
+  // Resolves to the save to begin with and what the main record holds, which is
+  // something else only if the one could not be written over the other.
   async function start(crc) {
-    const words = readBehind(crc);
+    const words = readBehind(crc), out = {};
     try {
-      const out = await transact("sram", (tx, out) => settle(tx.objectStore("sram"), crc, words, out));
+      await transact("sram", tx => settle(tx.objectStore("sram"), crc, words, out), "readwrite", out);
       for (const { id } of words) clearBehind(crc, id);
-      return out;
+      return { stored: out.main, turn: out.turn, found: out.found };
     } catch {
-      // Perhaps there is no room to tidy up. The save itself can still be read.
-      return { main: await storage.idbGet("sram", crc), turn: await storage.idbGet("sram", turnKey(crc)) };
+      // There may be no room to tidy up. What a closed page left still counts.
+      if (out.adopted?.ids.length) return { ...out, found: 0 };
+      return { stored: await storage.idbGet("sram", crc), turn: await storage.idbGet("sram", turnKey(crc)) };
     }
   }
 
@@ -107,9 +115,11 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   // the page left behind since then comes after this transaction.
   function setMain(store, out, game, bytes) {
     if (out.own) store.delete(out.own);
+    for (const key of game.adopted?.keys ?? []) store.delete(key);
     store.put(bytes, [game.crc]);
     store.put(bytes, game.crc);
     out.main = bytes;
+    out.wrote = true;
   }
 
   // An autosave. An idle one has nothing to write and only looks.
@@ -184,6 +194,10 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     if (!out.beside) {
       if (out.own) clearBehind(game.crc, behindId(out.own));
       if (out.own === game.own) game.own = null;
+      if (out.wrote) {
+        for (const id of game.adopted?.ids ?? []) clearBehind(game.crc, id);
+        game.adopted = null;
+      }
     }
     if (game !== player.game) return;
     if (game.told ? !game.beside : game.beside && safe && !game.misfit) {
@@ -273,7 +287,10 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     if (!news && (swap || !closing || !game.beside)) return;
     const own = swap ? copyKey(game.crc) : game.own ??= copyKey(game.crc), id = behindId(own);
     // An import that could not keep what it replaces must not do so later on.
-    const word = { bytes, time: Date.now(), why: "page", bases: game.beside || game.act ? [] : [...game.bases], turn: game.turn };
+    const word = {
+      bytes, time: Date.now(), why: "page", bases: game.beside || game.act ? [] : [...game.bases],
+      turn: game.turn, instead: game.adopted?.ids
+    };
     transact("sram", tx => {
       tx.objectStore("sram").put(game.beside && !swap ? { ...word, bases: undefined, open: !closing } : word, own);
       tx.commit?.();
@@ -364,13 +381,20 @@ function settle(store, crc, words, out) {
   readCopies(store, crc, copies => {
     const id = copy => copy.id ?? behindId(copy.key);
     const theirs = copies.filter(copy => copy.bases || words.some(word => word.id === id(copy)));
-    // A page can leave word in both places. Only the latest counts.
+    // A page can leave word in both places. Only the latest counts, and none
+    // that another page went on from.
     const left = [...words, ...theirs].sort((a, b) => b.time - a.time)
-      .filter((copy, i, all) => all.findIndex(other => id(other) === id(copy)) === i);
+      .filter((copy, i, all) => all.findIndex(other => id(other) === id(copy)) === i &&
+        !all.some(other => other.instead?.includes(id(copy))));
     let save = main.result;
     const follows = copy => save === undefined ||
       copy.turn === turn.result && copy.bases?.some(base => same(base, save));
-    for (let i; (i = left.findIndex(follows)) >= 0;) save = left.splice(i, 1)[0].bytes;
+    const ids = [];
+    for (let i; (i = left.findIndex(follows)) >= 0;) {
+      const [copy] = left.splice(i, 1);
+      ids.push(id(copy), ...copy.instead ?? []);
+      save = copy.bytes;
+    }
     const entries = left.filter(copy => !same(copy.bytes, save)).map(({ bytes, time }) => ({ bytes, time, why: "page" }));
     // A released player has overwritten the last save this code knew of.
     if (last.result !== undefined && !same(last.result, main.result)) entries.push({ bytes: last.result, why: "old" });
@@ -380,7 +404,9 @@ function settle(store, crc, words, out) {
       if (!same(save, last.result)) store.put(save, [crc]);
       if (!same(save, main.result)) store.put(save, crc);
     }
+    out.stored = main.result;
     out.main = save;
     out.turn = turn.result;
+    out.adopted = { ids, keys: theirs.filter(copy => ids.includes(id(copy))).map(copy => copy.key) };
   });
 }

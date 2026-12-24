@@ -833,6 +833,40 @@ test("a start without room to tidy up still finds the save", async () => {
   assert.equal(a.note(), "");
 });
 
+for (const [where, survive, noLocalStorage] of [
+  ["localStorage", "nothing survives", false], ["the database", "committed survive", true], ["both", "committed survive", false]
+]) {
+  test("a start without room goes on with what a closed page left in " + where, async () => {
+    const browser = createBrowser();
+    browser.noLocalStorage = noLocalStorage;
+    browser.oldPageSaves(1, 1, 2);
+    const a = await browser.open();
+    a.set(3, 3);
+    await a.close({ survive });
+    browser.room = 0;
+    let b = await browser.open();
+    assert.deepEqual([...b.ram], [3, 3]);
+    assert.deepEqual(browser.main(1), [1, 2]);
+    assert.equal(await b.battery.persist(), false);
+    assert.match(b.note(), /Couldn’t save/);
+    await b.close({ silent: true });
+    // Nothing was lost by looking, and a page can go on from there.
+    b = await browser.open();
+    assert.deepEqual([...b.ram], [3, 3]);
+    b.set(3, 5);
+    if (!noLocalStorage) await b.close({ survive });
+    else { browser.room = Infinity; await b.close({ survive }); browser.room = 0; }
+    b = await browser.open();
+    assert.deepEqual([...b.ram], [3, 5]);
+    // When there is room it becomes the save.
+    browser.room = Infinity;
+    assert.equal(await b.press(3, 4), true);
+    assert.deepEqual(browser.main(1), [3, 4]);
+    assert.deepEqual([browser.copies(1), { ...browser.words }], [[], {}]);
+    assert.deepEqual(b.conflicts, []);
+  });
+}
+
 test("the answer to a save of one game is not shown in the next", async () => {
   const browser = createBrowser(), a = await browser.open();
   let open;

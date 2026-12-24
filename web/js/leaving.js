@@ -27,9 +27,9 @@ function unpack(text) {
   return Uint8Array.from(atob(text), c => c.charCodeAt(0));
 }
 
-export function leaveBehind(crc, id, { bytes, time, bases, turn }) {
+export function leaveBehind(crc, id, { bytes, bases, ...rest }) {
   try {
-    localStorage.setItem(prefix(crc) + id, JSON.stringify({ time, turn, bytes: pack(bytes), bases: bases.map(pack) }));
+    localStorage.setItem(prefix(crc) + id, JSON.stringify({ ...rest, bytes: pack(bytes), bases: bases.map(pack) }));
   } catch { /* No room, or no storage here at all. */ }
 }
 
@@ -43,8 +43,8 @@ export function readBehind(crc) {
   try { names = Object.keys(localStorage).filter(name => name.startsWith(prefix(crc))); } catch { /* No storage. */ }
   for (const name of names) {
     try {
-      const { time, turn, bytes, bases } = JSON.parse(localStorage.getItem(name));
-      found.push({ id: name.slice(prefix(crc).length), time, turn, bytes: unpack(bytes), bases: bases.map(unpack) });
+      const { bytes, bases, ...rest } = JSON.parse(localStorage.getItem(name));
+      found.push({ ...rest, id: name.slice(prefix(crc).length), bytes: unpack(bytes), bases: bases.map(unpack) });
     } catch { /* Cut short or not ours. */ }
   }
   return found;
