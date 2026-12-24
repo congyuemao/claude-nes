@@ -24,6 +24,17 @@ fn saved_len(m: &dyn Mapper) -> Option<usize> {
 }
 
 #[test]
+fn an_eeprom_is_saved_even_if_the_header_has_no_battery() {
+    // Dragon Ball Z II, III and Gaiden, Rokudenashi Blues; and mapper 159's X24C01.
+    for (mapper, size) in [(16, 256), (159, 128)] {
+        let m = create(&parse(&ines1(mapper, 16, 32, false)).unwrap()).unwrap();
+        assert_eq!(saved_len(&*m), Some(size), "mapper {mapper}");
+    }
+    // The FCG boards have none, and NES 2.0 says so.
+    assert_eq!(saved_len(&*board(16, 4, 16, 32)), None);
+}
+
+#[test]
 fn games_whose_dump_lacks_the_battery_bit_are_known() {
     let m = known(&ines1(1, 32, 0, false), 0x2dd7_1acb); // Dragon Quest IV
     assert_eq!(saved_len(&*m), Some(0x2000));

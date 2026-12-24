@@ -266,12 +266,12 @@ impl Bandai {
                     256
                 }
             ];
-            if board == Board::Datach {
-                base.battery = true;
-                // The header can describe just the cartridge's chip.
-                base.battery_offset = 0;
-                base.battery_len = base.prg_ram.len();
-            }
+            // An EEPROM keeps its data without a battery, so many headers do
+            // not mention one, and a Datach header may describe just the
+            // cartridge's chip.
+            base.battery = true;
+            base.battery_offset = 0;
+            base.battery_len = base.prg_ram.len();
         } else if board == Board::Sram {
             // Fresh battery SRAM holds arbitrary data, never all zeros, and Famicom
             // Jump II depends on that (NESdev wiki, INES Mapper 153: with zeroed WRAM
