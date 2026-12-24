@@ -22,7 +22,7 @@ impl Playback {
         let stream = audio
             .default_playback_device()
             .open_device_stream(Some(&spec))?;
-        eprintln!(
+        log!(
             "SDL audio: {} (48000 Hz mono f32 stream)",
             audio.current_audio_driver()
         );

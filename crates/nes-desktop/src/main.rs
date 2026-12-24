@@ -5,6 +5,15 @@
 // was started from, and errors without a console go to a message box.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+/// Print to the terminal, if there still is one. `eprintln!` would end the
+/// player when the terminal it was started from is gone.
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod audio;
 mod game;
 mod input;
@@ -17,6 +26,7 @@ use input::Input;
 use nes_core::{InputDevice, Nes};
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::Scancode;
+use sdl3::messagebox::MessageBoxFlag;
 use session::Session;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -54,10 +64,9 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if has_console || std::env::args_os().any(|arg| arg == "--exit-after-frames") {
-                eprintln!("{e}");
+                log!("{e}");
             } else {
-                let flags = sdl3::messagebox::MessageBoxFlag::ERROR;
-                let _ = sdl3::messagebox::show_simple_message_box(flags, "claude-nes", &e, None);
+                let _ = sdl3::messagebox::show_simple_message_box(MessageBoxFlag::ERROR, "claude-nes", &e, None);
             }
             ExitCode::FAILURE
         }
@@ -133,7 +142,7 @@ fn desktop(path: Option<&Path>, limit: Option<u64>) -> Result<(), String> {
     let textures = canvas.texture_creator();
     let mut screen = Screen::new(canvas, &textures)?;
     let playback = Playback::open(&sdl)
-        .map_err(|e| eprintln!("SDL audio unavailable: {e}. Using the ROM frame timer."))
+        .map_err(|e| log!("SDL audio unavailable: {e}. Using the ROM frame timer."))
         .ok();
     let mut session = Session::new(playback);
     let mut input = Input::new(&sdl);
@@ -248,7 +257,7 @@ fn event_loop(
         let now = Instant::now();
         if now - state.last_battery_save >= Duration::from_secs(10) {
             if let Err(e) = session.save() {
-                eprintln!("Could not save battery RAM: {e}");
+                log!("Could not save battery RAM: {e}");
             }
             state.last_battery_save = now;
         }
@@ -331,13 +340,17 @@ fn handle_event(
             }
             match key {
                 Scancode::Escape => return Ok(Flow::Quit),
-                Scancode::F1 => println!("{}", input::HELP),
+                Scancode::F1 => {
+                    screen.message_box(MessageBoxFlag::INFORMATION, "Controls (按键说明)", input::HELP);
+                    session.restart_clock();
+                }
                 Scancode::F9 => {
                     screen.toggle_ntsc()?;
                     state.redraw = true;
                 }
                 Scancode::O if input::ctrl(keymod) => {
-                    println!("Drop a .nes or .fds file onto the window to open it.")
+                    screen.set_title("Drop a .nes or .fds file onto the window to open it.")?;
+                    state.notice_until = Instant::now() + Duration::from_secs(2);
                 }
                 Scancode::F11 => screen.toggle_fullscreen()?,
                 Scancode::Return if input::alt(keymod) => screen.toggle_fullscreen()?,

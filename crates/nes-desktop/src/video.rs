@@ -30,7 +30,7 @@ pub fn canvas(sdl: &Sdl) -> Result<WindowCanvas, String> {
     if !unsafe { sdl3::sys::render::SDL_SetRenderVSync(canvas.raw(), 1) } {
         return Err(format!("Could not enable vsync: {}", sdl3::get_error()));
     }
-    eprintln!("SDL video: {} (vsync on)", video.current_video_driver());
+    log!("SDL video: {} (vsync on)", video.current_video_driver());
     Ok(canvas)
 }
 
@@ -181,11 +181,13 @@ impl<'a> Screen<'a> {
     }
 
     pub fn error(&self, title: &str, message: &str) {
-        eprintln!("{title}: {message}");
-        if let Err(e) =
-            show_simple_message_box(MessageBoxFlag::ERROR, title, message, self.canvas.window())
-        {
-            eprintln!("SDL message box: {e}");
+        self.message_box(MessageBoxFlag::ERROR, title, message);
+    }
+
+    pub fn message_box(&self, flag: MessageBoxFlag, title: &str, text: &str) {
+        log!("{title}: {text}");
+        if let Err(e) = show_simple_message_box(flag, title, text, self.canvas.window()) {
+            log!("SDL message box: {e}");
         }
     }
 }

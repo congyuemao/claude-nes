@@ -56,7 +56,7 @@ impl Session {
     }
 
     fn audio_failed(&mut self, error: sdl3::Error) {
-        eprintln!("SDL audio failed: {error}. Using the ROM frame timer.");
+        log!("SDL audio failed: {error}. Using the ROM frame timer.");
         self.playback = None;
         self.next_frame = Instant::now();
     }

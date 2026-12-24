@@ -73,7 +73,7 @@ impl Input {
     pub fn new(sdl: &Sdl) -> Self {
         let subsystem = sdl
             .gamepad()
-            .map_err(|e| eprintln!("SDL gamepads: {e}"))
+            .map_err(|e| log!("SDL gamepads: {e}"))
             .ok();
         let mut input = Self {
             subsystem,
@@ -97,7 +97,7 @@ impl Input {
         let ids = match subsystem.gamepads() {
             Ok(ids) => ids,
             Err(e) => {
-                eprintln!("Enumerating gamepads: {e}");
+                log!("Enumerating gamepads: {e}");
                 return;
             }
         };
@@ -110,7 +110,7 @@ impl Input {
             };
             match subsystem.open(id) {
                 Ok(pad) => *port = Some((id, pad)),
-                Err(e) => eprintln!("Opening gamepad: {e}"),
+                Err(e) => log!("Opening gamepad: {e}"),
             }
         }
     }
