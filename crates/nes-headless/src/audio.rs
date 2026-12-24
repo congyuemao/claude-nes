@@ -36,15 +36,17 @@ fn rms_envelope(samples: &[f32], window: usize) -> Vec<f64> {
 /// three times. Each tone's level is measured as a robust peak-to-peak value
 /// (95th - 5th percentile of its middle 60%), normalised by tone 3, and
 /// compared with levels measured the same way from the hardware recording
-/// shipped with the test (recordings/nes-001.ogg).
+/// shipped with the test (recordings/nes-001.ogg). See docs/sound-levels.md.
 pub fn run_volume_test(path: &Path, frames: u32, reference: &Path) -> TestResult {
     let mut res = TestResult::new(path, "audio-vs-hw");
     res.frames = frames;
-    let refs: Vec<f64> = std::fs::read_to_string(reference)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split('#').next().and_then(|v| v.trim().parse().ok()))
-        .collect();
+    let refs = match read_levels(reference) {
+        Ok(refs) => refs,
+        Err(e) => {
+            res.status = Status::Error(format!("{}: {e}", reference.display()));
+            return res;
+        }
+    };
     let mut nes = match testrom::open(path, false) {
         Ok(nes) => nes,
         Err(e) => {
@@ -86,28 +88,78 @@ pub fn run_volume_test(path: &Path, frames: u32, reference: &Path) -> TestResult
         let pct = |p: f64| v[((v.len() - 1) as f64 * p).round() as usize];
         pct(0.95) - pct(0.05)
     };
-    if segs.len() < 36 || refs.len() < 36 {
+    if segs.len() != 36 {
         res.status = Status::Fail(2);
-        res.text = format!("found {} tone segments (expected 36), {} reference values", segs.len(), refs.len());
+        res.text = format!("found {} tone segments (expected 36)", segs.len());
         return res;
     }
-    let amps: Vec<f64> = segs[..36].iter().map(|&(a, b)| amp(a, b)).collect();
-    let errs: Vec<f64> = (0..36).map(|k| ((amps[k] / amps[2]) / refs[k]).ln().abs()).collect();
-    let mean = |tone: &dyn Fn(usize) -> bool| {
-        let picked: Vec<f64> = (0..36).filter(|&k| tone(k % 12)).map(|k| errs[k]).collect();
-        (picked.iter().sum::<f64>() / picked.len() as f64).exp() - 1.0
-    };
-    let total = mean(&|_| true);
-    res.text = format!(
-        "mean level error vs NES-001 recording {:.1}% (squares {:.1}%, triangle {:.1}%, noise {:.1}%, DMC {:.1}%)",
-        total * 100.0,
-        mean(&|t| t < 8) * 100.0,
-        mean(&|t| t == 8) * 100.0,
-        mean(&|t| t == 9 || t == 10) * 100.0,
-        mean(&|t| t == 11) * 100.0
-    );
-    res.status = if total < 0.06 { Status::Pass } else { Status::Fail(1) };
+    let amps: Vec<f64> = segs.iter().map(|&(a, b)| amp(a, b)).collect();
+    let (good, text) = compare_levels(&amps, &refs);
+    res.text = text;
+    res.status = if good { Status::Pass } else { Status::Fail(1) };
     res
+}
+
+/// One level per line, with comments after `#`.
+fn read_levels(path: &Path) -> Result<Vec<f64>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let values = text.lines().map(|l| l.split('#').next().unwrap_or_default().trim()).filter(|v| !v.is_empty());
+    let levels: Vec<f64> = values.map(|v| v.parse().map_err(|_| format!("bad level {v}"))).collect::<Result<_, _>>()?;
+    match levels.len() {
+        36 if levels.iter().all(|&l| l > 0.0 && l.is_finite()) => Ok(levels),
+        n => Err(format!("{n} levels, expected 36 above zero")),
+    }
+}
+
+/// The 12 tones of each pass, and the channel each belongs to.
+const TONES: [(&str, usize); 12] = [
+    ("square 12%", 0),
+    ("square 25%", 0),
+    ("square 50%", 0),
+    ("square 75%", 0),
+    ("two squares 12%", 0),
+    ("two squares 25%", 0),
+    ("two squares 50%", 0),
+    ("two squares 75%", 0),
+    ("triangle", 1),
+    ("long noise", 2),
+    ("short noise", 3),
+    ("DMC", 4),
+];
+const CHANNELS: [&str; 5] = ["squares", "triangle", "long noise", "short noise", "DMC"];
+const SHORT_NOISE: usize = 3;
+
+/// Compare 36 levels, each relative to tone 3 of its own list. Limits: 6% on
+/// average, 20% for each tone. The short noise only counts for the average: it
+/// repeats one of 353 patterns, whichever the shift register happens to be in,
+/// and these differ by far more.
+fn compare_levels(amps: &[f64], refs: &[f64]) -> (bool, String) {
+    let errors: Vec<f64> = amps.iter().zip(refs).map(|(a, r)| (a / amps[2] / (r / refs[2])).ln()).collect();
+    let percent = |log: f64| (log.exp() - 1.0) * 100.0;
+    let channel = |k: usize| TONES[k % 12].1;
+    let summary = |picked: &dyn Fn(usize) -> bool| {
+        let picked: Vec<usize> = (0..errors.len()).filter(|&k| picked(k)).collect();
+        let mean = picked.iter().map(|&k| errors[k].abs()).sum::<f64>() / picked.len() as f64;
+        let worst = picked.into_iter().max_by(|&a, &b| errors[a].abs().total_cmp(&errors[b].abs())).unwrap_or(0);
+        (percent(mean), percent(errors[worst].abs()), worst)
+    };
+    let (mean, largest, worst) = summary(&|_| true);
+    let (_, limited, _) = summary(&|k| channel(k) != SHORT_NOISE);
+    let mut text = format!(
+        "mean level error vs NES-001 recording {mean:.1}% (limit 6%), largest {largest:.1}% in {} of pass {}, \
+         {limited:.1}% without the short noise (limit 20%); mean/largest:",
+        TONES[worst % 12].0,
+        worst / 12 + 1
+    );
+    for (i, name) in CHANNELS.iter().enumerate() {
+        let (mean, largest, _) = summary(&|k| channel(k) == i);
+        text += &format!(" {name} {mean:.1}/{largest:.1}%{}", if i < 4 { "," } else { "" });
+    }
+    for (pass, errors) in errors.chunks(12).enumerate() {
+        let errors: Vec<String> = errors.iter().map(|&e| format!("{:+.1}", percent(e))).collect();
+        text += &format!("; pass {} %: {}", pass + 1, errors.join(" "));
+    }
+    (mean < 6.0 && limited < 20.0, text)
 }
 
 /// blargg's apu_mixer tests beep, play a channel's tone together with the
@@ -208,4 +260,48 @@ fn wav_file(samples: &[f32], rate: u32) -> Vec<u8> {
         w.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
     }
     w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference() -> Vec<f64> {
+        read_levels(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/volume_reference_nes001.txt")).unwrap()
+    }
+
+    #[test]
+    fn each_tone_must_be_near_the_recording() {
+        let refs = reference();
+        let louder: Vec<f64> = refs.iter().map(|r| r * 0.3).collect();
+        let (good, text) = compare_levels(&louder, &refs);
+        assert!(good && text.contains("recording 0.0%") && text.contains("largest 0.0%"), "{text}");
+        for k in (0..36).filter(|k| k % 12 != 10) {
+            for factor in [0.75, 1.25] {
+                let mut amps = refs.clone();
+                amps[k] *= factor;
+                let (good, text) = compare_levels(&amps, &refs);
+                assert!(!good, "tone {k}: {text}");
+                if k != 2 {
+                    let name = format!("in {} of pass {}", TONES[k % 12].0, k / 12 + 1);
+                    assert!(text.contains(&name) && text.contains("recording 0."), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn small_errors_everywhere_and_missing_levels_fail() {
+        let refs = reference();
+        let amps: Vec<f64> = refs.iter().enumerate().map(|(k, r)| if k == 2 { *r } else { r * 1.065 }).collect();
+        assert!(!compare_levels(&amps, &refs).0);
+        assert!(!compare_levels(&[0.0; 36], &refs).0);
+        assert!(!compare_levels(&[f64::NAN; 36], &refs).0);
+        // One pattern of the short noise or another does not decide alone.
+        let mut amps = refs.clone();
+        amps[22] *= 1.4;
+        assert!(compare_levels(&amps, &refs).0);
+        assert!(read_levels(Path::new("no such file")).is_err());
+        assert!(read_levels(&Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).is_err());
+    }
 }
