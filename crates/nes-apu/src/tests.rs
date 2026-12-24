@@ -1,6 +1,7 @@
 use super::*;
 mod audio;
 mod dma;
+mod rates;
 
 fn advance(apu: &mut Apu, cycles: usize) {
     for _ in 0..cycles {
