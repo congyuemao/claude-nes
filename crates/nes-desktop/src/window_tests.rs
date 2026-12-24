@@ -1,0 +1,898 @@
+//! What becomes of the progress in several windows, crashes and failures.
+//!
+//! Some tests need windows that are processes of their own. They start this
+//! test program again, asking only for [`window_process`], and tell it what to
+//! do line by line. Nothing here depends on how fast anything runs.
+//!
+//! The battery RAM is filled with one number, its "progress". A file that
+//! holds anything else is torn.
+
+use crate::battery::SaveError;
+use crate::files::{self, with_faults, Step};
+use crate::game::{tests::battery_game, Game, SaveKind};
+use crate::session::{OpenError, Session};
+use nes_core::BatteryFit;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+/// Set for processes that play the part of a window: the folder of the game.
+const WINDOW: &str = "CLAUDE_NES_TEST_WINDOW";
+
+fn play(game: &mut Game, progress: u64) {
+    let len = game.nes.battery_ram().unwrap().len();
+    let ram = progress.to_le_bytes().repeat(len / 8);
+    assert_eq!(game.nes.load_battery_ram(&ram), BatteryFit::Exact);
+}
+
+fn progress_in(bytes: &[u8]) -> Option<u64> {
+    let first: [u8; 8] = bytes.get(..8)?.try_into().unwrap();
+    (bytes.len() == 0x2000 && bytes.chunks(8).all(|c| c == first)).then_some(u64::from_le_bytes(first))
+}
+
+fn progress_of(game: &Game) -> u64 {
+    progress_in(game.nes.battery_ram().unwrap()).expect("torn RAM")
+}
+
+fn file(rom: &Path, suffix: &str) -> PathBuf {
+    files::beside(rom, suffix)
+}
+
+/// A file that is not next to the game.
+fn elsewhere(rom: &Path) -> PathBuf {
+    rom.with_file_name("system-temp").join("elsewhere")
+}
+
+/// Write a complete save with `progress`, as an earlier session would have.
+fn existing_save(rom: &Path, progress: u64) {
+    fs::write(file(rom, ".sav"), progress.to_le_bytes().repeat(0x400)).unwrap();
+}
+
+/// The progress in every file next to the game, by the part of the name after
+/// the game's. No file may be torn, empty or temporary.
+fn saves(rom: &Path) -> BTreeMap<String, u64> {
+    let game = rom.file_name().unwrap().to_str().unwrap();
+    let names = fs::read_dir(rom.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+    names
+        .filter(|name| name != game && name != "system-temp")
+        .map(|name| {
+            let suffix = name.strip_prefix(game).unwrap_or_else(|| panic!("left behind: {name}")).to_owned();
+            let bytes = fs::read(rom.with_file_name(&name)).unwrap();
+            (suffix, progress_in(&bytes).unwrap_or_else(|| panic!("torn: {name}, {} bytes", bytes.len())))
+        })
+        .collect()
+}
+
+fn listed(entries: &[(&str, u64)]) -> BTreeMap<String, u64> {
+    entries.iter().map(|&(name, progress)| (name.to_owned(), progress)).collect()
+}
+
+fn temporary_files(folder: &Path) -> usize {
+    fs::read_dir(folder).unwrap().filter(|e| e.as_ref().unwrap().path().extension() == Some("tmp".as_ref())).count()
+}
+
+fn remove(rom: &Path) {
+    fs::remove_dir_all(rom.parent().unwrap()).unwrap();
+}
+
+fn open(rom: &Path) -> Session {
+    let mut session = Session::new(None, None);
+    session.load(rom, false).unwrap();
+    session
+}
+
+fn game(session: &mut Session) -> &mut Game {
+    session.game.as_mut().unwrap()
+}
+
+// ------------------------------------------------------------- real processes
+
+/// A window in a process of its own. Killed when dropped.
+struct Window {
+    process: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl Window {
+    fn open(rom: &Path) -> Self {
+        Self::open_with_temp(rom, "system-temp")
+    }
+
+    /// `temp`: the folder it takes for the system's, where the lock is.
+    fn open_with_temp(rom: &Path, temp: &str) -> Self {
+        let temp = rom.with_file_name(temp);
+        fs::create_dir_all(&temp).unwrap();
+        let mut process = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "window_tests::window_process", "--nocapture"])
+            .env(WINDOW, rom)
+            .envs(["TMP", "TEMP", "TMPDIR"].map(|name| (name, &temp)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = process.stdin.take().unwrap();
+        let output = BufReader::new(process.stdout.take().unwrap());
+        let mut window = Self { process, input, output };
+        assert_eq!(window.reply(), "open");
+        window
+    }
+
+    fn tell(&mut self, command: &str) {
+        writeln!(self.input, "{command}").unwrap();
+    }
+
+    fn reply(&mut self) -> String {
+        let mut line = String::new();
+        while self.output.read_line(&mut line).unwrap() > 0 {
+            // The test program prints lines of its own, and no line ends.
+            if let Some((_, reply)) = line.trim_end().split_once("window: ") {
+                return reply.to_owned();
+            }
+            line.clear();
+        }
+        panic!("the window is gone");
+    }
+
+    fn ask(&mut self, command: &str) -> String {
+        self.tell(command);
+        self.reply()
+    }
+
+    /// End the process as the system would, wherever it is.
+    fn kill(mut self) {
+        self.process.kill().unwrap();
+        self.process.wait().unwrap();
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// Not a test of its own: the other side of [`Window`].
+#[test]
+fn window_process() {
+    let Some(rom) = std::env::var_os(WINDOW).map(PathBuf::from) else { return };
+    let mut session = open(&rom);
+    let answer = |text: &str| {
+        println!("window: {text}");
+        io::stdout().flush().unwrap();
+    };
+    let read = || {
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).unwrap() == 0 {
+            std::process::exit(0); // The test failed and left.
+        }
+        line.trim_end().to_owned()
+    };
+    let report = |session: &mut Session, result: Result<(), String>| match (result, session.messages.pop()) {
+        (Ok(()), None) => "quiet".to_owned(),
+        (Ok(()), Some(message)) => message.title.to_owned(),
+        (Err(e), _) => format!("failed: {e}"),
+    };
+    answer("open");
+    loop {
+        let line = read();
+        let mut words = line.split(' ');
+        let command = words.next().unwrap();
+        let number = words.next().map_or(0, |word| word.parse::<u64>().unwrap());
+        match command {
+            "play" => {
+                play(game(&mut session), number);
+                answer("played");
+            }
+            "autosave" => {
+                session.autosave();
+                answer(&report(&mut session, Ok(())));
+            }
+            "quit" => {
+                let result = session.put_away();
+                answer(&report(&mut session, result));
+                return;
+            }
+            // Stop when a new file is written, or about to get its name.
+            "autosave-until-written" | "autosave-until-rename" => {
+                let rename = command.ends_with("rename");
+                let stop = move |step: Step| {
+                    if matches!(step, Step::Rename) == rename {
+                        answer("stopped");
+                        read();
+                    }
+                    Ok(())
+                };
+                with_faults(stop, || session.autosave());
+                answer(&report(&mut session, Ok(())));
+            }
+            // Save `number` times without looking left or right.
+            "keep-saving" => {
+                let id = progress_of(game(&mut session));
+                for round in 1..=number {
+                    play(game(&mut session), id + round);
+                    session.autosave();
+                }
+                let result = session.put_away();
+                answer(&report(&mut session, result));
+            }
+            // Open the game, play on from what is there and save, again and
+            // again. Report what each save came from and where it went.
+            "keep-opening" => {
+                let id = progress_of(game(&mut session));
+                session.game = None;
+                let mut log = Vec::new();
+                for round in 1..=number {
+                    session.load(&rom, false).unwrap();
+                    let from = progress_of(game(&mut session));
+                    play(game(&mut session), id + round);
+                    session.put_away().unwrap();
+                    let place = if session.messages.pop().is_some() { "copy" } else { "main" };
+                    log.push(format!("{from}>{}>{place}", id + round));
+                }
+                answer(&log.join(","));
+            }
+            // Open the game, play on and import a save, again and again.
+            // Report the progress that every import promised to keep.
+            "keep-importing" => {
+                let id = progress_of(game(&mut session));
+                session.game = None;
+                let import = elsewhere(&rom).with_added_extension(id.to_string());
+                let mut log = Vec::new();
+                for round in 1..=number {
+                    session.load(&rom, false).unwrap();
+                    play(game(&mut session), id + round);
+                    fs::write(&import, (id + 5000 + round).to_le_bytes().repeat(0x400)).unwrap();
+                    if session.import(&import, SaveKind::Battery).is_ok() {
+                        log.push((id + round).to_string());
+                    }
+                }
+                answer(&log.join(","));
+            }
+            _ => panic!("{line}"),
+        }
+    }
+}
+
+const MOVED: &str = "Saved to another file (已存到另一个文件)";
+const NOT_YET: &str = "Not saved yet (还没能存档)";
+
+#[test]
+fn two_windows_keep_both_games_in_any_order() {
+    for existing in [false, true] {
+        for second_quits_first in [false, true] {
+            for autosave in [false, true] {
+                let rom = battery_game("two-windows");
+                if existing {
+                    existing_save(&rom, 100);
+                }
+                let mut a = Window::open(&rom);
+                let mut b = Window::open(&rom);
+                a.ask("play 1");
+                b.ask("play 2");
+                if autosave {
+                    assert_eq!(a.ask("autosave"), "quiet");
+                    assert_eq!(saves(&rom), listed(&[(".sav", 1)]));
+                    assert_eq!(b.ask("autosave"), MOVED);
+                    assert_eq!(saves(&rom), listed(&[(".sav", 1), (" (copy 1).sav", 2)]));
+                    a.ask("play 3");
+                    b.ask("play 4");
+                    assert_eq!(b.ask("autosave"), "quiet");
+                    a.ask("play 5");
+                }
+                let (first, second) = if second_quits_first { (&mut b, &mut a) } else { (&mut a, &mut b) };
+                let results = [first.ask("quit"), second.ask("quit")];
+                let expected = match (autosave, second_quits_first) {
+                    // The first to save gets the usual file.
+                    (true, _) => listed(&[(".sav", 5), (" (copy 1).sav", 4)]),
+                    (false, false) => listed(&[(".sav", 1), (" (copy 1).sav", 2)]),
+                    (false, true) => listed(&[(".sav", 2), (" (copy 1).sav", 1)]),
+                };
+                assert_eq!(saves(&rom), expected);
+                assert_eq!(results, if autosave { ["quiet", "quiet"] } else { ["quiet", MOVED] });
+                remove(&rom);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_window_that_did_nothing_changes_nothing() {
+    let rom = battery_game("idle-window");
+    existing_save(&rom, 100);
+    let mut idle = Window::open(&rom);
+    let mut busy = Window::open(&rom);
+    busy.ask("play 1");
+    assert_eq!(busy.ask("quit"), "quiet");
+    assert_eq!(idle.ask("autosave"), "quiet");
+    assert_eq!(idle.ask("quit"), "quiet");
+    assert_eq!(saves(&rom), listed(&[(".sav", 1)]));
+    remove(&rom);
+}
+
+#[test]
+fn many_windows_saving_at_once_lose_nothing() {
+    let rom = battery_game("saving-at-once");
+    let ids = [10_000, 20_000, 30_000, 40_000];
+    let mut windows = ids.map(|_| Window::open(&rom));
+    for (window, id) in windows.iter_mut().zip(ids) {
+        window.ask(&format!("play {id}"));
+    }
+    windows.iter_mut().for_each(|window| window.tell("keep-saving 40"));
+    for window in &mut windows {
+        window.reply();
+    }
+    let found = saves(&rom);
+    for id in ids {
+        assert!(found.values().any(|&progress| progress == id + 40), "{id} is missing from {found:?}");
+    }
+    remove(&rom);
+}
+
+#[test]
+fn many_windows_opening_and_saving_never_replace_what_they_did_not_see() {
+    let rom = battery_game("opening-at-once");
+    existing_save(&rom, 1);
+    let ids = [10_000, 20_000, 30_000, 40_000];
+    let mut windows = ids.map(|_| Window::open(&rom));
+    for (window, id) in windows.iter_mut().zip(ids) {
+        window.ask(&format!("play {id}"));
+    }
+    windows.iter_mut().for_each(|window| window.tell("keep-opening 40"));
+    let log: Vec<String> =
+        windows.iter_mut().flat_map(|window| window.reply().split(',').map(str::to_owned).collect::<Vec<_>>()).collect();
+    assert_eq!(log.len(), ids.len() * 40);
+    let mut found = saves(&rom);
+    let last = found.remove(".sav").unwrap();
+    // Follow the usual file from the first save to the last one. If a window
+    // had replaced something it never saw, two saves would come from one.
+    let mut next = BTreeMap::new();
+    let mut copies = Vec::new();
+    for entry in &log {
+        let [from, to, place] = entry.split('>').collect::<Vec<_>>().try_into().unwrap();
+        let (from, to) = (from.parse::<u64>().unwrap(), to.parse::<u64>().unwrap());
+        if place == "main" {
+            assert_eq!(next.insert(from, to), None, "two saves replaced {from}");
+        } else {
+            copies.push(to);
+        }
+    }
+    let (mut at, mut steps) = (1, 0);
+    while let Some(&to) = next.get(&at) {
+        (at, steps) = (to, steps + 1);
+    }
+    assert_eq!((at, steps), (last, next.len()));
+    let mut kept: Vec<u64> = found.into_values().collect();
+    kept.sort();
+    copies.sort();
+    assert_eq!(kept, copies);
+    remove(&rom);
+}
+
+#[test]
+fn many_windows_importing_at_once_keep_every_backup() {
+    let rom = battery_game("importing-at-once");
+    let ids = [10_000, 20_000, 30_000];
+    let mut windows = ids.map(|_| Window::open(&rom));
+    for (window, id) in windows.iter_mut().zip(ids) {
+        window.ask(&format!("play {id}"));
+    }
+    windows.iter_mut().for_each(|window| window.tell("keep-importing 10"));
+    let replies = windows.each_mut().map(Window::reply);
+    let found: Vec<u64> = saves(&rom).into_values().collect();
+    let promised: Vec<u64> = replies.iter().flat_map(|log| log.split(',')).map(|p| p.parse().unwrap()).collect();
+    assert!(!promised.is_empty());
+    for progress in promised {
+        assert!(found.contains(&progress), "{progress} is missing from {found:?}");
+    }
+    remove(&rom);
+}
+
+#[test]
+fn a_window_waits_for_its_turn_and_gives_up_in_time() {
+    let rom = battery_game("turns");
+    existing_save(&rom, 100);
+    let mut a = Window::open(&rom);
+    let mut b = Window::open(&rom);
+    let mut c = Window::open(&rom);
+    a.ask("play 1");
+    b.ask("play 2");
+    c.ask("play 3");
+    // `a` has looked at the file and is about to replace it.
+    assert_eq!(a.ask("autosave-until-rename"), "stopped");
+    assert_eq!(b.ask("autosave"), NOT_YET);
+    assert_eq!(b.ask("autosave"), "quiet", "once is enough");
+    assert_eq!(fs::read(file(&rom, ".sav")).unwrap()[0], 100);
+    // Leaving does not wait forever, and does not lose anything either.
+    assert_eq!(c.ask("quit"), MOVED);
+    assert_eq!(a.ask("go on"), "quiet");
+    assert_eq!(b.ask("autosave"), MOVED);
+    assert_eq!(a.ask("quit"), "quiet");
+    assert_eq!(b.ask("quit"), "quiet");
+    assert_eq!(saves(&rom), listed(&[(".sav", 1), (" (copy 1).sav", 3), (" (copy 2).sav", 2)]));
+    remove(&rom);
+}
+
+#[test]
+fn a_killed_window_leaves_the_old_save_and_no_files() {
+    for stop in ["autosave-until-written", "autosave-until-rename"] {
+        let rom = battery_game("killed");
+        let folder = rom.parent().unwrap();
+        existing_save(&rom, 100);
+        let mut a = Window::open(&rom);
+        a.ask("play 1");
+        assert_eq!(a.ask(stop), "stopped");
+        assert_eq!(temporary_files(folder), 1);
+        if stop == "autosave-until-written" {
+            // A window that does not share the lock (another user's, or on
+            // another computer) must not delete the file while it is written.
+            drop(Window::open_with_temp(&rom, "system-temp/other"));
+            assert_eq!(temporary_files(folder), 1);
+        }
+        a.kill();
+        assert_eq!(temporary_files(folder), 1);
+        let mut b = Window::open(&rom);
+        assert_eq!(saves(&rom), listed(&[(".sav", 100)]));
+        b.ask("play 2");
+        assert_eq!(b.ask("quit"), "quiet");
+        assert_eq!(saves(&rom), listed(&[(".sav", 2)]));
+        remove(&rom);
+    }
+}
+
+// ------------------------------------------------------------------- failures
+
+/// Let step number `at` go wrong with `fault`, and count the steps.
+fn fail_at(at: usize, fault: impl Fn(Step) -> io::Result<()> + 'static) -> impl FnMut(Step) -> io::Result<()> {
+    let mut count = 0;
+    move |step| {
+        count += 1;
+        if count == at {
+            fault(step)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Half of the file is on the disk, then the disk is full. Or the new file
+/// does not get its name.
+fn break_step(step: Step) -> io::Result<()> {
+    match step {
+        Step::Written(file) => {
+            file.set_len(file.metadata()?.len() / 2)?;
+            Err(ErrorKind::StorageFull.into())
+        }
+        Step::Rename => Err(ErrorKind::PermissionDenied.into()),
+    }
+}
+
+#[test]
+fn a_failing_autosave_is_reported_once_until_it_works_again() {
+    let rom = battery_game("report-once");
+    let mut session = open(&rom);
+    play(game(&mut session), 1);
+    let full = |_: Step| Err(ErrorKind::StorageFull.into());
+    let mut autosave = |fault: bool| {
+        if fault {
+            with_faults(full, || session.autosave());
+        } else {
+            session.autosave();
+        }
+        let titles: Vec<_> = session.messages.drain(..).map(|m| m.title).collect();
+        // Every save has something to write.
+        let next = progress_of(game(&mut session)) + 1;
+        play(game(&mut session), next);
+        titles
+    };
+    assert_eq!(autosave(true), [NOT_YET]);
+    for _ in 0..3 {
+        assert!(autosave(true).is_empty());
+    }
+    assert!(saves(&rom).is_empty());
+    assert!(autosave(false).is_empty());
+    assert_eq!(saves(&rom), listed(&[(".sav", 5)]));
+    assert_eq!(autosave(true), [NOT_YET]);
+    // Another game has not been reported yet.
+    session.load(&rom, false).unwrap();
+    play(game(&mut session), 9);
+    with_faults(full, || session.autosave());
+    assert_eq!(session.messages.len(), 1);
+    remove(&rom);
+}
+
+#[test]
+fn a_game_that_cannot_be_saved_stays_until_the_player_gives_it_up() {
+    let rom = battery_game("cannot-save");
+    let other = elsewhere(&rom);
+    fs::copy(&rom, &other).unwrap();
+    let mut session = open(&rom);
+    play(game(&mut session), 1);
+    let full = |_: Step| Err(ErrorKind::StorageFull.into());
+    with_faults(full, || {
+        assert!(session.put_away().is_err());
+        assert!(matches!(session.load(&other, false), Err(OpenError::Unsaved(_))));
+        assert_eq!(progress_of(game(&mut session)), 1);
+        session.load(&other, true).unwrap();
+        assert_eq!(game(&mut session).name, "elsewhere");
+    });
+    assert!(saves(&rom).is_empty());
+    remove(&rom);
+}
+
+// ------------------------------------------------------ files that get in the way
+
+#[test]
+fn a_save_file_that_cannot_be_replaced_leads_to_a_copy() {
+    let rom = battery_game("blocked");
+    let mut session = open(&rom);
+    play(game(&mut session), 1);
+    let blocker = file(&rom, ".sav");
+    fs::create_dir(&blocker).unwrap();
+    session.autosave();
+    assert_eq!(session.messages.pop().unwrap().title, NOT_YET);
+    session.put_away().unwrap();
+    let message = session.messages.pop().unwrap();
+    assert_eq!(message.title, MOVED);
+    assert!(message.text.contains("test.nes (copy 1).sav"), "{}", message.text);
+    // The window goes on in the copy.
+    play(game(&mut session), 2);
+    session.put_away().unwrap();
+    assert!(session.messages.is_empty());
+    // A game is not opened without its save if the save is only unreadable.
+    let error = session.load(&rom, false).unwrap_err();
+    assert!(matches!(&error, OpenError::Game(e) if e.contains("folder")), "{error:?}");
+    assert_eq!(progress_of(game(&mut session)), 2);
+    fs::remove_dir(&blocker).unwrap();
+    assert_eq!(saves(&rom), listed(&[(" (copy 1).sav", 2)]));
+    remove(&rom);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_save_file_stays() {
+    let rom = battery_game("read-only-file");
+    existing_save(&rom, 100);
+    let save = file(&rom, ".sav");
+    let writable = fs::metadata(&save).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&save, read_only).unwrap();
+    let mut session = open(&rom);
+    play(game(&mut session), 1);
+    session.autosave();
+    assert_eq!(session.messages.pop().unwrap().title, NOT_YET);
+    session.put_away().unwrap();
+    assert_eq!(session.messages.pop().unwrap().title, MOVED);
+    assert_eq!(saves(&rom), listed(&[(".sav", 100), (" (copy 1).sav", 1)]));
+    fs::set_permissions(&save, writable).unwrap();
+    remove(&rom);
+}
+
+#[cfg(unix)]
+#[test]
+fn progress_from_a_read_only_folder_goes_to_the_spare_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let rom = battery_game("read-only-folder");
+    let spare = battery_game("read-only-folder-spare");
+    existing_save(&rom, 100);
+    let folder = rom.parent().unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+    // The superuser may write everywhere.
+    if fs::write(folder.join("probe"), "").is_err() {
+        let mut session = Session::new(None, Some(spare.parent().unwrap().to_owned()));
+        session.load(&rom, false).unwrap();
+        play(game(&mut session), 1);
+        session.autosave();
+        assert_eq!(session.messages.pop().unwrap().title, NOT_YET);
+        session.put_away().unwrap();
+        assert_eq!(session.messages.pop().unwrap().title, MOVED);
+        assert_eq!(saves(&spare), listed(&[(" (copy 1).sav", 1)]));
+        assert_eq!(saves(&rom), listed(&[(".sav", 100)]));
+    }
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    remove(&rom);
+    remove(&spare);
+}
+
+#[test]
+fn progress_survives_a_folder_that_is_gone() {
+    // As if the game were on a drive that has been unplugged.
+    let rom = battery_game("unplugged");
+    let spare = battery_game("unplugged-spare");
+    let mut session = Session::new(None, Some(spare.parent().unwrap().to_owned()));
+    session.load(&rom, false).unwrap();
+    play(game(&mut session), 1);
+    remove(&rom);
+    session.autosave();
+    assert_eq!(session.messages.pop().unwrap().title, NOT_YET);
+    session.put_away().unwrap();
+    assert_eq!(session.messages.pop().unwrap().title, MOVED);
+    assert_eq!(saves(&spare), listed(&[(" (copy 1).sav", 1)]));
+    remove(&spare);
+}
+
+#[test]
+fn leftovers_with_this_process_id_do_not_stop_a_save() {
+    let rom = battery_game("same-id");
+    let mut session = open(&rom);
+    let ours = |number| rom.with_file_name(format!("claude-nes-{}-{number}.tmp", std::process::id()));
+    let others = ["claude-nes-1.tmp", "claude-nes--1.tmp", "claude-nes-1-1.tmp.txt", "my claude-nes-1-1.tmp"];
+    for name in others {
+        fs::write(rom.with_file_name(name), "not ours").unwrap();
+    }
+    for number in 0..3 {
+        fs::write(ours(number), "half").unwrap();
+    }
+    play(game(&mut session), 1);
+    session.autosave();
+    assert!(session.messages.is_empty(), "{:?}", session.messages);
+    assert_eq!(fs::read(file(&rom, ".sav")).unwrap()[0], 1);
+    assert_eq!(temporary_files(rom.parent().unwrap()), 3 + 3);
+    session.load(&rom, false).unwrap();
+    assert_eq!(temporary_files(rom.parent().unwrap()), 3);
+    for name in others {
+        assert_eq!(fs::read(rom.with_file_name(name)).unwrap(), b"not ours");
+    }
+    remove(&rom);
+}
+
+#[test]
+fn a_long_name_does_not_cost_progress() {
+    // Names can have 255 bytes or, on Windows and macOS, 255 characters. The
+    // .sav has room next to some of these games and not next to others.
+    for (letter, len) in [("a", 236), ("a", 247), ("a", 249), ("存", 80), ("存", 83)] {
+        let short = battery_game("long-name");
+        let rom = short.with_file_name(format!("{}.nes", letter.repeat(len)));
+        fs::rename(&short, &rom).unwrap();
+        let mut session = open(&rom);
+        play(game(&mut session), 1);
+        session.autosave();
+        if (len + 8) * letter.len() <= 255 {
+            assert!(session.messages.is_empty(), "{:?}", session.messages);
+            let mut other = open(&rom);
+            fs::write(Path::new(&file(&rom, ".sav")), 3u64.to_le_bytes().repeat(0x400)).ok();
+            play(game(&mut other), 2);
+            other.autosave();
+        }
+        play(game(&mut session), 4);
+        session.put_away().unwrap();
+        let found: Vec<_> = fs::read_dir(rom.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|path| SaveKind::from_path(path) == Some(SaveKind::Battery))
+            .map(|path| progress_in(&fs::read(path).unwrap()).unwrap())
+            .collect();
+        assert!(found.contains(&4), "{len}: {found:?}");
+        assert_eq!(temporary_files(rom.parent().unwrap()), 0);
+        remove(&rom);
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_name_that_is_not_unicode_works() {
+    #[cfg(windows)]
+    let name = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0xd800, 0x2e, 0x6e, 0x65, 0x73]);
+    #[cfg(unix)]
+    let name = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"\xff.nes".to_vec());
+    let rom = battery_game("not-unicode").with_file_name(name);
+    fs::rename(rom.with_file_name("test.nes"), &rom).unwrap();
+    let (mut a, mut b) = (open(&rom), open(&rom));
+    play(game(&mut a), 1);
+    play(game(&mut b), 2);
+    a.put_away().unwrap();
+    b.put_away().unwrap();
+    assert_eq!(progress_of(game(&mut open(&rom))), 1);
+    assert_eq!(progress_in(&fs::read(file(&rom, " (copy 1).sav")).unwrap()), Some(2));
+    remove(&rom);
+}
+
+#[test]
+fn other_paths_to_the_same_game_are_the_same_game() {
+    let rom = battery_game("other-paths");
+    let folder = rom.parent().unwrap();
+    let dotted = folder.join(".").join("..").join(folder.file_name().unwrap()).join("test.nes");
+    let mut paths = vec![dotted];
+    // Upper and lower case, where the file system does not care.
+    paths.extend(Some(rom.with_file_name("TEST.NES")).filter(|path| path.exists()));
+    // Links need special rights on Windows.
+    let link = folder.with_added_extension("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(folder, &link).unwrap();
+    #[cfg(windows)]
+    let _ = std::os::windows::fs::symlink_dir(folder, &link);
+    paths.extend(Some(link.join("test.nes")).filter(|path| path.exists()));
+    for path in paths {
+        let (mut a, mut b) = (open(&rom), open(&path));
+        play(game(&mut a), 1);
+        play(game(&mut b), 2);
+        a.put_away().unwrap();
+        b.put_away().unwrap();
+        let found: Vec<u64> = fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| SaveKind::from_path(p).is_some())
+            .map(|p| progress_in(&fs::read(&p).unwrap()).unwrap())
+            .collect();
+        assert!(found.len() == 2 && found.contains(&1) && found.contains(&2), "{}: {found:?}", path.display());
+        for entry in fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+            if SaveKind::from_path(&entry).is_some() {
+                fs::remove_file(entry).unwrap();
+            }
+        }
+    }
+    #[cfg(unix)]
+    fs::remove_file(&link).unwrap();
+    #[cfg(windows)]
+    let _ = fs::remove_dir(&link);
+    remove(&rom);
+}
+
+#[test]
+fn a_save_file_that_is_a_link_stays_one() {
+    let rom = battery_game("linked-save");
+    let elsewhere = battery_game("linked-save-target");
+    existing_save(&elsewhere, 100);
+    let (link, target) = (file(&rom, ".sav"), file(&elsewhere, ".sav"));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+        println!("not checked: this user may not make links");
+        remove(&rom);
+        remove(&elsewhere);
+        return;
+    }
+    let mut session = open(&rom);
+    assert_eq!(progress_of(game(&mut session)), 100);
+    play(game(&mut session), 1);
+    session.put_away().unwrap();
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(saves(&elsewhere), listed(&[(".sav", 1)]));
+    assert_eq!(saves(&rom), listed(&[(".sav", 1)]));
+    remove(&rom);
+    remove(&elsewhere);
+}
+
+// ---------------------------------------------------- imports, states and games
+
+#[test]
+fn an_import_in_a_window_with_a_copy_keeps_every_side() {
+    let rom = battery_game("import-conflict");
+    let (mut a, mut b) = (open(&rom), open(&rom));
+    play(game(&mut a), 1);
+    a.autosave();
+    play(game(&mut b), 2);
+    b.autosave();
+    assert_eq!(b.messages.pop().unwrap().title, MOVED);
+    play(game(&mut b), 3);
+    // Dropping the copy on its own window makes it the game's save.
+    b.import(&file(&rom, " (copy 1).sav"), SaveKind::Battery).unwrap();
+    assert!(b.messages.is_empty());
+    assert_eq!(progress_of(game(&mut b)), 2);
+    assert_eq!(saves(&rom), listed(&[(".sav", 2), (".sav.bak", 1), (" (copy 1).sav", 3)]));
+    // It continues there, and the other window now has the copy.
+    play(game(&mut b), 4);
+    b.autosave();
+    play(game(&mut a), 5);
+    a.autosave();
+    assert_eq!(a.messages.pop().unwrap().title, MOVED);
+    let expected = [(".sav", 4), (".sav.bak", 1), (" (copy 1).sav", 3), (" (copy 2).sav", 5)];
+    assert_eq!(saves(&rom), listed(&expected));
+    remove(&rom);
+}
+
+#[test]
+fn an_import_that_meets_another_windows_save_keeps_every_side() {
+    let rom = battery_game("import-first-conflict");
+    let (mut a, mut b) = (open(&rom), open(&rom));
+    let import = elsewhere(&rom);
+    fs::write(&import, 9u64.to_le_bytes().repeat(0x400)).unwrap();
+    play(game(&mut a), 1);
+    a.autosave();
+    play(game(&mut b), 2);
+    b.import(&import, SaveKind::Battery).unwrap();
+    assert_eq!(b.messages.pop().unwrap().title, MOVED);
+    assert_eq!(saves(&rom), listed(&[(".sav", 9), (".sav.bak", 1), (" (copy 1).sav", 2)]));
+    remove(&rom);
+}
+
+#[test]
+fn a_failed_import_changes_nothing_in_the_game() {
+    let rom = battery_game("import-fails");
+    existing_save(&rom, 100);
+    let mut session = open(&rom);
+    let import = elsewhere(&rom);
+    fs::write(&import, 9u64.to_le_bytes().repeat(0x400)).unwrap();
+    let full = |_: Step| Err(ErrorKind::StorageFull.into());
+    with_faults(full, || session.import(&import, SaveKind::Battery).unwrap_err());
+    assert_eq!(progress_of(game(&mut session)), 100);
+    assert_eq!(saves(&rom), listed(&[(".sav", 100)]));
+    // The progress moves to a copy, and only then something goes wrong: the
+    // player hears of both. (A new file is one step, and its name another.)
+    existing_save(&rom, 101);
+    play(game(&mut session), 1);
+    let error = with_faults(fail_at(3, break_step), || session.import(&import, SaveKind::Battery).unwrap_err());
+    assert!(error.contains("(copy 1).sav") && error.contains(".sav.bak: "), "{error}");
+    assert_eq!(progress_of(game(&mut session)), 1);
+    assert_eq!(saves(&rom), listed(&[(".sav", 101), (" (copy 1).sav", 1)]));
+    remove(&rom);
+}
+
+#[test]
+fn backups_with_the_same_name_do_not_replace_each_other() {
+    // Another program creates the next free name at the last moment.
+    let rom = battery_game("backup-race");
+    fs::write(file(&rom, ".sav"), 100u64.to_le_bytes().repeat(0x800)).unwrap();
+    let mut session = open(&rom);
+    play(game(&mut session), 1);
+    let backup = file(&rom, ".sav.bak");
+    let other = backup.clone();
+    let meanwhile = move |step: Step| {
+        if matches!(step, Step::Written(_)) && !other.exists() {
+            fs::write(&other, 77u64.to_le_bytes().repeat(0x400)).unwrap();
+        }
+        Ok(())
+    };
+    with_faults(meanwhile, || session.autosave());
+    assert!(session.messages.is_empty(), "{:?}", session.messages);
+    assert_eq!(progress_in(&fs::read(&backup).unwrap()), Some(77));
+    assert_eq!(fs::read(file(&rom, ".sav.bak2")).unwrap().len(), 0x4000);
+    assert_eq!(fs::read(file(&rom, ".sav")).unwrap()[0], 1);
+    remove(&rom);
+}
+
+#[test]
+fn opening_a_game_saves_the_one_before_it() {
+    let rom = battery_game("next-game");
+    let mut session = open(&rom);
+    // The same game again, as when it is dropped onto its own window.
+    play(game(&mut session), 1);
+    session.load(&rom, false).unwrap();
+    assert_eq!(progress_of(game(&mut session)), 1);
+    // One that does not open: the old one goes on, and is safe already.
+    let bad = elsewhere(&rom);
+    fs::write(&bad, "not a game").unwrap();
+    play(game(&mut session), 2);
+    assert!(matches!(session.load(&bad, false), Err(OpenError::Game(_))));
+    assert_eq!(progress_of(game(&mut session)), 2);
+    assert_eq!(saves(&rom), listed(&[(".sav", 2)]));
+    assert!(session.messages.is_empty());
+    // The save changed behind its back: the window has a copy, and the game
+    // opens with the other save.
+    existing_save(&rom, 100);
+    play(game(&mut session), 3);
+    session.load(&rom, false).unwrap();
+    assert_eq!(session.messages.pop().unwrap().title, MOVED);
+    assert_eq!(progress_of(game(&mut session)), 100);
+    assert_eq!(saves(&rom), listed(&[(".sav", 100), (" (copy 1).sav", 3)]));
+    remove(&rom);
+}
+
+#[test]
+fn a_conflict_is_an_error_once() {
+    let rom = battery_game("conflict-once");
+    let (mut a, mut b) = (Game::load(&rom).unwrap(), Game::load(&rom).unwrap());
+    play(&mut a, 1);
+    play(&mut b, 1);
+    a.save().unwrap();
+    b.save().expect("the same progress is no conflict");
+    play(&mut a, 2);
+    a.save().unwrap();
+    play(&mut b, 3);
+    let Err(SaveError::Moved { file: left_alone, copy }) = b.save() else { panic!() };
+    assert_eq!((left_alone, &copy), (file(&rom, ".sav"), &file(&rom, " (copy 1).sav")));
+    b.save().unwrap();
+    assert_eq!(progress_of(&b), 3);
+    // Deleted by the player: written again.
+    fs::remove_file(file(&rom, ".sav")).unwrap();
+    play(&mut a, 4);
+    a.save().unwrap();
+    assert_eq!(saves(&rom), listed(&[(".sav", 4), (" (copy 1).sav", 3)]));
+    remove(&rom);
+}

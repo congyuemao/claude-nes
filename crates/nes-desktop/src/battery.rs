@@ -1,0 +1,184 @@
+//! What the game itself saves, and the file it is kept in.
+//!
+//! A window only replaces contents it knows: what it read, or wrote itself.
+//! Anything else belongs to another window (or a sync tool, or the player) and
+//! stays, and this window goes on in a file of its own.
+
+use crate::files::{self, beside, Guard};
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Debug)]
+pub enum SaveError {
+    /// The progress is safe in the new file `copy`, where this window keeps
+    /// saving from now on. `file` has something else in it and was left alone.
+    Moved { file: PathBuf, copy: PathBuf },
+    /// Nothing was written.
+    Failed(String),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Moved { file, copy } => write!(
+                f,
+                "Another window or program changed\n{file}\nso it was left alone, and this window now saves to\n{copy}\n\
+                 Nothing is lost. To go on from this window's progress another time, open the game and drop \
+                 that file onto the window.\n\n\
+                 另一个窗口或程序改过原来的存档，所以没有动它，这个窗口的进度改存到上面第二个文件。\
+                 两份进度都在。以后想接着玩这一份，打开游戏后把那个文件拖进窗口即可。",
+                file = file.display(),
+                copy = copy.display()
+            ),
+            Self::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+fn failed(path: &Path) -> impl Fn(io::Error) -> SaveError + '_ {
+    move |e| SaveError::Failed(format!("{}: {e}", path.display()))
+}
+
+/// The save of the game in one window.
+pub struct Battery {
+    rom: PathBuf,
+    /// Where this window saves: next to the game, or the copy it moved to.
+    path: PathBuf,
+    /// The bytes of that file when this window last read or wrote it.
+    known: Option<Vec<u8>>,
+    /// The game's RAM at that moment. The two differ for a file of another size.
+    clean: Vec<u8>,
+    /// The file did not fit the game: keep it before the first write.
+    misfit: bool,
+    /// Where to put a copy if the game's own folder cannot be written.
+    pub spare_folder: Option<PathBuf>,
+}
+
+impl Battery {
+    /// The file that belongs to a game.
+    pub fn path_for(rom: &Path) -> PathBuf {
+        rom.with_added_extension("sav")
+    }
+
+    /// `known` was read from the game's file, and `ram` is what the game made of it.
+    pub fn new(rom: &Path, known: Option<Vec<u8>>, ram: &[u8], misfit: bool) -> Self {
+        Self {
+            rom: rom.to_owned(),
+            path: Self::path_for(rom),
+            known,
+            clean: ram.to_vec(),
+            misfit,
+            spare_folder: None,
+        }
+    }
+
+    pub fn save(&mut self, ram: &[u8], wait: Duration) -> Result<(), SaveError> {
+        // Until the game changes something there is nothing to write.
+        if self.clean == ram {
+            return Ok(());
+        }
+        let turn = files::lock(wait).map_err(SaveError::Failed)?;
+        self.save_in_turn(ram, &turn)
+    }
+
+    fn save_in_turn(&mut self, ram: &[u8], turn: &Guard) -> Result<(), SaveError> {
+        if self.clean == ram {
+            return Ok(());
+        }
+        let found = files::read(&self.path).map_err(failed(&self.path))?;
+        if found.as_deref() != Some(ram) {
+            if found.is_some() && found != self.known {
+                let file = self.path.clone();
+                let copy = self.save_copy_in_turn(ram, turn)?;
+                return Err(SaveError::Moved { file, copy });
+            }
+            if let (true, Some(old)) = (self.misfit, &found) {
+                self.back_up(old, turn)?;
+            }
+            files::replace(&self.path, ram, turn).map_err(failed(&self.path))?;
+        }
+        self.wrote(ram);
+        Ok(())
+    }
+
+    fn wrote(&mut self, ram: &[u8]) {
+        self.known = Some(ram.to_vec());
+        self.clean = ram.to_vec();
+        self.misfit = false;
+    }
+
+    /// Save to a new file and stay there. The last resort when the usual file
+    /// cannot be written, so this does not depend on having the turn.
+    pub fn save_copy(&mut self, ram: &[u8]) -> Result<PathBuf, SaveError> {
+        let turn = files::lock(files::QUICK).unwrap_or(Guard::none());
+        self.save_copy_in_turn(ram, &turn)
+    }
+
+    fn save_copy_in_turn(&mut self, ram: &[u8], turn: &Guard) -> Result<PathBuf, SaveError> {
+        let create = |game: &Path| {
+            files::create((1..).map(|n| beside(game, &format!(" (copy {n}).sav"))), ram, turn)
+                .map_err(failed(&beside(game, " (copy 1).sav")))
+        };
+        let copy = create(&self.rom).or_else(|e| match (&self.spare_folder, self.rom.file_name()) {
+            (Some(folder), Some(name)) => create(&folder.join(name)),
+            _ => Err(e),
+        })?;
+        self.path = copy.clone();
+        self.wrote(ram);
+        Ok(copy)
+    }
+
+    /// Make `imported` the game's save. Both the file it replaces and `ram`,
+    /// the progress in this window, are kept. Returns the copy if the progress
+    /// had to move to one.
+    pub fn import(&mut self, ram: &[u8], imported: &[u8]) -> Result<Option<SaveError>, SaveError> {
+        let turn = files::lock(files::PATIENT).map_err(SaveError::Failed)?;
+        let moved = match self.save_in_turn(ram, &turn) {
+            Ok(()) => None,
+            Err(e @ SaveError::Moved { .. }) => Some(e),
+            Err(e) => return Err(e),
+        };
+        match (self.install(imported, &turn), moved) {
+            (Ok(()), moved) => Ok(moved),
+            (Err(e), None) => Err(e),
+            // Without the import, the player still has to know about the copy.
+            (Err(e), Some(moved)) => Err(SaveError::Failed(format!("{e}\n\n{moved}"))),
+        }
+    }
+
+    /// The player chose this save for the game, so it goes where the game
+    /// looks for it next time, even if this window had moved to a copy.
+    fn install(&mut self, imported: &[u8], turn: &Guard) -> Result<(), SaveError> {
+        let path = Self::path_for(&self.rom);
+        if let Some(old) = files::read(&path).map_err(failed(&path))?.filter(|old| old != imported) {
+            self.back_up(&old, turn)?;
+        }
+        files::replace(&path, imported, turn).map_err(failed(&path))?;
+        self.path = path;
+        self.wrote(imported);
+        Ok(())
+    }
+
+    /// Keep the contents of the game's file as `.sav.bak`, or as `.sav.bak2`,
+    /// `.sav.bak3`, ... if there are other backups already: each may be the
+    /// only copy of something.
+    fn back_up(&self, bytes: &[u8], turn: &Guard) -> Result<(), SaveError> {
+        let name = |n: usize| match n {
+            1 => beside(&self.rom, ".sav.bak"),
+            _ => beside(&self.rom, &format!(".sav.bak{n}")),
+        };
+        for path in (1..).map(name) {
+            match files::read(&path) {
+                Ok(Some(old)) if old == bytes => return Ok(()),
+                Ok(None) => break,
+                _ => {}
+            }
+        }
+        files::create((1..).map(name), bytes, turn).map_err(failed(&name(1)))?;
+        Ok(())
+    }
+}

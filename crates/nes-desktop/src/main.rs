@@ -15,20 +15,26 @@ macro_rules! log {
 }
 
 mod audio;
+mod battery;
+mod files;
 mod game;
 mod input;
 mod session;
 mod video;
+#[cfg(test)]
+mod window_tests;
 
 use audio::Playback;
 use game::SaveKind;
 use input::Input;
 use nes_core::{InputDevice, Nes};
 use sdl3::event::{Event, WindowEvent};
+use sdl3::filesystem::{get_user_folder, Folder};
 use sdl3::keyboard::Scancode;
 use sdl3::messagebox::MessageBoxFlag;
-use session::Session;
+use session::{OpenError, Session};
 use std::ffi::OsStr;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -141,38 +147,58 @@ fn desktop(path: Option<&Path>, limit: Option<u64>) -> Result<(), String> {
     let canvas = video::canvas(&sdl)?;
     let textures = canvas.texture_creator();
     let mut screen = Screen::new(canvas, &textures)?;
+    screen.unattended = limit.is_some();
     let playback = Playback::open(&sdl)
         .map_err(|e| log!("SDL audio unavailable: {e}. Using the ROM frame timer."))
         .ok();
-    let mut session = Session::new(playback);
+    // Easy to find for the player, and it exists already.
+    let documents = get_user_folder(Folder::DOCUMENTS).ok().map(Path::to_owned);
+    let mut session = Session::new(playback, documents);
     let mut input = Input::new(&sdl);
     let mut events = sdl.event_pump().map_err(|e| e.to_string())?;
 
     if let Some(path) = path {
-        match session.load(path) {
-            Ok(()) => warn_about_save(&screen, &session),
-            Err(e) if limit.is_some() => return Err(e),
-            Err(e) => screen.error("Could not open ROM", &e),
-        }
+        open_game(path, &screen, &mut session)?;
     }
-    let result = event_loop(&mut screen, &mut session, &mut input, &mut events, limit);
-    // Also flush if a rendering error terminates the loop.
-    if let Err(e) = session.save() {
-        screen.error("Could not save battery RAM", &e);
-        return Err(e);
-    }
+    // Save as well if the loop ends with an error, or panics: the progress up
+    // to then is still in the console's memory.
+    let looping = || event_loop(&mut screen, &mut session, &mut input, &mut events, limit);
+    let result = catch_unwind(AssertUnwindSafe(looping))
+        .unwrap_or_else(|_| Err("The player stopped because of an error of its own. (播放器内部出错，已停止运行。)".into()));
+    let unsaved = session.put_away();
+    show_messages(&screen, &mut session);
+    unsaved.map_err(|e| format!("Not saved (没能存档): {e}"))?;
     result
 }
 
-/// The game starts without a save that does not fit it. Say so.
-fn warn_about_save(screen: &Screen, session: &Session) {
-    if session.game.as_ref().is_some_and(|game| game.save_refused) {
-        screen.error(
-            "Save not loaded",
-            "The .sav file next to this game does not fit it, so the game starts without it. \
-             The file will be kept as .sav.bak before the game saves.",
-        );
+fn show_messages(screen: &Screen, session: &mut Session) {
+    let messages = std::mem::take(&mut session.messages);
+    if !messages.is_empty() {
+        messages.iter().for_each(|message| screen.show(message));
+        session.restart_clock();
     }
+}
+
+/// Open a game in place of the running one, unless the player would rather
+/// keep progress that cannot be saved.
+fn open_game(path: &Path, screen: &Screen, session: &mut Session) -> Result<(), String> {
+    let mut result = session.load(path, false);
+    if let (Err(OpenError::Unsaved(e)), false) = (&result, screen.unattended) {
+        let leave = screen.may_lose_progress(e);
+        session.restart_clock();
+        if !leave {
+            return Ok(());
+        }
+        result = session.load(path, true);
+    }
+    if let Err(OpenError::Unsaved(e) | OpenError::Game(e)) = result {
+        if screen.unattended {
+            return Err(e);
+        }
+        screen.error("Could not open ROM (无法打开游戏)", &e);
+        session.restart_clock();
+    }
+    Ok(())
 }
 
 /// What the window loop keeps between iterations, apart from the game.
@@ -224,6 +250,13 @@ fn event_loop(
         };
         for event in first.into_iter().chain(events.poll_iter()) {
             if handle_event(event, screen, session, input, &mut state)? == Flow::Quit {
+                if let (Err(e), false) = (session.put_away(), screen.unattended) {
+                    if !screen.may_lose_progress(&e) {
+                        session.restart_clock();
+                        continue;
+                    }
+                    session.game = None;
+                }
                 return Ok(());
             }
         }
@@ -256,11 +289,10 @@ fn event_loop(
 
         let now = Instant::now();
         if now - state.last_battery_save >= Duration::from_secs(10) {
-            if let Err(e) = session.save() {
-                log!("Could not save battery RAM: {e}");
-            }
+            session.autosave();
             state.last_battery_save = now;
         }
+        show_messages(screen, session);
         if now >= state.notice_until && now - state.fps_start >= Duration::from_secs(1) {
             let fps = f64::from(state.fps_frames) / (now - state.fps_start).as_secs_f64();
             screen.set_title(&session.title(fps))?;
@@ -299,32 +331,21 @@ fn handle_event(
         Event::DropFile { filename, .. } => {
             let path = Path::new(&filename);
             if let Some(kind) = SaveKind::from_path(path) {
-                let result = session
-                    .game
-                    .as_mut()
-                    .ok_or_else(|| "Open the game first, then drop the save file.".to_owned())
-                    .and_then(|game| game.import(path, kind));
-                match result {
+                match session.import(path, kind) {
                     Ok(notice) => {
                         screen.set_title(notice)?;
                         state.notice_until = Instant::now() + Duration::from_secs(2);
                     }
-                    Err(e) => screen.error("Could not import save", &e),
+                    Err(e) => screen.error("Could not import save (无法导入存档)", &e),
                 }
                 session.restart_clock();
                 state.redraw = true;
                 return Ok(Flow::Continue);
             }
-            match session.load(path) {
-                Ok(()) => {
-                    state.fps_frames = 0;
-                    state.fps_start = Instant::now();
-                    screen.set_title(&session.title(0.0))?;
-                    warn_about_save(screen, session);
-                }
-                Err(e) if state.limit.is_some() => return Err(e),
-                Err(e) => screen.error("Could not open ROM", &e),
-            }
+            open_game(path, screen, session)?;
+            state.fps_frames = 0;
+            state.fps_start = Instant::now();
+            screen.set_title(&session.title(0.0))?;
             state.redraw = true;
         }
         Event::KeyDown {
@@ -393,7 +414,15 @@ fn game_key(key: Scancode, session: &mut Session, state: &mut Loop) -> Option<St
         }
         Scancode::F5 => match game.save_state(slot) {
             Ok(()) => format!("Saved slot {slot}"),
-            Err(e) => format!("Slot {slot}: {e}"),
+            Err(e) => {
+                // The title is not visible in fullscreen, and a player who
+                // believes in this state would load the old one later.
+                session.messages.push(session::Message {
+                    title: "State not saved (即时存档失败)",
+                    text: format!("Slot {slot}: {e}"),
+                });
+                format!("Slot {slot}: not saved")
+            }
         },
         Scancode::F6 => {
             let (device, name) = match game.nes.device(1) {

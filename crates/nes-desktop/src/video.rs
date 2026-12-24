@@ -1,7 +1,10 @@
 //! SDL's logical presentation centers the NES image and fills the letterbox.
 
+use crate::session::Message;
 use nes_core::{ntsc, palette, Nes, HEIGHT, WIDTH};
-use sdl3::messagebox::{show_simple_message_box, MessageBoxFlag};
+use sdl3::messagebox::{
+    show_message_box, show_simple_message_box, ButtonData, ClickedButton, MessageBoxButtonFlag, MessageBoxFlag,
+};
 use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{create_renderer, FRect, ScaleMode, Texture, TextureCreator, WindowCanvas};
 use sdl3::video::{FullscreenType, WindowContext};
@@ -41,6 +44,8 @@ pub struct Screen<'a> {
     ntsc: Option<ntsc::NtscFilter>,
     palette: Vec<u32>,
     rgba: Vec<u8>,
+    /// Nobody is watching: print messages instead of waiting for a click.
+    pub unattended: bool,
 }
 
 impl<'a> Screen<'a> {
@@ -59,6 +64,7 @@ impl<'a> Screen<'a> {
             ntsc: None,
             palette: palette::ntsc_palette(),
             rgba: Vec::with_capacity(WIDTH * HEIGHT * 4),
+            unattended: false,
         })
     }
 
@@ -184,10 +190,44 @@ impl<'a> Screen<'a> {
         self.message_box(MessageBoxFlag::ERROR, title, message);
     }
 
+    pub fn show(&self, message: &Message) {
+        self.message_box(MessageBoxFlag::WARNING, message.title, &message.text);
+    }
+
     pub fn message_box(&self, flag: MessageBoxFlag, title: &str, text: &str) {
         log!("{title}: {text}");
+        if self.unattended {
+            return;
+        }
         if let Err(e) = show_simple_message_box(flag, title, text, self.canvas.window()) {
             log!("SDL message box: {e}");
+        }
+    }
+
+    /// The progress could not be saved for `reason`. True if the player gives
+    /// it up to do what they asked for.
+    pub fn may_lose_progress(&self, reason: &str) -> bool {
+        let title = "Not saved (没能存档)";
+        log!("{title}: {reason}");
+        let keep = MessageBoxButtonFlag::RETURNKEY_DEFAULT | MessageBoxButtonFlag::ESCAPEKEY_DEFAULT;
+        let buttons = [
+            ButtonData { flags: MessageBoxButtonFlag::NOTHING, button_id: 1, text: "Lose it (丢掉)" },
+            ButtonData { flags: keep, button_id: 0, text: "Keep playing (继续玩)" },
+        ];
+        let text = format!(
+            "The progress of this game could not be written anywhere:\n{reason}\n\
+             Leave the game anyway and lose it?\n\n\
+             这个游戏的进度没能写入任何地方，原因见上。仍要离开、丢掉这些进度吗？"
+        );
+        let window = self.canvas.window();
+        match show_message_box(MessageBoxFlag::WARNING, &buttons, title, &text, window, None) {
+            Ok(ClickedButton::CustomButton(button)) => button.button_id == 1,
+            Ok(ClickedButton::CloseButton) => false,
+            Err(e) => {
+                // Without a way to ask, the window must still close.
+                log!("SDL message box: {e}");
+                true
+            }
         }
     }
 }

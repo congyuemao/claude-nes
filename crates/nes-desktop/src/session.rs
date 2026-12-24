@@ -1,9 +1,33 @@
-//! Frame scheduling and transitions between normal play, pause and fast-forward.
+//! Frame scheduling and transitions between normal play, pause and fast-forward,
+//! and between games: no game goes away before its progress is safe.
 
 use crate::audio::{Playback, SAMPLE_RATE};
-use crate::game::Game;
-use std::path::Path;
+use crate::battery::SaveError;
+use crate::files;
+use crate::game::{Game, SaveKind};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// Something the player should read, in English and Chinese.
+#[derive(Debug, PartialEq)]
+pub struct Message {
+    pub title: &'static str,
+    pub text: String,
+}
+
+impl Message {
+    fn moved(text: String) -> Self {
+        Self { title: "Saved to another file (已存到另一个文件)", text }
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// The game that is running could not be saved, and keeps running.
+    Unsaved(String),
+    /// The new game does not open. The old one is saved and keeps running.
+    Game(String),
+}
 
 pub struct Session {
     pub game: Option<Game>,
@@ -12,10 +36,16 @@ pub struct Session {
     playback: Option<Playback>,
     samples: Vec<f32>,
     next_frame: Instant,
+    /// Messages for the player that nobody has shown yet.
+    pub messages: Vec<Message>,
+    /// The last autosave failed, and the player knows.
+    save_failing: bool,
+    /// Where progress goes if the game's folder cannot be written.
+    spare_folder: Option<PathBuf>,
 }
 
 impl Session {
-    pub fn new(playback: Option<Playback>) -> Self {
+    pub fn new(playback: Option<Playback>, spare_folder: Option<PathBuf>) -> Self {
         Self {
             game: None,
             paused: false,
@@ -23,27 +53,91 @@ impl Session {
             playback,
             samples: Vec::new(),
             next_frame: Instant::now(),
+            messages: Vec::new(),
+            save_failing: false,
+            spare_folder,
         }
     }
 
-    pub fn save(&mut self) -> Result<(), String> {
-        if let Some(game) = &mut self.game {
-            game.save()?;
+    /// Save while the game goes on. Failing is reported once, not every time.
+    pub fn autosave(&mut self) {
+        let Some(game) = &mut self.game else { return };
+        let result = game.save_within(files::QUICK);
+        let failing = matches!(result, Err(SaveError::Failed(_)));
+        match result {
+            Ok(()) => {}
+            Err(e @ SaveError::Moved { .. }) => self.messages.push(Message::moved(e.to_string())),
+            Err(SaveError::Failed(_)) if self.save_failing => {}
+            Err(SaveError::Failed(e)) => self.messages.push(Message {
+                title: "Not saved yet (还没能存档)",
+                text: format!(
+                    "The progress of this game could not be written:\n{e}\n\
+                     You can keep playing. The player tries again every 10 seconds.\n\n\
+                     这个游戏的进度没能写入文件，原因见上。可以继续玩，每 10 秒会再试一次。"
+                ),
+            }),
         }
+        self.save_failing = failing;
+    }
+
+    /// Save before the game goes away. If its usual file cannot be written,
+    /// the progress goes to a new one. An error means that it is nowhere but
+    /// in this window.
+    pub fn put_away(&mut self) -> Result<(), String> {
+        let Some(game) = &mut self.game else { return Ok(()) };
+        let reason = match game.save() {
+            Ok(()) => return Ok(()),
+            Err(e @ SaveError::Moved { .. }) => {
+                self.messages.push(Message::moved(e.to_string()));
+                return Ok(());
+            }
+            Err(SaveError::Failed(e)) => e,
+        };
+        let copy = game.save_copy().map_err(|_| reason.clone())?.display().to_string();
+        self.messages.push(Message::moved(format!(
+            "The usual save file could not be written:\n{reason}\nThe progress is in\n{copy}\n\
+             To go on from it, open the game and drop that file onto the window.\n\n\
+             原来的存档文件写不进去，进度已存到上面最后一个文件。以后想接着玩，打开游戏后把那个文件拖进窗口即可。"
+        )));
         Ok(())
     }
 
-    pub fn load(&mut self, path: &Path) -> Result<(), String> {
-        // Flush first, including when the player drops the currently running ROM.
-        self.save()?;
-        let mut game = Game::load(path)?;
+    /// Open the game at `path` in place of the running one, which is saved
+    /// first, also if it is the same game. `discard`: even if that fails.
+    pub fn load(&mut self, path: &Path, discard: bool) -> Result<(), OpenError> {
+        match self.put_away() {
+            Err(e) if !discard => return Err(OpenError::Unsaved(e)),
+            _ => {}
+        }
+        let mut game = Game::load(path).map_err(OpenError::Game)?;
+        game.set_spare_folder(self.spare_folder.clone());
         if self.playback.is_some() {
             game.nes.enable_audio(SAMPLE_RATE);
         }
+        if game.save_refused {
+            self.messages.push(Message {
+                title: "Save not loaded (存档没有载入)",
+                text: "The .sav file next to this game does not fit it, so the game starts without it. \
+                       The file will be kept as .sav.bak before the game saves.\n\n\
+                       游戏旁边的 .sav 存档与它不匹配，这次不带存档开始。游戏存档之前会先把那个文件留成 .sav.bak。"
+                    .into(),
+            });
+        }
         self.game = Some(game);
+        self.save_failing = false;
         self.paused = false;
         self.restart_clock();
         Ok(())
+    }
+
+    /// Load a dropped state or battery save into the running game. Returns a
+    /// short notice.
+    pub fn import(&mut self, path: &Path, kind: SaveKind) -> Result<&'static str, String> {
+        let game = self.game.as_mut().ok_or("Open the game first, then drop the save file. (请先打开游戏，再拖入存档。)")?;
+        let (notice, moved) = game.import(path, kind)?;
+        self.messages.extend(moved.map(|e| Message::moved(e.to_string())));
+        self.restart_clock();
+        Ok(notice)
     }
 
     pub fn restart_clock(&mut self) {
