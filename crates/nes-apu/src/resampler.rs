@@ -211,6 +211,12 @@ struct Filter {
     state: f64,
 }
 
+/// In a silence the state halves every few milliseconds. It would end among the
+/// denormal numbers and stay there, where each operation takes a hundred cycles.
+/// It stops here instead: far below what a sample can hold, and with its sign, so
+/// that not even the sign of a zero in the output depends on this.
+const SILENCE: f64 = 1e-200;
+
 impl Filter {
     fn new(rate: f64, cutoff: f64, high_pass: bool) -> Self {
         let k = (std::f64::consts::PI * (cutoff / rate).min(0.499)).tan();
@@ -227,6 +233,32 @@ impl Filter {
     fn process(&mut self, input: f64) -> f64 {
         let output = self.b0 * input + self.state;
         self.state = self.b1 * input + self.feedback * output;
+        if self.state != 0.0 && self.state.abs() < SILENCE {
+            self.state = SILENCE.copysign(self.state);
+        }
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_silence_does_not_end_in_denormal_numbers() {
+        for rate in [44_100, 192_000] {
+            let mut resampler = AudioResampler::new(crate::NTSC_CPU_HZ, rate);
+            for level in [0.5, 0.0] {
+                for _ in 0..7_000_000 {
+                    resampler.push(level);
+                }
+            }
+            let mut pcm = Vec::new();
+            resampler.drain(&mut pcm);
+            assert!(pcm[pcm.len() / 2 + rate as usize..].iter().all(|&s| s == 0.0));
+            for filter in [&resampler.high_pass, &resampler.low_pass] {
+                assert!(filter.state.is_normal(), "{rate}: {:e}", filter.state);
+            }
+        }
     }
 }
