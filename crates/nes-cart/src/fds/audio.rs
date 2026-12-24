@@ -345,8 +345,7 @@ mod tests {
     #[test]
     fn a_fading_sound_ends_at_zero_without_denormal_numbers() {
         use crate::Mapper;
-        let mut a = FdsAudio::default();
-        a.filtered = 63.0;
+        let mut a = FdsAudio { filtered: 63.0, ..FdsAudio::default() };
         // Every step divides the rest by 1.007.
         for cycle in 0..20_000 {
             a.clock();
