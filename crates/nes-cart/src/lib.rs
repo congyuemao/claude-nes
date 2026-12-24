@@ -9,12 +9,14 @@ pub mod mapper;
 pub mod mappers;
 pub mod refusal;
 pub mod rom;
+pub mod vs;
 
 pub use base::{CartBase, NtSource};
 pub use mapper::{BatteryFit, Hooks, Mapper, PpuSync};
 pub use mappers::{create as create_mapper, CartError, SUPPORTED};
 pub use refusal::Refusal;
 pub use rom::{parse as parse_rom, ConsoleType, Mirroring, RomError, RomInfo, Timing};
+pub use vs::{VsPpu, VsProtection, VsSystem};
 
 /// Parse a ROM image and build its mapper in one step.
 pub fn load(data: &[u8]) -> Result<(RomInfo, Box<dyn Mapper>), Refusal> {

@@ -18,7 +18,7 @@ impl Nes {
             &mut self.controllers[port], &self.ppu, edge, self.last_ctrl_value[port],
         );
         self.last_ctrl_read[port] = self.cycle_count;
-        (self.open_bus & 0xE0) | self.last_ctrl_value[port]
+        (self.open_bus & !self.peripherals[port].driven_lines()) | self.last_ctrl_value[port]
     }
 
     // The external address belongs to the current bus master. The 2A03's

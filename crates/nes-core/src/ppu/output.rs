@@ -92,7 +92,8 @@ impl Ppu {
         }
     }
 
-    /// The colour emphasis part (bits 6-8) of a frame buffer value.
+    /// The part of a frame buffer value that all pixels share: colour
+    /// emphasis (bits 6-8) and the PPU's palette.
     #[inline]
     pub(super) fn emphasis_bits(&self) -> u16 {
         let mut emphasis = ((self.mask & MASK_EMPHASIS) >> 5) as u16;
@@ -100,7 +101,7 @@ impl Ppu {
             // PAL/Dendy swap red and green emphasis.
             emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
         }
-        emphasis << 6
+        emphasis << 6 | self.model.palette
     }
 
     /// Background/sprite priority and sprite 0 hit. Returns a palette RAM index

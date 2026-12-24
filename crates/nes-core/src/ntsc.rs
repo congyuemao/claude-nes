@@ -89,6 +89,16 @@ impl NtscFilter {
     ) {
         assert_eq!(frame.len(), WIDTH * HEIGHT);
         out.resize(OUTPUT_WIDTH * HEIGHT * 4, 0);
+        if let Some(palette) = crate::rgb::palette(frame[0]) {
+            // An arcade cabinet's monitor gets RGB. There is no carrier whose
+            // artifacts could be shown, only pixels of the same shape.
+            for (&pixel, pair) in frame.iter().zip(out.as_chunks_mut::<8>().0) {
+                let rgba = (palette[usize::from(pixel & 0x1ff)] << 8 | 0xff).to_be_bytes();
+                pair[..4].copy_from_slice(&rgba);
+                pair[4..].copy_from_slice(&rgba);
+            }
+            return;
+        }
         for (y, (row, rgba)) in frame
             .as_chunks::<WIDTH>()
             .0
@@ -152,6 +162,18 @@ mod tests {
         // Merging a frame with its own phases is the single-field picture.
         filter.render_merged(&frame, &even, &even, &mut b);
         assert!(b == single_a);
+    }
+
+    #[test]
+    fn rgb_pictures_are_not_decoded() {
+        let mut frame = vec![0x230u16; WIDTH * HEIGHT];
+        frame[WIDTH * HEIGHT - 1] = 0x216 | 4 << 6;
+        let mut rgba = Vec::new();
+        NtscFilter::new().render(&frame, &[0; HEIGHT], &mut rgba);
+        assert_eq!(rgba.len(), OUTPUT_WIDTH * HEIGHT * 4);
+        let (white, last) = rgba.split_at(rgba.len() - 8);
+        assert!(white.iter().all(|&byte| byte == 255));
+        assert_eq!(last, [255, 0, 255, 255, 255, 0, 255, 255]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::mappers::{board_name, CartError};
 use crate::rom::{ConsoleType, RomError, RomInfo};
+use crate::vs::VsSystem;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -83,6 +84,7 @@ impl Refusal {
         match info.console_type {
             // Their CPU or PPU differs so much that nothing would work.
             console @ ConsoleType::Extended(9..=12) => Some(Refusal::OtherConsole(console)),
+            console @ ConsoleType::VsSystem(VsSystem { dual: true, .. }) => Some(Refusal::OtherConsole(console)),
             _ => None,
         }
     }
@@ -131,6 +133,11 @@ impl Refusal {
             Refusal::NeedsFdsBios => {
                 "This is a Famicom Disk System image. It needs the FDS BIOS (disksys.rom).".into()
             }
+            Refusal::OtherConsole(ConsoleType::VsSystem(_)) => {
+                "This game is for the Vs. DualSystem arcade machine: two consoles with two screens running together. \
+                 Only games for a single console (Vs. UniSystem) are supported."
+                    .into()
+            }
             Refusal::OtherConsole(console) => {
                 format!("This game is for {}, which is not a NES and is not supported.", console_name(*console).0)
             }
@@ -168,6 +175,10 @@ impl Refusal {
                 format!("文件不完整：按文件头应有 {expected} 字节，实际只有 {found} 字节，请换一份完整的文件。")
             }
             Refusal::NeedsFdsBios => "这是磁碟机游戏，需要磁碟机的 BIOS（disksys.rom）。".into(),
+            Refusal::OtherConsole(ConsoleType::VsSystem(_)) => {
+                "这是任天堂 Vs. DualSystem 街机的游戏，要两台主机和两个屏幕同时运行。本模拟器只支持单主机的 Vs. UniSystem 游戏。"
+                    .into()
+            }
             Refusal::OtherConsole(console) => {
                 format!("这个游戏是给{}用的，它不是红白机，暂不支持。", console_name(*console).1)
             }
@@ -202,7 +213,7 @@ impl From<Refusal> for String {
 fn console_name(console: ConsoleType) -> (&'static str, &'static str) {
     match console {
         ConsoleType::Nes => ("the NES", "红白机"),
-        ConsoleType::VsSystem => ("the Vs. System arcade machine", "任天堂 Vs. System 街机"),
+        ConsoleType::VsSystem(_) => ("the Vs. System arcade machine", "任天堂 Vs. System 街机"),
         ConsoleType::Playchoice10 => ("the PlayChoice-10 arcade machine", "任天堂 PlayChoice-10 街机"),
         ConsoleType::Extended(3) => ("a Famiclone with a decimal mode CPU", "带十进制运算的兼容机"),
         ConsoleType::Extended(4) => ("a NES with the EPSM sound module", "加装 EPSM 音源的红白机"),
@@ -268,6 +279,8 @@ mod tests {
     fn other_machines_are_named_with_their_boards() {
         let text = check_text(&refusal(&image(700, 0, 2, 0)));
         assert!(text.contains("PlayChoice-10") && text.contains("mapper 700"), "{text}");
+        let text = check_text(&refusal(&image(700, 0, 1, 0)));
+        assert!(text.contains("Vs. System arcade") && text.contains("Vs. System 街机"), "{text}");
         let text = check_text(&refusal(&image(700, 0, 3, 7)));
         assert!(text.contains("VT03 Famiclone") && text.contains("VT03 兼容机"), "{text}");
     }
@@ -284,6 +297,16 @@ mod tests {
         for extended in 0..=8 {
             assert!(crate::load(&image(0, 0, 3, extended)).is_ok(), "{extended}");
         }
+    }
+
+    #[test]
+    fn a_dualsystem_game_is_refused_as_such() {
+        for system_type in [0x50, 0x60] {
+            let error = refusal(&image(99, 0, 1, system_type));
+            assert_eq!(error.code(), "other-console");
+            assert!(check_text(&error).contains("DualSystem"));
+        }
+        assert!(crate::load(&image(99, 0, 1, 0x00)).is_ok());
     }
 
     #[test]
@@ -360,7 +383,7 @@ mod tests {
     /// The names of machines and boards must exist in both languages.
     #[test]
     fn every_text_has_both_languages() {
-        for console in [ConsoleType::Nes, ConsoleType::VsSystem, ConsoleType::Playchoice10]
+        for console in [ConsoleType::Nes, ConsoleType::VsSystem(VsSystem::PLAIN), ConsoleType::Playchoice10]
             .into_iter()
             .chain((0..16).map(ConsoleType::Extended))
         {

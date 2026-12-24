@@ -1,6 +1,7 @@
 //! NES controller-port devices.
 
 use crate::ppu::{Ppu, DOTS_PER_LINE, HEIGHT, WIDTH};
+use crate::vs::VsPort;
 use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub(crate) enum Peripheral {
         fire: bool,
         shift: u8,
     },
+    /// One side of a Vs. cabinet: a stick, and the lines around it.
+    Vs(VsPort),
 }
 
 impl Peripheral {
@@ -55,7 +58,7 @@ impl Peripheral {
 
     pub(crate) fn device(&self) -> InputDevice {
         match self {
-            Self::Joypad => InputDevice::Joypad,
+            Self::Joypad | Self::Vs(_) => InputDevice::Joypad,
             Self::Zapper { .. } => InputDevice::Zapper,
             Self::Vaus { .. } => InputDevice::Vaus,
         }
@@ -72,6 +75,14 @@ impl Peripheral {
         }
     }
 
+    /// The data lines this device drives. The others keep what the bus held.
+    pub(crate) fn driven_lines(&self) -> u8 {
+        match self {
+            Self::Vs(_) => 0xFF,
+            _ => 0x1F,
+        }
+    }
+
     // Only serial data waits for a new /OE edge. Fire and light sense are live.
     pub(crate) fn read(&mut self, pad: &mut Controller, ppu: &Ppu, edge: bool, last: u8) -> u8 {
         match self {
@@ -82,6 +93,7 @@ impl Peripheral {
                     last
                 }
             }
+            Self::Vs(port) => (if edge { pad.read() } else { last & 1 }) | port.lines(ppu.frame_count),
             Self::Zapper { aim, trigger } => {
                 let light =
                     aim.is_some_and(|xy| sees_light(xy, ppu.scanline, ppu.output_dot(), ppu.frame_buffer()));

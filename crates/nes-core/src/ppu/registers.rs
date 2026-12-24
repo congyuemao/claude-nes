@@ -50,7 +50,8 @@ impl Ppu {
                 self.run_until(self.read_end_clock(), cart);
                 self.draw_waiting_pixels();
                 let v = (vblank as u8) << 7 | self.sprite_flags | (self.io_latch & 0x1F);
-                self.refresh_latch(v, 0xE0);
+                let v = v & !self.model.id_mask | self.model.id;
+                self.refresh_latch(v, 0xE0 | self.model.id_mask);
                 v
             }
             4 => {
@@ -89,7 +90,8 @@ impl Ppu {
     pub fn peek_register(&self, addr: u16) -> u8 {
         match addr & 7 {
             2 => {
-                (self.vblank as u8) << 7 | self.sprite_flags | (self.io_latch & 0x1F)
+                let v = (self.vblank as u8) << 7 | self.sprite_flags | (self.io_latch & 0x1F);
+                v & !self.model.id_mask | self.model.id
             }
             4 => self.oam[self.oam_addr as usize],
             7 => self.read_buffer,
@@ -111,6 +113,7 @@ impl Ppu {
         self.draw_waiting_pixels();
         self.pace = Pace::Unknown;
         self.refresh_latch(value, 0xFF);
+        let addr = if self.model.swapped && addr & 6 == 0 { addr ^ 1 } else { addr };
         match addr & 7 {
             0 => {
                 self.ctrl = value;

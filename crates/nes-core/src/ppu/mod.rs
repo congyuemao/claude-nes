@@ -17,6 +17,7 @@ use nes_cart::Mapper;
 
 use crate::nes::Region;
 
+use crate::rgb;
 use bus::Listener;
 use slots::SpriteSlots;
 use spans::Pace;
@@ -160,6 +161,9 @@ pub struct Ppu {
     /// (nesdev "PPU rendering": output lags pixel generation; nmi_sync demo alignment).
     out_pipe: [Option<(u32, u8)>; 2],
 
+    /// Fixed by the console, not part of its state.
+    #[serde(skip)]
+    model: Model,
     /// What the cartridge hears of the address bus.
     #[serde(skip)]
     listener: Listener,
@@ -177,6 +181,25 @@ pub struct Ppu {
 
 fn empty_line_phases() -> [u8; HEIGHT] {
     [0; HEIGHT]
+}
+
+/// What sets the RGB PPUs of arcade cabinets apart from the 2C02.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct Model {
+    /// Added to every pixel of the frame buffer: the palette's number above
+    /// the nine bits of the colour. 0 is the composite 2C02.
+    palette: u16,
+    /// `$2000` and `$2001` have changed places.
+    swapped: bool,
+    /// Bits of `$2002` with a fixed value.
+    id_mask: u8,
+    id: u8,
+}
+
+impl Model {
+    pub(crate) fn rgb(palette: u16, swapped: bool, (id_mask, id): (u8, u8)) -> Model {
+        Model { palette: palette << rgb::SHIFT, swapped, id_mask, id }
+    }
 }
 
 /// Master clocks per dot, the line vertical blanking starts on, and the
@@ -208,7 +231,7 @@ impl Ppu {
         }
         let in_flight = self.out_pipe.iter().flatten();
         if in_flight.into_iter().any(|&(i, color)| i as usize >= WIDTH * HEIGHT || color > 0x3F)
-            || self.frame.iter().any(|&pixel| pixel > 0x1FF)
+            || self.frame.iter().any(|&pixel| pixel >> rgb::SHIFT > rgb::PALETTES)
         {
             return Err("picture");
         }
@@ -273,6 +296,7 @@ impl Ppu {
             line_phases: empty_line_phases(),
             previous_line_phases: empty_line_phases(),
             out_pipe: [None; 2],
+            model: Model::default(),
             listener: Listener::Everything,
             pace: Pace::default(),
             undrawn: 0,
@@ -291,6 +315,17 @@ impl Ppu {
         (self.divider, self.vblank_line, self.prerender_line) = frame_layout(region);
         if self.scanline > self.prerender_line {
             self.scanline = self.prerender_line;
+        }
+    }
+
+    pub(crate) fn model(&self) -> Model {
+        self.model
+    }
+
+    pub(crate) fn set_model(&mut self, model: Model) {
+        self.model = model;
+        for pixel in &mut self.frame {
+            *pixel = *pixel & 0x1FF | model.palette;
         }
     }
 
@@ -479,7 +514,8 @@ impl Ppu {
             if dot == 339 {
                 self.sec_oam_addr = 0;
                 self.start_sprite_counters = 3;
-                if pre && self.odd_frame && self.region == Region::Ntsc {
+                // The RGB PPUs have no color carrier to alternate and keep the dot.
+                if pre && self.odd_frame && self.region == Region::Ntsc && self.model.palette == 0 {
                     self.finish_dummy_fetch = true;
                     self.dot = DOTS_PER_LINE - 1;
                 }

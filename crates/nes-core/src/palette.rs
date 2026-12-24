@@ -69,12 +69,31 @@ fn color(pixel: u32) -> u32 {
     u32::from_be_bytes([0, r, g, b])
 }
 
-/// Convert a frame of 9-bit color indices to RGBA8 bytes.
+/// Convert a frame of 9-bit color indices to RGBA8 bytes. `palette` holds the
+/// colours of a home console; an arcade cabinet's frame brings its own.
 pub fn frame_to_rgba(frame: &[u16], palette: &[u32], out: &mut Vec<u8>) {
+    let palette = frame.first().and_then(|&pixel| crate::rgb::palette(pixel)).map_or(palette, |rgb| rgb);
     out.clear();
     out.reserve(frame.len() * 4);
     for &c in frame {
         let rgb = palette[(c & 0x1FF) as usize];
         out.extend_from_slice(&[(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 0xFF]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_from_an_rgb_ppu_brings_its_own_colors() {
+        let palette = ntsc_palette();
+        let (mut home, mut arcade) = (Vec::new(), Vec::new());
+        frame_to_rgba(&[0x16, 0x30], &palette, &mut home);
+        assert_eq!(home, [palette[0x16], palette[0x30]].map(|c| (c << 8 | 0xFF).to_be_bytes()).concat());
+        frame_to_rgba(&[0x216, 0x230], &palette, &mut arcade);
+        assert_eq!(arcade, [255, 0, 0, 255, 255, 255, 255, 255]);
+        frame_to_rgba(&[], &palette, &mut arcade);
+        assert!(arcade.is_empty());
     }
 }

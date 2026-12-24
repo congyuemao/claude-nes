@@ -12,11 +12,12 @@ mod state;
 mod tests;
 mod timing;
 
-use nes_cart::{BatteryFit, Hooks, Mapper, RomInfo, Timing};
+use nes_cart::{BatteryFit, ConsoleType, Hooks, Mapper, RomInfo, Timing};
 
 use crate::apu::{Apu, AudioResampler};
 use crate::controller::{Controller, InputDevice, Peripheral};
 use crate::ppu::Ppu;
+use crate::vs::Cabinet;
 use timing::half_cycle_clocks;
 
 pub use crate::apu::Region;
@@ -59,6 +60,8 @@ macro_rules! define_console {
             // The master clock up to which the PPU may be left behind.
             ppu_due: i64,
             resampler: Option<AudioResampler>,
+            // The arcade cabinet of a Vs. System game.
+            pub(crate) vs: Option<Cabinet>,
         }
 
         #[derive(serde::Serialize)]
@@ -120,7 +123,7 @@ define_console! {
     pub ppu: Ppu,
     pub apu: Apu,
     pub(crate) controllers: [Controller; 2],
-    peripherals: [Peripheral; 2],
+    pub(crate) peripherals: [Peripheral; 2],
     pending_strobe: Option<u8>,
     last_ctrl_read: [u64; 2],
     last_ctrl_value: [u8; 2],
@@ -231,8 +234,12 @@ impl Nes {
             cart,
             rom_crc32: info.crc32,
             resampler: None,
+            vs: None,
         };
         nes.set_region(region);
+        if let ConsoleType::VsSystem(system) = info.console_type {
+            nes.build_cabinet(system);
+        }
         nes.power_on();
         nes
     }
@@ -343,11 +350,19 @@ impl Nes {
     }
 
     /// 256x240 frame of 9-bit color indices (6-bit palette index | emphasis << 6).
+    /// Above them, bits 9-11 name the RGB PPU of an arcade cabinet, whose
+    /// colours are others (0: a home console's 2C02). `palette::frame_to_rgba`
+    /// and `ntsc::NtscFilter` know what to do with them.
     pub fn frame_buffer(&self) -> &[u16] {
         self.ppu.frame_buffer()
     }
 
+    /// The buttons held on a controller. On a Vs. cabinet, Select is a coin
+    /// and Start begins the game (see `vs::VsControls`).
     pub fn set_buttons(&mut self, port: usize, buttons: u8) {
+        if self.vs.is_some() {
+            return self.set_vs_buttons(port & 1, buttons);
+        }
         self.controllers[port & 1].buttons = buttons;
     }
 
@@ -358,7 +373,8 @@ impl Nes {
 
     pub fn set_device(&mut self, port: usize, device: InputDevice) {
         let port = port & 1;
-        if self.device(port) == device {
+        // The controls of a cabinet are fixed to it.
+        if self.device(port) == device || self.vs.is_some() {
             return;
         }
         self.peripherals[port] = Peripheral::new(device);

@@ -52,6 +52,7 @@ mod vrc;
 mod vrc13;
 mod vrc6;
 mod vrc7;
+mod vs_system;
 
 #[cfg(test)]
 mod tests;
@@ -87,7 +88,7 @@ fn mmc_mirroring(value: u8) -> Mirroring {
 pub const SUPPORTED: &[u16] = &[
     0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 13, 15, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 32, 33, 34,
     37, 38, 41, 47, 48, 57, 58, 61, 62, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79,
-    80, 82, 85, 86, 87, 88, 89, 92, 93, 94, 95, 96, 97, 101, 105, 107, 113, 118, 119, 133, 140,
+    80, 82, 85, 86, 87, 88, 89, 92, 93, 94, 95, 96, 97, 99, 101, 105, 107, 113, 118, 119, 133, 140,
     141, 144, 145, 146, 147, 148, 149, 150, 152, 153, 154, 156, 157, 158, 159, 168, 177, 179, 180,
     184, 185, 188, 189, 193, 200, 201, 202, 203, 206, 207, 210, 212, 213, 224, 225, 226, 227, 228, 229,
     231, 232, 233, 234, 235, 240, 241, 242, 243, 246, 256, 268,
@@ -160,7 +161,12 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
         71 => Box::new(camerica::new(info)),
         72 | 77 | 86 | 92 | 93 | 96 | 156 => Box::new(pattern_latches::PatternBoard::new(info)),
         73 | 75 => Box::new(vrc13::Vrc13::new(info)),
-        37 | 47 | 76 | 88 | 95 | 118 | 119 | 154 | 189 | 206 => Box::new(mmc3::Mmc3::new(info)),
+        99 => Box::new(vs_system::MainBoard::new(info)),
+        206 => match vs_system::Protected108::new(info) {
+            Some(board) => Box::new(board),
+            None => Box::new(mmc3::Mmc3::new(info)),
+        },
+        37 | 47 | 76 | 88 | 95 | 118 | 119 | 154 | 189 => Box::new(mmc3::Mmc3::new(info)),
         79 | 146 => Box::new(nina::new(info)),
         80 | 82 | 207 => Box::new(taito::X1::new(info)),
         85 => Box::new(vrc7::Vrc7::new(info)),

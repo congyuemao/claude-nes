@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use crate::vs::VsSystem;
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mirroring {
     Horizontal,
@@ -24,7 +26,7 @@ pub enum Timing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsoleType {
     Nes,
-    VsSystem,
+    VsSystem(VsSystem),
     Playchoice10,
     Extended(u8),
 }
@@ -220,12 +222,12 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         };
         console_type = match flags7 & 3 {
             0 => ConsoleType::Nes,
-            1 => ConsoleType::VsSystem,
+            1 => ConsoleType::VsSystem(VsSystem::from_header(h[13], h[15])),
             2 => ConsoleType::Playchoice10,
             // The extended types start with the same three.
             _ => match h[13] & 0x0F {
                 0 => ConsoleType::Nes,
-                1 => ConsoleType::VsSystem,
+                1 => ConsoleType::VsSystem(VsSystem::PLAIN),
                 2 => ConsoleType::Playchoice10,
                 other => ConsoleType::Extended(other),
             },
@@ -250,7 +252,7 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         chr_ram_size = if chr_size == 0 { 0x2000 } else { 0 };
         timing = if !dirty && (h[9] & 1) != 0 { Timing::Pal } else { Timing::Ntsc };
         console_type = if !dirty && (flags7 & 1) != 0 {
-            ConsoleType::VsSystem
+            ConsoleType::VsSystem(VsSystem::PLAIN)
         } else if !dirty && (flags7 & 2) != 0 {
             ConsoleType::Playchoice10
         } else {
@@ -386,6 +388,7 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         warnings,
     };
     crate::db::apply(&mut info);
+    crate::vs::identify(&mut info);
     Ok(info)
 }
 

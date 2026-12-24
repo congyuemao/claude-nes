@@ -108,6 +108,8 @@ impl Nes {
             return Err("Incompatible console memory or mapper configuration".into());
         }
         machine.check().map_err(|what| format!("Damaged save state: {what}"))?;
+        self.adopt_ports(&mut machine.peripherals)?;
+        machine.ppu.set_model(self.ppu.model());
         if let Some(phases) = phases {
             machine.ppu.line_phases.copy_from_slice(phases);
         } else {
