@@ -180,6 +180,11 @@ impl X1 {
         base.prg_ram_enabled = false;
         base.prg_ram
             .resize(if i.mapper == 82 { 5120 } else { 128 }, 0);
+        if base.battery {
+            // NES 2.0 cannot express 5 KiB, whatever the header says instead.
+            base.battery_offset = 0;
+            base.battery_len = base.prg_ram.len();
+        }
         Self {
             base,
             chr: [0; 6],

@@ -157,3 +157,14 @@ fn etrom_saves_its_first_ram_chip() {
     assert_eq!((saved_len(&*m), m.battery_ram().unwrap()[0]), (Some(0x2000), 0x11));
 }
 
+/// The X1-017 has 5 KiB, a size that a NES 2.0 header cannot give.
+#[test]
+fn the_whole_ram_of_a_taito_x1_017_is_saved() {
+    for size in [6, 7] {
+        let mut bytes = image(82, 0, 8, 16);
+        bytes[6] |= 2;
+        bytes[10] = size << 4;
+        let m = create(&parse(&bytes).unwrap()).unwrap();
+        assert_eq!(saved_len(&*m), Some(5120));
+    }
+}
