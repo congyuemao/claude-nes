@@ -304,6 +304,65 @@ test("without room for the copy the original stays", async () => {
   assert.deepEqual(bytesOf(browser.copies(1)).map(bytes => bytes[0]), [1]);
 });
 
+test("progress beside another page's save is kept even when an import that found no room is taken", async () => {
+  const browser = createBrowser(), a = await browser.open(), b = await browser.open();
+  await a.press(9, 0);
+  await b.press(0, 7);
+  browser.failNext = new DOMException("Full", "QuotaExceededError");
+  assert.equal((await b.swap([50, 0], "import")).saved, false);
+  b.set(50, 0);
+  assert.equal(await b.battery.persist("import"), true);
+  assert.deepEqual(browser.main(1), [50, 0]);
+  has(browser, [9, 0]);
+  has(browser, [0, 7]);
+});
+
+for (const why of ["import", "state"]) {
+  test("closing with a " + why + " that was taken but not stored keeps what was stored beside", async () => {
+    const browser = createBrowser(), a = await browser.open(), b = await browser.open();
+    await a.press(9, 0);
+    await b.press(0, 7);
+    browser.failNext = new DOMException("Full", "QuotaExceededError");
+    await b.swap([50, 0], why);
+    b.set(50, 0);
+    browser.failNext = new DOMException("Full", "QuotaExceededError");
+    assert.equal(await b.battery.persist(why), false);
+    await b.close();
+    const next = await browser.open();
+    assert.deepEqual([...next.ram], [9, 0]);
+    has(browser, [0, 7]);
+    has(browser, [50, 0]);
+    // The same when the page lives on: hidden, and then there is room.
+    const c = await browser.open();
+    await a.press(9, 1);
+    await c.press(0, 8);
+    browser.failNext = new DOMException("Full", "QuotaExceededError");
+    await c.swap([60, 0], why);
+    c.set(60, 0);
+    browser.failNext = new DOMException("Full", "QuotaExceededError");
+    await c.battery.persist(why);
+    c.battery.leave();
+    await browser.settled();
+    for (const save of [[9, 1], [0, 8], [60, 0]]) has(browser, save);
+    assert.deepEqual([browser.copies(1).filter(copy => copy.bases), { ...browser.words }], [[], {}]);
+  });
+}
+
+test("a state loaded beside another page's save does not pass for progress on this page's older one", async () => {
+  const browser = createBrowser(), a = await browser.open();
+  await a.press(2, 2);
+  a.set(3, 3);
+  browser.failNext = new DOMException("Full", "QuotaExceededError");
+  await a.swap([1, 1], "state");
+  a.set(1, 1); // [3, 3] is given up, [2, 2] is not.
+  browser.oldPageSaves(1, 4, 4);
+  assert.equal(await a.battery.persist("state"), false);
+  await a.battery.takeOther();
+  assert.deepEqual(browser.main(1), [4, 4]);
+  has(browser, [2, 2]);
+  has(browser, [1, 1]);
+});
+
 test("an import that could not be stored doesn't push out the save when the page closes", async () => {
   const browser = createBrowser(), a = await browser.open();
   await a.press(1, 1);
@@ -608,6 +667,46 @@ test("a page with older progress asks after a choice in another one, a page with
   assert.deepEqual(quiet.conflicts, []);
   assert.equal(await quiet.press(1, 2), true);
   assert.deepEqual(browser.main(1), [1, 2]);
+});
+
+test("a page that saves while it looks does not go along with the choice unasked", async () => {
+  const browser = createBrowser();
+  browser.oldPageSaves(1, 1, 1);
+  const c = await browser.open(), p = await browser.open();
+  await c.press(3, 3);
+  await c.swap([1, 1], "restore");
+  const looking = p.battery.check();
+  p.set(2, 2);
+  await looking;
+  assert.equal(await p.battery.persist(), false);
+  assert.deepEqual([p.conflicts, browser.main(1)], [[true], [1, 1]]);
+});
+
+test("of two last words in the same moment the later one counts, wherever it is", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1e12 });
+  for (const later of ["localStorage", "the database"]) {
+    const browser = createBrowser(), a = await browser.open();
+    a.set(3, 3);
+    a.battery.leave();
+    browser.noLocalStorage = later === "the database";
+    a.set(3, 4);
+    await a.close({ survive: later === "localStorage" ? "nothing survives" : "committed survive" });
+    const next = await browser.open();
+    assert.deepEqual([...next.ram], [3, 4], later);
+    assert.deepEqual(browser.copies(1), []);
+  }
+});
+
+test("a page goes on saving after its site data was cleared", async () => {
+  const browser = createBrowser(), a = await browser.open();
+  await a.press(1, 1);
+  await a.swap([5, 5], "import");
+  for (const rows of browser.data.stores.values()) rows.length = 0;
+  a.set(6, 6);
+  const saving = a.battery.persist();
+  a.set(7, 7);
+  assert.deepEqual([await saving, await a.battery.persist()], [true, true]);
+  assert.deepEqual([browser.main(1), a.conflicts], [[7, 7], []]);
 });
 
 test("an import keeps this page's save under the one a released player has just written", async () => {
