@@ -1,3 +1,11 @@
+## Test ROM suite. One test per line: path, number of frames, tags. "# ..." starts a group, "## ..." is a comment.
+## No tag: the ROM judges itself (blargg's $6000 protocol or a "Passed" on screen). Tags that grade otherwise:
+##   accept=A,B      a word on the final screen is one of the values the ROM's source gives as correct
+##   crc=HHHHHHHH    checksum of the last frame, or of several: crc=120:HHHHHHHH,240:HHHHHHHH
+##   holy            Holy Mapperel's report, for the mapper number in the file name
+##   mixer, dmc=CASE, volume=FILE    measurements of the sound
+## Others: input=SCRIPT (controller), pal, ntsc (checksum the NTSC filter's output), info (not scored).
+## A mistake in any line stops the whole run. crates/nes-headless/src/list.rs has the details.
 # CPU instructions
 ../test-roms/ntr/instr_test-v5/rom_singles/01-basics.nes 2400
 ../test-roms/ntr/instr_test-v5/rom_singles/02-implied.nes 2400
@@ -190,7 +198,7 @@
 ../test-roms/ntr/mmc3_test/4-scanline_timing.nes 1200
 ../test-roms/ntr/mmc3_test/5-MMC3.nes 1200
 ../test-roms/ntr/mmc3_test/6-MMC6.nes 1200
-# PPU/visual demos: on-screen result verified by inspection against each ROM's documentation, then locked by frame CRC
+# PPU/visual demos: on-screen result verified by inspection, then locked by frame CRC
 ../test-roms/ntr/nmi_sync/demo_ntsc.nes 300 crc=A56F8991
 ../test-roms/ntr/scanline/scanline.nes 300 crc=8191B222
 ../test-roms/ntr/scrolltest/scroll.nes 300 crc=45F4C895

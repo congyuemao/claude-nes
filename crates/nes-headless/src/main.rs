@@ -9,10 +9,12 @@ mod args;
 mod audio;
 mod debug;
 mod json;
+mod list;
 mod png;
 mod report;
 mod scan;
 mod script;
+mod sha256;
 mod statetest;
 mod suite;
 mod testrom;
@@ -26,7 +28,7 @@ use script::Script;
 
 const USAGE: &str = "usage:
   nes-headless run <rom> [--frames N] [--png out.png]          grade one test ROM
-  nes-headless suite <list.txt> [--json F] [--md F] [--filter S]
+  nes-headless suite <list.txt> [--json F] [--md F] [--filter S] [--observe]
   nes-headless nestest <nestest.nes> <nestest.log>
   nes-headless accuracycoin <AccuracyCoin.nes> <tests.tsv> [--json F] [--md F] [--png F]
   nes-headless statetest <rom> <frames>                        save/load determinism
@@ -37,7 +39,8 @@ const USAGE: &str = "usage:
   nes-headless info <rom> --trace STEPS [--until-pc HEX]
   nes-headless trace <rom> <frames> [--last N] [--input SCRIPT]
 SCRIPT: frame=BUTTONS;... with buttons from ABSTUDLR (S = Select, T = Start),
-        or K<port>:<0-255>[F] for an Arkanoid paddle, e.g. \"60=T;66=;120=A\"";
+        or K<port>:<0-255>[F] for an Arkanoid paddle, e.g. \"60=T;66=;120=A\"
+--observe allows a run without scored tests; it can't report itself as passed.";
 
 /// Load a game file (cartridge, or disk image with the FDS BIOS).
 pub fn open(path: &Path) -> Result<Nes, String> {
@@ -57,9 +60,15 @@ fn plan(command: &str, rest: &[String]) -> Result<Job, String> {
             Box::new(move || run_one(Path::new(a.word("rom")), frames, a.option("--png")))
         }
         "suite" => {
-            let a = Args::parse(rest, &["list.txt"], &["--json", "--md", "--filter"], &[])?;
+            let a = Args::parse(rest, &["list.txt"], &["--json", "--md", "--filter"], &["--observe"])?;
             Box::new(move || {
-                suite::run(Path::new(a.word("list.txt")), a.option("--json"), a.option("--md"), a.option("--filter"))
+                let options = suite::SuiteOptions {
+                    json: a.option("--json"),
+                    md: a.option("--md"),
+                    filter: a.option("--filter"),
+                    observe: a.has("--observe"),
+                };
+                suite::run(Path::new(a.word("list.txt")), &options)
             })
         }
         "nestest" => {

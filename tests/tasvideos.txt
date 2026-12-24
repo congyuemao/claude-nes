@@ -1,9 +1,12 @@
-# TASVideos NES accuracy test list (https://tasvideos.org/EmulatorResources/NESAccuracyTests), 156 ROMs.
+## TASVideos NES accuracy test list (https://tasvideos.org/EmulatorResources/NESAccuracyTests), 156 ROMs.
+## The format is explained in suite.txt.
 # TASVideos: APU tests
-../test-roms/ntr/apu_mixer/dmc.nes 3600
-../test-roms/ntr/apu_mixer/noise.nes 3600
-../test-roms/ntr/apu_mixer/square.nes 3600
-../test-roms/ntr/apu_mixer/triangle.nes 3600
+## The four mixer ROMs can't hear themselves: they report "finished" at $6000, and their text says what a
+## person should hear. So the sound is measured. Fading noise needs another measurement than the three tones.
+../test-roms/ntr/apu_mixer/dmc.nes 900 mixer
+../test-roms/ntr/apu_mixer/noise.nes 1800 mixer info
+../test-roms/ntr/apu_mixer/square.nes 1800 mixer
+../test-roms/ntr/apu_mixer/triangle.nes 900 mixer
 ../test-roms/ntr/apu_reset/4015_cleared.nes 3600
 ../test-roms/ntr/apu_reset/4017_timing.nes 3600
 ../test-roms/ntr/apu_reset/4017_written.nes 3600
@@ -156,7 +159,9 @@
 # TASVideos: Miscellaneous tests
 ../test-roms/ntr/PaddleTest3/PaddleTest.nes 240 crc=F1CB57DF input=0=K0:100;120=K0:197F
 ../test-roms/ntr/read_joy3/test_buttons.nes 900 input=120=A;126=;160=B;166=;200=S;206=;240=T;246=;280=U;286=;320=D;326=;360=L;366=;400=R;406=
-../test-roms/ntr/read_joy3/thorough_test.nes 3600 visual
+## This one checks its 1,000 readings itself (source/thorough_test.s ends in tests_passed or test_failed)
+## and prints the result, so its own verdict counts.
+../test-roms/ntr/read_joy3/thorough_test.nes 3600
 # TASVideos: Demos that require accuracy
 ../test-roms/extra/full_nes_palette.nes 300 crc=E0FE9242
 ../test-roms/ntr/full_palette/flowing_palette.nes 300 crc=79F582EF
