@@ -24,13 +24,15 @@ pub fn load(data: &[u8]) -> Result<(RomInfo, Box<dyn Mapper>), Refusal> {
 }
 
 /// [`load`], taking the game for a European one if its header leaves that
-/// open: iNES 1.0 headers rarely say, only NES 2.0 ones have to.
+/// open: iNES 1.0 headers rarely say, only NES 2.0 ones have to. The arcade
+/// cabinets were the same everywhere.
 pub fn load_as(data: &[u8], european: bool) -> Result<(RomInfo, Box<dyn Mapper>), Refusal> {
     if fds::is_disk_image(data) {
         return Err(Refusal::NeedsFdsBios);
     }
     let mut info = parse_rom(data).map_err(|e| Refusal::unreadable(data, e))?;
-    if european && !info.nes2 && info.timing == Timing::Ntsc {
+    let cabinet = matches!(info.console_type, ConsoleType::VsSystem(_));
+    if european && !info.nes2 && info.timing == Timing::Ntsc && !cabinet {
         info.timing = Timing::Pal;
     }
     if let Some(refusal) = Refusal::of_console(&info) {

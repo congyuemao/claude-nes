@@ -227,3 +227,20 @@ fn reset_keeps_the_cpu_and_the_apu_on_the_same_cycle() {
         assert_eq!(nes.cycle_count, before + 8);
     }
 }
+
+/// Only an arcade cabinet's picture carries the number of a palette.
+#[test]
+fn a_picture_with_foreign_colors_is_damaged() {
+    let mut nes = test_console();
+    nes.run_frame();
+    let good = nes.save_state();
+    for (pixel, fits) in [(0x1FF, true), (0x200, false), (0xFFFF, false)] {
+        nes.ppu.frame_buffer_mut()[1000] = pixel;
+        let state = nes.save_state();
+        nes.load_state(&good).unwrap();
+        assert_eq!(nes.load_state(&state).is_ok(), fits, "{pixel:04X}");
+        if !fits {
+            assert!(nes.save_state() == good);
+        }
+    }
+}

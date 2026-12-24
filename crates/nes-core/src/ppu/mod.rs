@@ -163,7 +163,7 @@ pub struct Ppu {
 
     /// Fixed by the console, not part of its state.
     #[serde(skip)]
-    model: Model,
+    pub(crate) model: Model,
     /// What the cartridge hears of the address bus.
     #[serde(skip)]
     listener: Listener,
@@ -231,7 +231,7 @@ impl Ppu {
         }
         let in_flight = self.out_pipe.iter().flatten();
         if in_flight.into_iter().any(|&(i, color)| i as usize >= WIDTH * HEIGHT || color > 0x3F)
-            || self.frame.iter().any(|&pixel| pixel >> rgb::SHIFT > rgb::PALETTES)
+            || self.frame.iter().any(|&pixel| pixel > 0x1FF && pixel & !0x1FF != self.model.palette)
         {
             return Err("picture");
         }
@@ -318,14 +318,11 @@ impl Ppu {
         }
     }
 
-    pub(crate) fn model(&self) -> Model {
-        self.model
-    }
-
-    pub(crate) fn set_model(&mut self, model: Model) {
-        self.model = model;
+    /// Put the palette's number on the whole picture: on the empty one of a
+    /// new console, and on one from a state older than these numbers.
+    pub(crate) fn label_picture(&mut self) {
         for pixel in &mut self.frame {
-            *pixel = *pixel & 0x1FF | model.palette;
+            *pixel = *pixel & 0x1FF | self.model.palette;
         }
     }
 
@@ -351,6 +348,11 @@ impl Ppu {
 
     pub fn frame_buffer(&self) -> &[u16] {
         &self.frame
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_buffer_mut(&mut self) -> &mut [u16] {
+        &mut self.frame
     }
 
     /// NMI output line (active when the vblank flag and NMI enable are both set).

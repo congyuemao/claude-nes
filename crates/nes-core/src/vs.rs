@@ -126,7 +126,8 @@ pub(crate) fn ppu_model(ppu: VsPpu) -> Model {
 impl Nes {
     /// Turn a new console into the cabinet a Vs. game was made for.
     pub(crate) fn build_cabinet(&mut self, system: VsSystem) {
-        self.ppu.set_model(ppu_model(system.ppu));
+        self.ppu.model = ppu_model(system.ppu);
+        self.ppu.label_picture();
         self.peripherals = [Peripheral::Vs(VsPort::default()), Peripheral::Vs(VsPort::default())];
         self.vs = Some(Cabinet { system, controls: VsControls::default() });
         self.wire_sticks();
@@ -409,6 +410,7 @@ mod tests {
         home.run_frame();
         arcade.load_state(&home.save_state()).unwrap();
         assert_eq!((arcade.vs_dips(), arcade.cpu_state()), (0x05, home.cpu_state()));
+        assert!(arcade.frame_buffer().iter().all(|pixel| pixel >> 9 == 1), "the RP2C03's colours");
     }
 
     /// The 2C02 leaves out a dot of every other frame for its color carrier.

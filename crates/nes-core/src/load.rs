@@ -179,6 +179,9 @@ mod tests {
         // The same console as with a header that says so.
         let mut marked = cartridge();
         marked[9] = 1;
+        let mut arcade = cartridge();
+        arcade[7] = 1;
+        assert_eq!(load_game(&arcade, "Game (E).nes", None).unwrap().region, crate::Region::Ntsc);
         let named = load_game(&cartridge(), "Game (E).nes", None).unwrap();
         let marked = load_game(&marked, "Game.nes", None).unwrap();
         assert!(named.save_state() == marked.save_state());
