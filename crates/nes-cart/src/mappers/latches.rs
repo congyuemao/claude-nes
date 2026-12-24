@@ -1,6 +1,6 @@
 //! Data-latch boards whose ROM bank selects are wired directly to CPU data.
 use super::{discrete::Discrete, hv_mirroring, single_screen};
-use crate::{CartBase, RomInfo};
+use crate::{CartBase, Mirroring, RomInfo};
 pub(super) fn new(i: &RomInfo) -> Discrete {
     let name = match i.mapper {
         38 => "Bit Corp. PCI-556",
@@ -21,7 +21,7 @@ pub(super) fn new(i: &RomInfo) -> Discrete {
         240 => "C&E",
         _ => unreachable!(),
     };
-    let mut m = Discrete::new(i, name, write);
+    let mut m = Discrete::new(i, name, if i.mapper == 70 && !i.nes2 { write_70_or_152 } else { write });
     if matches!(i.mapper, 70 | 78 | 89 | 152) || (i.mapper == 184 && m.base.chr_is_ram) {
         m.base.set_prg_16k(1, -1);
     }
@@ -40,6 +40,21 @@ pub(super) fn new(i: &RomInfo) -> Discrete {
     }
     m
 }
+/// Mapper 152 was split from 70 after iNES, so old headers of its games (Arkanoid II, Saint
+/// Seiya, ...) still say 70: the same latch, but bit 7 selects the nametable page instead of
+/// solder pads. On a hardwired board that bit has nothing to select, since none has more
+/// than 128 KiB of PRG ROM. So the first write that sets it tells the board, and from then
+/// on it is one-screen, which save states keep as the mirroring.
+/// https://www.nesdev.org/wiki/INES_Mapper_152
+fn write_70_or_152(b: &mut CartBase, a: u16, v: u8) {
+    let page = (a >= 0x8000).then(|| b.bus_conflict(a, v) & 0x80 != 0);
+    write(b, a, v);
+    let one_screen = matches!(b.mirroring, Mirroring::SingleScreenA | Mirroring::SingleScreenB);
+    if let Some(upper) = page.filter(|&upper| upper || one_screen) {
+        b.set_mirroring(single_screen(upper));
+    }
+}
+
 fn write(b: &mut CartBase, a: u16, v: u8) {
     let rom = a >= 0x8000;
     let mid = (0x6000..0x8000).contains(&a);

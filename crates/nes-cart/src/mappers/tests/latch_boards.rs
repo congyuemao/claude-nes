@@ -216,3 +216,74 @@ fn supported_registry_is_sorted_and_constructs_every_listed_board() {
         assert_eq!(m.base().mapper_id, id);
     }
 }
+
+/// The iNES 1.0 image of `info`'s board: 128 KiB of PRG and CHR ROM, horizontal mirroring.
+fn ines1(mapper: u16) -> RomInfo {
+    let mut info = info(mapper, 0, 8, 16);
+    info.nes2 = false;
+    info
+}
+
+fn pages(m: &dyn Mapper) -> [u8; 4] {
+    m.base().nt_map.map(|page| match page {
+        crate::NtSource::Ciram(page) => page,
+        crate::NtSource::Chr(_) => unreachable!(),
+    })
+}
+
+/// Boards numbered 152 and 207 since NES 2.0 come with iNES 1.0 headers for 70 and 80.
+/// The bit with which their games pick the nametable page has no other use there.
+#[test]
+fn old_headers_do_not_hide_the_boards_that_pick_the_nametable_page() {
+    // (mapper, register, plain bank, the same bank with the page bit, pages of a hardwired board)
+    for (id, a, plain, paged) in [(70, 0x9fff, 0x35, 0xb5), (80, 0x7ef0, 0x0a, 0x8a)] {
+        let mut m = create(&ines1(id)).unwrap();
+        // Never seen the bit: solder pads.
+        m.cpu_write(a, plain);
+        assert_eq!(pages(&*m), [0, 0, 1, 1], "mapper {id}");
+        let hardwired = m.save_state();
+        let banks = (prg(&mut *m), chr(&mut *m));
+        m.cpu_write(a, paged);
+        let upper = if id == 70 { [1; 4] } else { [1, 1, 0, 0] };
+        assert_eq!(pages(&*m), upper, "mapper {id}");
+        assert_eq!((prg(&mut *m), chr(&mut *m)), banks, "the bit is not part of the bank");
+        let on_upper = m.save_state();
+        m.cpu_write(a, plain);
+        assert_eq!(pages(&*m), [0; 4], "mapper {id}");
+        let on_lower = m.save_state();
+
+        // A fresh console loads all three: also saves made before the board was known.
+        for (state, now) in [(&hardwired, [0, 0, 1, 1]), (&on_upper, upper), (&on_lower, [0; 4])] {
+            let mut m = create(&ines1(id)).unwrap();
+            m.load_state(state).unwrap();
+            assert_eq!(pages(&*m), now);
+            assert!(m.save_state() == *state);
+            let one_screen = now != [0, 0, 1, 1];
+            m.cpu_write(a, plain);
+            assert_eq!(pages(&*m), if one_screen { [0; 4] } else { now }, "mapper {id}");
+            m.cpu_write(a, paged);
+            assert_eq!(pages(&*m), upper);
+        }
+
+        // Where the bit is masked by a bus conflict, or the header is a NES 2.0 one, nothing changes.
+        let mut nes2 = board(id, 0, 8, 16);
+        nes2.cpu_write(a, paged);
+        assert_eq!(pages(&*nes2), [0, 0, 1, 1]);
+    }
+    let mut m = create(&ines1(70)).unwrap();
+    m.cpu_write(0x8000, 0xff); // the ROM drives 0
+    assert_eq!(pages(&*m), [0, 0, 1, 1]);
+    // The X1-005's own mirroring register keeps working, but not on the 207 wiring.
+    let mut m = create(&ines1(80)).unwrap();
+    m.cpu_write(0x7ef6, 1);
+    assert_eq!(pages(&*m), [0, 1, 0, 1]);
+    m.cpu_write(0x7ef1, 0x80);
+    m.cpu_write(0x7ef6, 0);
+    assert_eq!(pages(&*m), [0, 0, 1, 1]);
+    // With 256 KiB of CHR ROM the bit is part of the bank.
+    let mut big = info(80, 0, 8, 32);
+    big.nes2 = false;
+    let mut m = create(&big).unwrap();
+    m.cpu_write(0x7ef0, 0x8a);
+    assert_eq!((pages(&*m), m.ppu_peek(0)), ([0, 0, 1, 1], 0x8a));
+}

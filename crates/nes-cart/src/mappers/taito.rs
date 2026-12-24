@@ -151,12 +151,26 @@ pub(super) struct X1 {
     latch: u8,
     counter: u16,
     control: u8,
+    /// Bit 7 of the two 2 KiB CHR banks selects the nametable page: the X1-005 wiring that
+    /// got its own number, 207, after iNES. Its game (Fudou Myouou Den) is still found
+    /// under mapper 80, where that bit has nothing to select with up to 128 KiB of CHR
+    /// ROM. So on such an iNES 1.0 image the first bank that sets it tells the wiring.
+    /// Not in save states, but the banks and nametables there show it.
+    /// https://www.nesdev.org/wiki/INES_Mapper_207
+    #[serde(skip)]
+    chr_picks_nametable: bool,
+    #[serde(skip)]
+    may_be_207: bool,
 }
 impl X1 {
-    fn restore(&mut self, _live: &Self) -> Result<(), String> {
+    fn restore(&mut self, live: &Self) -> Result<(), String> {
         if !matches!(self.swap, 0 | 4) {
             return Err("Invalid Taito CHR slot".into());
         }
+        self.may_be_207 = live.may_be_207;
+        let one_page = self.base.nt_map == [NtSource::Ciram(0); 4];
+        self.chr_picks_nametable = live.chr_picks_nametable
+            || (self.may_be_207 && (one_page || self.chr[..2].iter().any(|bank| bank & 0x80 != 0)));
         Ok(())
     }
 
@@ -174,6 +188,8 @@ impl X1 {
             latch: 0,
             counter: 17,
             control: 0,
+            chr_picks_nametable: i.mapper == 207,
+            may_be_207: i.mapper == 80 && !i.nes2 && (1..=0x20000).contains(&i.chr_rom.len()),
         }
     }
     fn sync(&mut self) {
@@ -184,7 +200,7 @@ impl X1 {
                 self.chr[i - 2]
             };
             self.base.set_chr_1k(i ^ self.swap, bank as isize);
-            if i < 4 && self.base.mapper_id == 207 {
+            if i < 4 && self.chr_picks_nametable {
                 self.base.set_nametable(i, NtSource::Ciram(bank >> 7));
             }
         }
@@ -254,10 +270,11 @@ impl Mapper for X1 {
         match addr {
             0x7ef0..=0x7ef5 => {
                 self.chr[(addr & 15) as usize] = v;
+                self.chr_picks_nametable |= self.may_be_207 && addr <= 0x7ef1 && v & 0x80 != 0;
                 self.sync();
             }
             0x7ef6 => {
-                if self.base.mapper_id != 207 {
+                if !self.chr_picks_nametable {
                     self.base.set_mirroring(hv_mirroring(v ^ 1));
                 }
                 if x17 {
