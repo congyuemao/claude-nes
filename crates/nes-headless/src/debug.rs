@@ -1,5 +1,6 @@
 //! Debugging commands: the nestest CPU log comparison, register snapshots
-//! (`info`) and the instructions leading up to a CPU jam (`trace`).
+//! (`info`) and the instructions leading up to a CPU jam (`trace`). The last two
+//! also report every change of an FDS disk side.
 
 use std::collections::VecDeque;
 
@@ -75,10 +76,26 @@ fn parse_nestest_line(line: &str) -> Option<CpuState> {
     })
 }
 
+/// Reports the disk side in the drive (or on its way in) when it changes.
+struct DiskWatch(Option<usize>);
+
+impl DiskWatch {
+    fn look(&mut self, nes: &Nes, frame: u64) {
+        let side = nes.disk_inserted();
+        if side != self.0 {
+            println!("frame {frame:5} disk: {}", side.map_or("none".to_owned(), nes_core::disk_side_name));
+            self.0 = side;
+        }
+    }
+}
+
 /// Print CPU and PPU registers ten times over `frames` frames.
 pub fn info(mut nes: Nes, frames: u32) {
+    let mut disk = DiskWatch(None);
+    disk.look(&nes, 0);
     for f in 0..frames {
         nes.run_frame();
+        disk.look(&nes, f.into());
         if f % (frames / 10).max(1) == 0 || f + 1 == frames {
             let (c, m, v, t) = nes.ppu.debug_regs();
             let s = nes.cpu_state();
@@ -136,10 +153,12 @@ pub fn trace(mut nes: Nes, frames: u64, keep: usize, script: &Script) {
     let mut ring = VecDeque::with_capacity(keep);
     let start = nes.ppu.frame_count;
     let mut applied = u64::MAX;
+    let mut disk = DiskWatch(nes.disk_inserted());
     while nes.ppu.frame_count - start < frames && !nes.jammed {
         let f = nes.ppu.frame_count - start;
         if f != applied {
             script.apply(&mut nes, f as u32);
+            disk.look(&nes, f);
             applied = f;
         }
         let s = nes.cpu_state();
