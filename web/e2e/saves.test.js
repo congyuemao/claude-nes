@@ -378,7 +378,7 @@ describe("imports and states", { concurrency: 3 }, () => {
     await list(page).filter({ hasText: "the moment before you went back" }).waitFor();
     // An earlier state exported and imported again is the same one.
     const file = await exported(page, button(list(page).filter({ hasText: "replaced by a newer one" }), /Export/));
-    assert.equal(file.name, "Game 0.nes.state1");
+    assert.match(file.name, /^Game[ _]0\.nes\.state1$/); // WebKit on Linux doesn't like spaces.
     await press(page, "B", 3);
     await pick(page, { name: file.name, mimeType: "application/octet-stream", buffer: file.all });
     await says(page, "transfer-note", "State imported");
