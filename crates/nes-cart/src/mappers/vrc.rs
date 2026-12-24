@@ -99,6 +99,8 @@ impl Vrc24 {
         if !valid_pins || !matches!(self.swap, 0 | 2) {
             return Err("Invalid VRC wiring".into());
         }
+        // Players up to v0.4.0 let $9002 switch 8 KiB of VRC4 RAM off.
+        self.base.prg_ram_enabled |= self.ram_always_on();
         self.irq.validate()
     }
 
@@ -122,9 +124,8 @@ impl Vrc24 {
         if unknown && base.prg_ram.len() < 0x2000 {
             base.prg_ram.resize(0x2000, 0);
         }
-        base.prg_ram_enabled = (vrc2 && has_ram) || unknown;
         base.set_prg_16k(1, -1);
-        Self {
+        let mut board = Self {
             base,
             pins,
             candidates: unknown.then_some((first, second)),
@@ -135,11 +136,20 @@ impl Vrc24 {
             prg: 0,
             swap: 0,
             irq: VrcIrq::default(),
-        }
+        };
+        board.base.prg_ram_enabled = board.ram_always_on();
+        board
     }
     /// Boards of unknown kind keep their RAM enabled (see `new`).
     fn unknown_ram(&self) -> bool {
         self.base.submapper == 0 && self.base.mapper_id != 22
+    }
+
+    /// Only the 2 KiB on some VRC4 boards hangs on the chip's enable output.
+    /// 8 KiB have a decoder of their own, as does all RAM next to a VRC2
+    /// (NESdev wiki, "VRC2 and VRC4": "PRG RAM Control ($9002)").
+    fn ram_always_on(&self) -> bool {
+        self.unknown_ram() || !self.microwire && (self.vrc2 || self.base.prg_ram.len() >= 0x2000)
     }
 
     fn read(&self, addr: u16, bus: u8) -> u8 {
@@ -200,7 +210,7 @@ impl Mapper for Vrc24 {
             9 if port == 0 => self.base.set_mirroring(mirroring(value)),
             9 if port == 2 => {
                 self.swap = (value & 2) as usize;
-                self.base.prg_ram_enabled = value & 1 != 0 && !self.microwire || self.unknown_ram();
+                self.base.prg_ram_enabled = self.ram_always_on() || value & 1 != 0 && !self.microwire;
                 self.base.set_prg_8k(self.swap, self.prg as isize);
                 self.base.set_prg_8k(self.swap ^ 2, -2);
             }

@@ -407,6 +407,25 @@ fn ines_mmc5_saves_all_banks_and_imports_the_first_bank() {
     assert_eq!(save[65535], 0x71);
 }
 
+/// $9002 only reaches the RAM on boards that use the VRC4's enable output,
+/// the ones with 2 KiB.
+#[test]
+fn vrc4_ram_of_8k_is_always_there() {
+    for (size, always) in [(5, false), (7, true)] {
+        let mut bytes = image(25, 1, 8, 8);
+        bytes[10] = size;
+        let mut m = create(&parse(&bytes).unwrap()).unwrap();
+        m.cpu_write(0x9001, 1); // A1 selects port 1, A0 port 2
+        m.cpu_write(0x6000, 0x5a);
+        assert_eq!(m.cpu_read(0x6000, 0xee), 0x5a);
+        m.cpu_write(0x9001, 0);
+        assert_eq!(m.cpu_read(0x6000, 0xee), if always { 0x5a } else { 0xee });
+        m.reset(false);
+        m.cpu_write(0x6000, 0x11);
+        assert_eq!(m.cpu_read(0x6000, 0xee), if always { 0x11 } else { 0xee });
+    }
+}
+
 #[test]
 fn vrc_restores_open_and_resolved_wiring() {
     let mut m = board(23, 0, 2, 8);
