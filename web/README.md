@@ -31,9 +31,9 @@ The browser looks for battery changes every second and writes them once the game
 
 **The same game in two pages.** A page writes over the stored save only if that is still the one it loaded or wrote itself. Otherwise another page has saved, and this page keeps its own progress beside that save, in a record of its own. It pauses and asks once which of the two to go on with; **Decide later** plays on, still saving beside. A page also looks when you come back to it.
 
-**Earlier saves (之前的存档)**, below the import button, lists what gave way: the save not chosen in such a case, the ones replaced by an import, by loading a state or by going back to an earlier save, replaced quick states, and saves that an older version of this player has written over. **Restore** brings one back and keeps the present one in the list; **Export** downloads it. The newest ten different battery saves and five states of each game stay.
+**Earlier saves (之前的存档)**, below the import button, lists what gave way: the save not chosen in such a case, the ones replaced by an import, by loading a state or by going back to an earlier save, replaced quick states, and saves that an older version of this player has written over. **Restore** brings one back and keeps the present one in the list; **Export** downloads it. The newest ten different battery saves and five states of each game stay. One thing is not kept: a quick state that a page of an older version writes over with its F5. Only that version could keep it, and it doesn't.
 
-**Closing the page.** Progress from the last seconds is left in the browser on the way out and taken over at the next start of the game. If another page has saved in between, it goes to the list instead.
+**Closing the page.** Progress from the last seconds is left in the browser on the way out and taken over at the next start of the game. If another page has saved in between, or you have chosen between saves since, it goes to the list instead.
 
 If storage fails, the page says so and tries again with the next autosave. Use **Export in-game save** before closing the page. When switching games, cancel the discard prompt to stay in the current game and export. An import or a state that would replace a save the browser can't keep asks once more.
 
@@ -53,7 +53,7 @@ Run the JS tests without building or downloading any ROMs.
 node --test web/tests/*.test.js
 ```
 
-`web/tests/browser.js` stands in for IndexedDB, localStorage and pages that are closed in the middle of a write.
+`web/tests/browser.js` stands in for IndexedDB, localStorage and pages that are closed in the middle of a write. `interleavings.test.js` plays 400 random stories of several pages with it; `RUNS=20000` tries more, and `SEED=17` tells one of them.
 
 The tests in `web/e2e/` play the two built players in a real browser: starting, saving, two pages with one game, a page of v0.4.0 next to this one, leaving the page right after a change, imports, failing storage, a phone-size screen and the single file from disk. They need [Playwright](https://playwright.dev), the only package here, and only for these tests. They bring their own tiny game.
 

@@ -238,6 +238,30 @@ describe("leaving the page right after a change", { concurrency: 3 }, () => {
     });
   }
 
+  test("does not overturn a later choice of an older save", async () => {
+    const { context, open, saved, close } = await profile(browser, host.origin);
+    const first = await open();
+    await press(first, "A");
+    await saved(1, 0);
+    await first.keyboard.press("F5");
+    await says(first, "state-note", "State saved");
+    await context.addInitScript(() => { window.autosaveEvery = 1e6; });
+    const gone = await open();
+    await press(gone, "B");
+    await gone.evaluate(() => { location.href = "/empty"; });
+    await gone.waitForURL("**/empty");
+    await press(first, "A", 2);
+    await saved(3, 0);
+    // Back to the very bytes that the page left behind came from.
+    await first.keyboard.press("F8");
+    await saved(1, 0);
+    await first.close();
+    const next = await open();
+    assert.deepEqual(await inGame(next), [1, 0]);
+    assert.deepEqual((await recoverable(next)).sort(), ["1,0", "1,1", "3,0"]);
+    await close();
+  });
+
   test("keeps this page's progress in a conflict too", async () => {
     const { open, saved, close } = await profile(browser, host.origin);
     const a = await open(), b = await open();
@@ -415,14 +439,25 @@ describe("storage that fails", { concurrency: 3 }, () => {
     await page.evaluate(() => { window.noRoom = true; });
     await press(page, "A");
     await says(page, "save-note", "Couldn’t save in this browser");
-    await page.setInputFiles("#save-file", makeSave(9, 9));
-    await answer(page, true);
-    await page.locator("#question-text", { hasText: "couldn’t keep the in-game save" }).waitFor();
+    const asked = async () => {
+      await page.setInputFiles("#save-file", makeSave(9, 9));
+      await answer(page, true);
+      await page.locator("#question-text", { hasText: "couldn’t keep the in-game save" }).waitFor();
+    };
+    await asked();
     await answer(page, false);
     assert.deepEqual((await records()).main, [1, 0]);
+    // While the question is open again, there is room: for the game's progress,
+    // not for the import nobody has agreed to lose anything for.
+    await asked();
     await page.evaluate(() => { window.noRoom = false; });
     await saved(2, 0);
-    await says(page, "save-note", "In-game save kept");
+    await page.waitForTimeout(1000);
+    assert.deepEqual(await records(), { version: 3, main: [2, 0], all: [[2, 0]], copies: [] });
+    await answer(page, true);
+    await says(page, "transfer-note", "In-game save imported");
+    await saved(9, 9);
+    assert.deepEqual((await recoverable(page)).sort(), ["2,0", "9,9"]);
     await close();
   });
 
