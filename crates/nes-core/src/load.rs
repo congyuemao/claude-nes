@@ -83,17 +83,20 @@ pub fn find_fds_bios(game: &Path) -> Option<Vec<u8>> {
     candidates.iter().find_map(|p| std::fs::read(p).ok())
 }
 
-/// True when a ROM file name carries a European-only region tag:
-/// "(E)", "(Europe)", "(EU)" or "(PAL)", alone or with other European
-/// countries ("(Europe, Australia)"). "(UE)", "(USA, Europe)" and "(W)" are
-/// not: those cartridges ran on NTSC consoles too.
+/// True when a ROM file name carries a tag that names only PAL regions: Europe,
+/// one of its countries or Australia, written out ("(Europe)", "(Germany)",
+/// "(Europe, Australia)") or as the letters of the GoodNES names ("(E)", "(G)").
+/// NesCartDB has every dump of the licensed library with such a tag on PAL
+/// boards only. "(UE)", "(USA, Europe)" and "(W)" are not such tags: those
+/// cartridges ran on NTSC consoles too.
 pub fn name_suggests_pal(file_name: &str) -> bool {
-    const PAL: [&str; 4] = ["e", "europe", "eu", "pal"];
-    const EUROPEAN: [&str; 8] = ["australia", "germany", "france", "spain", "italy", "uk", "sweden", "netherlands"];
+    const PAL: [&str; 27] = [
+        "pal", "e", "eu", "europe", "a", "australia", "f", "france", "g", "germany", "i", "ita", "italy", "s", "spa",
+        "spain", "sw", "swe", "sweden", "nl", "netherlands", "uk", "united kingdom", "norway", "denmark",
+        "finland", "scandinavia",
+    ];
     file_name.split('(').skip(1).filter_map(|s| s.split(')').next()).any(|group| {
-        let parts: Vec<String> = group.split(',').map(|p| p.trim().to_ascii_lowercase()).collect();
-        parts.iter().any(|p| PAL.contains(&p.as_str()))
-            && parts.iter().all(|p| PAL.contains(&p.as_str()) || EUROPEAN.contains(&p.as_str()))
+        group.split(',').all(|part| PAL.contains(&part.trim().to_ascii_lowercase().as_str()))
     })
 }
 
@@ -179,10 +182,13 @@ mod tests {
 
     #[test]
     fn european_only_tags_suggest_pal() {
-        for name in ["Tennis (E) [!].nes", "Mario Bros. (E) (PRG0) [!].nes", "Elite (Europe).nes", "X (PAL).nes", "Y (Europe, Australia).nes"] {
+        for name in ["Tennis (E) [!].nes", "Mario Bros. (E) (PRG0) [!].nes", "Elite (Europe).nes", "X (PAL).nes", "Y (Europe, Australia).nes",
+            "Maniac Mansion (G) [!].nes", "Shadowgate (Swe) [!].nes", "Rollerball (A) [!].nes", "Tecmo Cup (S).nes",
+            "Kirby's Adventure (F) [!].nes", "Asterix (Germany).nes", "Banana Prince (Germany) (Rev 1).nes"] {
             assert!(name_suggests_pal(name), "{name}");
         }
-        for name in ["Holy Diver (UE) (CE).nes", "Star Wars (W) (AM).nes", "Z (USA, Europe).nes", "Contra (J) [!].nes", "Eagle (Elite).nes", "Plain.nes"] {
+        for name in ["Holy Diver (UE) (CE).nes", "Star Wars (W) (AM).nes", "Z (USA, Europe).nes", "Contra (J) [!].nes", "Eagle (Elite).nes", "Plain.nes", "Game (En,Fr,De).nes", "Demo (PRG0) (V1.2).nes",
+            "Game (USA, Australia).nes", "Tetris (Rev A).nes", "Empty ().nes"] {
             assert!(!name_suggests_pal(name), "{name}");
         }
     }
