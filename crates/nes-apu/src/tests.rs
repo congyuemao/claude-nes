@@ -421,3 +421,87 @@ fn noise_sequences_use_both_feedback_taps_and_regional_periods() {
         }
     }
 }
+
+/// <https://www.nesdev.org/wiki/APU_Noise>, the table of timer periods. Dendy
+/// consoles have the APU timing of NTSC.
+#[test]
+fn all_sixteen_noise_periods_of_each_region() {
+    let ntsc = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068];
+    let pal = [4, 8, 14, 30, 60, 88, 118, 148, 188, 236, 354, 472, 708, 944, 1890, 3778];
+    for (region, periods) in [(Region::Ntsc, ntsc), (Region::Pal, pal), (Region::Dendy, ntsc)] {
+        for (rate, period) in periods.into_iter().enumerate() {
+            let mut apu = Apu::new(region);
+            for (addr, value) in [(0x4015, 8), (0x400c, 0x3f), (0x400e, rate as u8), (0x400f, 0)] {
+                apu.write(addr, value);
+            }
+            // The register holds a single 1 at power-on. The first step takes it out
+            // of bit 0, and 14 steps later the feedback is back there for one step.
+            let mut cycles_at = |level| {
+                let mut cycles = 0;
+                while apu.noise.output() == level {
+                    apu.clock();
+                    cycles += 1;
+                }
+                cycles
+            };
+            cycles_at(0);
+            assert_eq!([cycles_at(15), cycles_at(0)], [14 * period, period], "{region:?} rate {rate}");
+        }
+    }
+}
+
+/// Clocks of the timer per step of the sequencer, which is the period plus 1.
+fn pulse_period(pulse: &mut Pulse) -> u16 {
+    let mut ticks_at = |high: bool| {
+        let mut ticks = 0;
+        while (pulse.output() != 0) == high {
+            pulse.tick();
+            ticks += 1;
+            assert!(ticks < 0x8000, "the channel is silent");
+        }
+        ticks
+    };
+    ticks_at(true);
+    ticks_at(false);
+    ticks_at(true) - 1
+}
+
+/// <https://www.nesdev.org/wiki/APU_Sweep>, "Updating the period": the period
+/// changes if the divider stands at zero. After that the divider is reloaded if it
+/// was zero or $4001 has been written, and else counts down.
+#[test]
+fn sweep_periods_and_a_reload_in_the_middle_of_one() {
+    for p in 0..8u8 {
+        for reload_after in 0..=p + 1 {
+            let mut pulse = Pulse::new(false);
+            pulse.length.enable(true);
+            pulse.write(0, 0x3f); // 12.5%: one step of the sequencer is high
+            pulse.write(2, 100);
+            pulse.write(3, 0);
+            pulse.length.commit();
+            let sweep = 0x80 | p << 4 | 3; // up by an eighth
+            pulse.write(1, sweep);
+            let mut changes = Vec::new();
+            let mut period = 100;
+            for half_frame in 0..3 * (p + 1) + 1 {
+                if half_frame == reload_after {
+                    pulse.write(1, sweep);
+                }
+                pulse.half_frame();
+                let now = pulse_period(&mut pulse);
+                if now != period {
+                    assert_eq!(now, period + period / 8);
+                    changes.push(half_frame);
+                }
+                period = now;
+            }
+            // The write finds the divider at zero before the first and after the last count.
+            let second = if (1..=p).contains(&reload_after) { reload_after + p + 1 } else { p + 1 };
+            let expected: Vec<u8> = [0, second, second + p + 1, second + 2 * (p + 1)]
+                .into_iter()
+                .filter(|&half_frame| half_frame < 3 * (p + 1) + 1)
+                .collect();
+            assert_eq!(changes, expected, "P={p}, $4001 written before half-frame {reload_after}");
+        }
+    }
+}
