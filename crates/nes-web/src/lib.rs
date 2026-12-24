@@ -5,7 +5,7 @@
 //! traps except `sram_ptr` and `sram_len`, which can still rescue what the
 //! game has saved.
 
-use nes_core::{ntsc, palette, BatteryFit, InputDevice, LoadError, Nes, WIDTH};
+use nes_core::{keyboard, ntsc, palette, BatteryFit, InputDevice, LoadError, Nes, WIDTH};
 use std::{cell::RefCell, ptr, slice};
 
 struct Player {
@@ -222,25 +222,65 @@ pub extern "C" fn set_buttons(port: usize, bits: u8) {
     update_port(port, |nes| nes.set_buttons(port, bits));
 }
 
+/// `get_device` and `set_device` for the Family BASIC keyboard, which is
+/// connected beside the controller of port 1.
+const KEYBOARD: u8 = 3;
+
 #[no_mangle]
 pub extern "C" fn set_device(port: usize, kind: u8) {
     let device = match kind {
         0 => InputDevice::Joypad,
         1 => InputDevice::Zapper,
         2 => InputDevice::Vaus,
+        KEYBOARD if port == 1 => {
+            with_game(|nes| nes.connect_keyboard(true));
+            return;
+        }
         _ => return,
     };
-    update_port(port, |nes| nes.set_device(port, device));
+    update_port(port, |nes| {
+        if port == 1 {
+            nes.connect_keyboard(false);
+        }
+        nes.set_device(port, device);
+    });
 }
 
 #[no_mangle]
 pub extern "C" fn get_device(port: usize) -> u8 {
-    PLAYER.with_borrow(|p| {
-        p.game
-            .as_ref()
-            .filter(|_| port < 2)
-            .map_or(0, |nes| nes.device(port) as u8)
+    PLAYER.with_borrow(|p| match &p.game {
+        Some(nes) if port == 1 && nes.keyboard_connected() => KEYBOARD,
+        Some(nes) if port < 2 => nes.device(port) as u8,
+        _ => 0,
     })
+}
+
+/// Press or release a key of the Family BASIC keyboard. `code` is what the
+/// browser calls the PC key (`KeyboardEvent.code`). Returns false if there is
+/// no keyboard, or none of its keys is at that place.
+///
+/// # Safety
+/// Pass a live allocation containing at least `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn keyboard_key(code: *const u8, len: usize, pressed: bool) -> bool {
+    let code = str::from_utf8(unsafe { host_bytes(code, len) }).unwrap_or("");
+    let Some(key) = keyboard::key_for_code(code) else { return false };
+    let typed = with_game(|nes| {
+        nes.set_key(key, pressed);
+        nes.keyboard_connected()
+    });
+    typed == Some(true)
+}
+
+#[no_mangle]
+pub extern "C" fn keyboard_release() {
+    with_game(Nes::release_keys);
+}
+
+/// The game is from an arcade cabinet: Select drops a coin.
+#[no_mangle]
+pub extern "C" fn is_vs_system() -> bool {
+    PLAYER.with_borrow(|p| p.game.as_ref().is_some_and(|nes| nes.vs_system().is_some()))
 }
 
 /// Coordinates outside the 256x240 screen point the gun off-screen.
@@ -250,9 +290,10 @@ pub extern "C" fn set_zapper(port: usize, x: i32, y: i32, trigger: bool) {
     update_port(port, |nes| nes.set_zapper(port, aim, trigger));
 }
 
+/// Turn the paddle's knob to where the pointer is, `x` pixels into the screen.
 #[no_mangle]
-pub extern "C" fn set_vaus(port: usize, position: u8, fire: bool) {
-    update_port(port, |nes| nes.set_vaus(port, position, fire));
+pub extern "C" fn set_vaus(port: usize, x: u8, fire: bool) {
+    update_port(port, |nes| nes.set_vaus(port, nes_core::paddle_position(x), fire));
 }
 
 #[no_mangle]
@@ -444,11 +485,14 @@ mod tests {
         set_ntsc(false);
         frame_ptr();
         flip_disk();
+        keyboard_release();
+        is_vs_system();
         let _ = (disk_sides(), disk_inserted(), mapper_id(), rom_crc32(), frame_rate_milli());
         unsafe {
             assert_eq!(set_fds_bios(ptr::null(), 0x2000), 1);
             assert_eq!(state_load(ptr::null(), 0), 1);
             assert_eq!(sram_load(ptr::null(), 0), 1);
+            assert!(!keyboard_key(ptr::null(), 0, true));
             dealloc(alloc(0), 0);
             dealloc(alloc(5), 5);
         }
@@ -477,7 +521,7 @@ mod tests {
         let before = (state(), rom_crc32(), sram_len(), bytes(sram_ptr(), sram_len()), frame_rate_milli());
         let mut unknown_board = cartridge(2);
         unknown_board[6] |= 0x30;
-        unknown_board[7] |= 0x60; // mapper 99
+        unknown_board[7] |= 0xa0; // mapper 163
         let mut disk = b"\x01*NINTENDO-HVC*".to_vec();
         disk.resize(65500, 0);
         for (file, result) in [(&[][..], 1), (b"NES\x1a", 1), (&unknown_board, 1), (&disk, 2)] {
@@ -493,6 +537,32 @@ mod tests {
         for bad in [&own[..], &other[..100], &[]] {
             assert_eq!(unsafe { state_load(bad.as_ptr(), bad.len()) }, 1);
             assert!(!message().is_empty() && state() == other);
+        }
+    }
+
+    #[test]
+    fn the_family_basic_keyboard_is_a_device_of_port_two() {
+        let key = |code: &str, pressed| unsafe { keyboard_key(code.as_ptr(), code.len(), pressed) };
+        assert!(!key("KeyA", true), "no game");
+        assert_eq!(load(&cartridge(1)), 0);
+        assert!(!key("KeyA", true), "no keyboard");
+        for (kind, now) in [(3, 3), (1, 1), (3, 3), (0, 0), (2, 2), (3, 3), (7, 3)] {
+            set_device(1, kind);
+            assert_eq!(get_device(1), now);
+            assert_eq!(key("KeyA", true), now == 3);
+        }
+        assert!(key("KeyA", false) && !key("Tab", true) && !key("F9", true) && !key("\u{e9}", true));
+        set_device(0, 3);
+        assert_eq!((get_device(0), get_device(1)), (0, 3));
+        assert!(!is_vs_system());
+        // The same board in a cabinet (iNES 1.0 flag 7, bit 0): its controls are fixed.
+        let mut arcade = cartridge(1);
+        arcade[7] |= 1;
+        assert_eq!(load(&arcade), 0);
+        assert!(is_vs_system());
+        for kind in [1, 2, 3] {
+            set_device(1, kind);
+            assert_eq!(get_device(1), 0);
         }
     }
 
