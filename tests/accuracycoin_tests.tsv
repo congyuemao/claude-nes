@@ -1,4 +1,8 @@
 # Derived from AccuracyCoin.asm (MIT License, (c) 2025 Chris Siebert): suite, test name, result address
+# Results below $0400 only show the state at power-on; neither the ROM nor we score them.
+# ROM version: commit a4807f1cd4d0ef47e86a599b9acc04e5d09ab1b7 (2026-12-03)
+# ROM SHA-256: 76081aeafa8e0df857eb7cace90a826cb562282aabed3b42123d5b8bd9a9d622
+# Scored tests: 147
 CPUBehavior	ROM is not writable	0405
 CPUBehavior	RAM Mirroring	0403
 CPUBehavior	PC Wraparound	044D

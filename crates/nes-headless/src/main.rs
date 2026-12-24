@@ -30,7 +30,7 @@ const USAGE: &str = "usage:
   nes-headless run <rom> [--frames N] [--png out.png]          grade one test ROM
   nes-headless suite <list.txt> [--json F] [--md F] [--filter S] [--observe]
   nes-headless nestest <nestest.nes> <nestest.log>
-  nes-headless accuracycoin <AccuracyCoin.nes> <tests.tsv> [--json F] [--md F] [--png F]
+  nes-headless accuracycoin <AccuracyCoin.nes> <tests.tsv> [--json F] [--md F] [--png F] [--partial]
   nes-headless statetest <rom> <frames>                        save/load determinism
   nes-headless shot <rom> <frames> <out.png> [--ntsc] [--input SCRIPT] [--every N [--from F]]
   nes-headless scan <dir> [--frames N] [--input SCRIPT] [--shots DIR] [--json F]
@@ -40,7 +40,8 @@ const USAGE: &str = "usage:
   nes-headless trace <rom> <frames> [--last N] [--input SCRIPT]
 SCRIPT: frame=BUTTONS;... with buttons from ABSTUDLR (S = Select, T = Start),
         or K<port>:<0-255>[F] for an Arkanoid paddle, e.g. \"60=T;66=;120=A\"
---observe allows a run without scored tests; it can't report itself as passed.";
+--observe allows a run without scored tests, --partial a table with only some
+of AccuracyCoin's tests; neither can report itself as a passed test list.";
 
 /// Load a game file (cartridge, or disk image with the FDS BIOS).
 pub fn open(path: &Path) -> Result<Nes, String> {
@@ -80,10 +81,16 @@ fn plan(command: &str, rest: &[String]) -> Result<Job, String> {
             })
         }
         "accuracycoin" => {
-            let a = Args::parse(rest, &["AccuracyCoin.nes", "tests.tsv"], &["--json", "--md", "--png"], &[])?;
+            let a =
+                Args::parse(rest, &["AccuracyCoin.nes", "tests.tsv"], &["--json", "--md", "--png"], &["--partial"])?;
             Box::new(move || {
-                let (rom, table) = (Path::new(a.word("AccuracyCoin.nes")), Path::new(a.word("tests.tsv")));
-                accuracycoin::run(rom, table, a.option("--json"), a.option("--md"), a.option("--png"))
+                let options = accuracycoin::Options {
+                    json: a.option("--json"),
+                    md: a.option("--md"),
+                    png: a.option("--png"),
+                    partial: a.has("--partial"),
+                };
+                accuracycoin::run(Path::new(a.word("AccuracyCoin.nes")), Path::new(a.word("tests.tsv")), &options)
             })
         }
         "statetest" => {
