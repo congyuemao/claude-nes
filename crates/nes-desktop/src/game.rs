@@ -31,11 +31,15 @@ impl SaveKind {
     }
 }
 
+/// Power on the game in the file `path`, without its save.
+pub fn open_rom(path: &Path) -> Result<Nes, String> {
+    let rom = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    nes_core::load_game_at(path, &rom).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 impl Game {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let rom = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut nes =
-            nes_core::load_game_at(path, &rom).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut nes = open_rom(path)?;
         let save_path = path.with_added_extension("sav");
         let mut last_save = None;
         let (mut backup_needed, mut save_refused) = (false, false);
@@ -170,7 +174,7 @@ fn replace_save(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -188,7 +192,8 @@ mod tests {
         }
     }
 
-    fn battery_game(test: &str) -> PathBuf {
+    /// A game with 8 KiB of battery RAM that never touches it, in a new folder.
+    pub fn battery_game(test: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nes-{test}-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let rom = dir.join("test.nes");

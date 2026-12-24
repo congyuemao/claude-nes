@@ -35,8 +35,7 @@ fn positive_count(arg: Option<&OsStr>) -> Result<u64, String> {
 }
 
 fn smoke(path: &Path, frames: u64) -> Result<(), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut nes = Nes::from_rom(&bytes)?;
+    let mut nes = game::open_rom(path)?;
     let start = Instant::now();
     for _ in 0..frames {
         nes.run_frame();
@@ -424,5 +423,28 @@ fn aim_port_2(nes: &mut Nes, screen: &Screen, mouse: &sdl3::mouse::MouseState, p
             *paddle = x;
         }
         nes.set_vaus(1, *paddle, fire);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_headless_check_opens_games_like_the_window() {
+        let rom = game::tests::battery_game("smoke");
+        smoke(&rom, 2).unwrap();
+        // A disk is a game too. This BIOS does nothing.
+        let disk = rom.with_file_name("disk.fds");
+        let mut image = b"\x01*NINTENDO-HVC*".to_vec();
+        image.resize(65500, 0);
+        std::fs::write(&disk, image).unwrap();
+        std::fs::write(rom.with_file_name("disksys.rom"), [0; 0x2000]).unwrap();
+        smoke(&disk, 1).unwrap();
+        // The name says that this one is a European game.
+        let european = rom.with_file_name("Game (E).nes");
+        std::fs::copy(&rom, &european).unwrap();
+        assert_eq!(game::open_rom(&european).unwrap().region, nes_core::Region::Pal);
+        std::fs::remove_dir_all(rom.parent().unwrap()).unwrap();
     }
 }
