@@ -141,3 +141,19 @@ fn games_with_more_ram_than_before_accept_old_saves_and_states() {
     }
 }
 
+/// "Games with 16K PRG-RAM only battery-save the first 8K" (NESdev wiki, MMC5).
+#[test]
+fn etrom_saves_its_first_ram_chip() {
+    let mut bytes = image(5, 0, 16, 16);
+    bytes[6] |= 2;
+    bytes[10] = 0x77; // 8 KiB with and 8 KiB without a battery
+    let mut m = create(&parse(&bytes).unwrap()).unwrap();
+    m.cpu_write(0x5102, 2);
+    m.cpu_write(0x5103, 1);
+    for (bank, value) in [(4, 0x22), (0, 0x11)] {
+        m.cpu_write(0x5113, bank);
+        m.cpu_write(0x6000, value);
+    }
+    assert_eq!((saved_len(&*m), m.battery_ram().unwrap()[0]), (Some(0x2000), 0x11));
+}
+

@@ -75,8 +75,11 @@ impl Mmc5 {
         // chips supports banked saves on legacy Koei images.
         if !info.nes2 {
             m.base.prg_ram.resize(65536, 0);
-            if m.base.battery {
-                m.base.battery_offset = 0;
+        }
+        if m.base.battery {
+            // On ETROM, with two chips, the battery keeps the first one.
+            m.base.battery_offset = 0;
+            if !info.nes2 {
                 m.base.battery_len = m.base.prg_ram.len();
             }
         }
