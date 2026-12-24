@@ -40,6 +40,50 @@ fn vrc_wiring_nibbles_and_irq_modes() {
     }
 }
 
+/// <https://www.nesdev.org/wiki/VRC_IRQ>: acknowledging copies the bit "enable
+/// after acknowledgement" (A) into the enable bit (E), and leaves the counter alone.
+#[test]
+fn vrc_irq_acknowledge_copies_the_enable_bit() {
+    // Mapper, submapper, writes that set the latch to $F0, control, acknowledge.
+    let boards: [(u16, u8, &[(u16, u8)], u16, u16); 4] = [
+        (23, 1, &[(0xf000, 0), (0xf001, 15)], 0xf002, 0xf003),
+        (24, 0, &[(0xf000, 0xf0)], 0xf001, 0xf002),
+        (26, 0, &[(0xf000, 0xf0)], 0xf002, 0xf001),
+        (85, 2, &[(0xe010, 0xf0)], 0xf000, 0xf010),
+    ];
+    // From $F0 it takes 16 clocks, and in cycle mode (4) every CPU cycle is one.
+    const CLOCKS: usize = 16;
+    for (mapper, submapper, latch, control, acknowledge) in boards {
+        for after_acknowledge in [0, 1] {
+            let mut m = board(mapper, submapper, 8, 4);
+            latch.iter().for_each(|&(addr, value)| m.cpu_write(addr, value));
+            let interrupts_in = |m: &mut dyn Mapper, cycles| {
+                clocks(m, cycles - 1);
+                let early = m.irq();
+                m.cpu_clock();
+                (early, m.irq())
+            };
+            // Enabled now, and again after the acknowledgement only with A set.
+            m.cpu_write(control, 4 | 2 | after_acknowledge);
+            assert_eq!(interrupts_in(&mut *m, CLOCKS), (false, true), "mapper {mapper}");
+            for _ in 0..3 {
+                m.cpu_write(acknowledge, 0);
+                assert!(!m.irq());
+                let again = (false, after_acknowledge != 0);
+                assert_eq!(interrupts_in(&mut *m, CLOCKS), again, "mapper {mapper}, A={after_acknowledge}");
+            }
+            // Loaded but not enabled, it only starts with the acknowledgement.
+            m.cpu_write(control, 4 | 2);
+            m.cpu_write(control, 4 | after_acknowledge);
+            clocks(&mut *m, 1000);
+            assert!(!m.irq(), "mapper {mapper} counts while it is off");
+            m.cpu_write(acknowledge, 0);
+            let starts = (false, after_acknowledge != 0);
+            assert_eq!(interrupts_in(&mut *m, CLOCKS), starts, "mapper {mapper}, A={after_acknowledge}");
+        }
+    }
+}
+
 #[test]
 fn vrc2_microwire_chr_shift_and_hardwired_prg_mode() {
     for (id, sub, high) in [(22, 0, 2), (23, 3, 1), (25, 3, 2)] {

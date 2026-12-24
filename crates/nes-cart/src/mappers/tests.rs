@@ -378,4 +378,5 @@ mod latch_boards;
 mod mmc;
 mod multicart;
 mod saves;
+mod sound;
 mod state;

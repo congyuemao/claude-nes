@@ -319,6 +319,24 @@ mod tests {
         assert_eq!(a.wave_position, 0);
     }
 
+    /// <https://www.nesdev.org/wiki/FDS_audio>: at full volume about 2.4 times as loud
+    /// as a 2A03 pulse at volume 15 ("APU Mixer"), and 2/3 of that with $4089 at 1.
+    /// Gains above 32 count as 32.
+    #[test]
+    fn full_volume_has_the_published_ratio_to_the_2a03() {
+        let pulse = 95.88 / (8128.0 / 15.0 + 100.0);
+        for (gain, master_volume, expected) in [(32, 0, 2.4), (63, 0, 2.4), (16, 0, 1.2), (32, 1, 1.6)] {
+            let mut a = FdsAudio::default();
+            a.write(0x4089, 0x80);
+            (0x4040..0x4080).for_each(|addr| a.write(addr, 63));
+            a.write(0x4089, master_volume);
+            a.write(0x4080, 0x80 | gain);
+            (0..10_000).for_each(|_| a.clock()); // long enough for the 2 kHz low-pass
+            let ratio = a.output() / pulse;
+            assert!((ratio / expected - 1.0).abs() < 0.05, "gain {gain}, $4089={master_volume}: {ratio}");
+        }
+    }
+
     #[test]
     fn modulation_counter_follows_the_table_and_wraps_at_seven_bits() {
         let mut a = FdsAudio::default();
