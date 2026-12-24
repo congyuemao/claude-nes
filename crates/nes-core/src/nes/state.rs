@@ -109,6 +109,7 @@ impl Nes {
         }
         machine.check().map_err(|what| format!("Damaged save state: {what}"))?;
         self.adopt_ports(&mut machine.peripherals)?;
+        self.keep_keyboard(&mut machine.peripherals[1]);
         machine.ppu.set_model(self.ppu.model());
         if let Some(phases) = phases {
             machine.ppu.line_phases.copy_from_slice(phases);

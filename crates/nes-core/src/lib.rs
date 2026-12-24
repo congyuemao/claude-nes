@@ -6,6 +6,7 @@
 
 pub mod controller;
 pub mod cpu;
+pub mod keyboard;
 pub mod load;
 pub mod nes;
 pub mod ntsc;

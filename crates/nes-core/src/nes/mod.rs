@@ -140,7 +140,9 @@ impl Nes {
     /// Build a console from a ROM image and power it on.
     pub fn from_rom(data: &[u8]) -> Result<Nes, String> {
         let (info, mapper) = nes_cart::load(data)?;
-        Ok(Nes::new(&info, mapper))
+        let mut nes = Nes::new(&info, mapper);
+        nes.connect_keyboard(crate::keyboard::wanted(data, info.crc32));
+        Ok(nes)
     }
 
     /// Build a Famicom with the Disk System: `image` is an `.fds` file,

@@ -1,5 +1,6 @@
 //! NES controller-port devices.
 
+use crate::keyboard::Keyboard;
 use crate::ppu::{Ppu, DOTS_PER_LINE, HEIGHT, WIDTH};
 use crate::vs::VsPort;
 use std::sync::LazyLock;
@@ -28,6 +29,9 @@ pub(crate) enum Peripheral {
     },
     /// One side of a Vs. cabinet: a stick, and the lines around it.
     Vs(VsPort),
+    /// The Family BASIC keyboard on the expansion port. Port 2 only; the
+    /// Famicom's second controller stays connected.
+    Keyboard(Keyboard),
 }
 
 impl Peripheral {
@@ -58,13 +62,16 @@ impl Peripheral {
 
     pub(crate) fn device(&self) -> InputDevice {
         match self {
-            Self::Joypad | Self::Vs(_) => InputDevice::Joypad,
+            Self::Joypad | Self::Vs(_) | Self::Keyboard(_) => InputDevice::Joypad,
             Self::Zapper { .. } => InputDevice::Zapper,
             Self::Vaus { .. } => InputDevice::Vaus,
         }
     }
 
     pub(crate) fn write_strobe(&mut self, value: u8, was_high: bool) {
+        if let Self::Keyboard(keyboard) = self {
+            keyboard.write(value);
+        }
         if let Self::Vaus {
             position, shift, ..
         } = self
@@ -93,6 +100,7 @@ impl Peripheral {
                     last
                 }
             }
+            Self::Keyboard(keyboard) => (if edge { pad.read() } else { last & 1 }) | keyboard.read(),
             Self::Vs(port) => (if edge { pad.read() } else { last & 1 }) | port.lines(ppu.frame_count),
             Self::Zapper { aim, trigger } => {
                 let light =

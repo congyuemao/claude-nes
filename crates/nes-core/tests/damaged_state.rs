@@ -13,7 +13,27 @@ fn crc32(bytes: &[u8]) -> u32 {
 
 #[test]
 fn damaged_states_are_refused_or_run() {
-    let mut nes = Nes::from_rom(ROM).unwrap();
+    survives(Nes::from_rom(ROM).unwrap(), 3000);
+}
+
+#[test]
+fn damaged_states_of_other_devices_are_refused_or_run() {
+    let mut keyboard = Nes::from_rom(ROM).unwrap();
+    keyboard.connect_keyboard(true);
+    keyboard.set_key(12, true);
+    survives(keyboard, 600);
+    // The same program in an arcade cabinet, by its NES 2.0 header.
+    let mut arcade = ROM.to_vec();
+    arcade[7] = arcade[7] & 0xF0 | 0x09;
+    arcade[8..16].copy_from_slice(&[0, 0, 0x70, 0, 0, 0x02, 0, 5]);
+    let mut cabinet = Nes::from_rom(&arcade).unwrap();
+    assert!(cabinet.vs_system().is_some());
+    cabinet.set_vs_dips(0x5A);
+    cabinet.insert_coin();
+    survives(cabinet, 600);
+}
+
+fn survives(mut nes: Nes, rounds: u32) {
     nes.enable_audio(48_000);
     for _ in 0..90 {
         nes.run_frame();
@@ -37,7 +57,7 @@ fn damaged_states_are_refused_or_run() {
     };
     let (mut refused, mut ran) = (0, 0);
     let mut audio = Vec::new();
-    for round in 0..3000 {
+    for round in 0..rounds {
         let mut state = good.clone();
         for _ in 0..=round % 3 {
             let at = registers[next() as usize % registers.len()];
@@ -59,5 +79,5 @@ fn damaged_states_are_refused_or_run() {
         assert!(audio.len() < 5000, "round {round}: {} samples", audio.len());
         audio.clear();
     }
-    assert!(refused > 200 && ran > 200, "{refused} refused, {ran} ran");
+    assert!(refused > rounds / 15 && ran > rounds / 15, "{refused} refused, {ran} ran");
 }

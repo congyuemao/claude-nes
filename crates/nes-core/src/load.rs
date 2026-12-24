@@ -49,7 +49,9 @@ pub fn load_game(data: &[u8], file_name: &str, fds_bios: Option<&[u8]>) -> Resul
     }
     let (info, cart) =
         nes_cart::load_as(data, name_suggests_pal(file_name)).map_err(|e| LoadError::Invalid(e.to_string()))?;
-    Ok(Nes::new(&info, cart))
+    let mut nes = Nes::new(&info, cart);
+    nes.connect_keyboard(crate::keyboard::wanted(data, info.crc32));
+    Ok(nes)
 }
 
 /// Why the cartridge image `data` does not run, or `None` if it does: the
