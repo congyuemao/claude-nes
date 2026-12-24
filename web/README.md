@@ -14,7 +14,7 @@ Click the screen to give it keyboard focus. Use arrows or WASD to move, X/Z or K
 
 ## Moving saves between players
 
-F5 or **Save state (存档)** saves a quick state. F8 or **Load state (读档)** restores it, including the displayed frame. Each ROM has its own slot in this origin’s IndexedDB.
+F5 or **Save state (存档)** saves a quick state. F8 or **Load state (读档)** restores it, including the displayed frame. Each ROM has its own slot in this origin’s IndexedDB, shared by all pages with that game. The state an F5 replaces goes to **Earlier saves**.
 
 **Export this moment** downloads the current state, even if you haven't pressed F5. **Export in-game save** downloads the game's own saved progress or the written disk. It appears only for games with battery storage.
 
@@ -25,9 +25,23 @@ To bring progress back, open the same game in the browser. Choose **Import a sav
 - A `.state` or `.state1` through `.state4` loads immediately. Press F5 to replace the browser's quick state. A different game's state or an unsupported version leaves the running game unchanged.
 - A `.sav` or `.srm` replaces the battery save after confirmation and resets the game. Check the file name carefully. Battery files can lack a game identifier. If only part fits, the player says so. Disk saves must match the size exactly.
 
-The browser checks for battery changes every four seconds, on game changes and when leaving the page. Saves that are too long for the board are left alone; shorter ones, from players up to v0.3.0, still load. If storage fails, use **Export in-game save** before closing the page. When switching games, cancel the discard prompt to stay in the current game and export. Different sites and local files may use separate storage.
+## How battery saves are kept
+
+The browser looks for battery changes every second and writes them once the game has finished them, or every four seconds in games that never stop. It also saves on game changes and when leaving the page. Saves that are too long for the board are left alone; shorter ones, from players up to v0.3.0, still load. Different sites and local files may use separate storage.
+
+**The same game in two pages.** A page writes over the stored save only if that is still the one it loaded or wrote itself. Otherwise another page has saved, and this page keeps its own progress beside that save, in a record of its own. It pauses and asks once which of the two to go on with; **Decide later** plays on, still saving beside. A page also looks when you come back to it.
+
+**Earlier saves (之前的存档)**, below the import button, lists what gave way: the save not chosen in such a case, the ones replaced by an import, by loading a state or by going back to an earlier save, replaced quick states, and saves that an older version of this player has written over. **Restore** brings one back and keeps the present one in the list; **Export** downloads it. The newest ten different battery saves and five states of each game stay.
+
+**Closing the page.** Progress from the last seconds is left in the browser on the way out and taken over at the next start of the game. If another page has saved in between, it goes to the list instead.
+
+If storage fails, the page says so and tries again with the next autosave. Use **Export in-game save** before closing the page. When switching games, cancel the discard prompt to stay in the current game and export. An import or a state that would replace a save the browser can't keep asks once more.
 
 An iframe needs `allow-scripts` for play and `allow-downloads` for exports when sandboxed. With an opaque origin or blocked browser features, gameplay continues and the player reports unavailable save storage or audio. Fullscreen and gamepads depend on the host’s permissions.
+
+### Records
+
+The IndexedDB database `claude-nes`, version 3, has the stores `sram`, `states` and `bios`. Every release published at its own address (`/v0.4.0/` and so on) shares it. So its version must stay 3, and the main record of a game, at the key of its CRC-32 in `sram` and `states`, must stay a plain `Uint8Array`: the released players could not open or read anything else. They also write there without looking. None of them lists keys, so everything new is at array keys beside the main record; `web/js/copies.js` describes them. A replaced save and its replacement are always written in one transaction. `localStorage` holds `claude-nes.left.*` only between closing a page and the next start of its game (`web/js/leaving.js`).
 
 ## Development and tests
 
@@ -38,6 +52,8 @@ Run the JS tests without building or downloading any ROMs.
 ```sh
 node --test web/tests/*.test.js
 ```
+
+`web/tests/browser.js` stands in for IndexedDB, localStorage and pages that are closed in the middle of a write.
 
 After building, run the Wasm smoke test in the workspace with the test ROMs present.
 

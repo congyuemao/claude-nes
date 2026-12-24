@@ -112,7 +112,7 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
       if (!e.repeat) quickState(e.code === "F5");
       return;
     }
-    if (player.busy || player.asking) return;
+    if (player.busy || player.held) return;
     if (e.code === "KeyP" && !e.ctrlKey || e.code === "KeyR" && e.ctrlKey) {
       e.preventDefault();
       if (!e.repeat) { if (e.ctrlKey) resetGame(); else togglePause(); }

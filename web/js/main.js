@@ -19,7 +19,7 @@ async function asset(id, url) {
 }
 
 function main() {
-  const player = { wasm: null, game: null, busy: false, paused: false, asking: false, statePending: false };
+  const player = { wasm: null, game: null, busy: false, paused: false, held: 0, statePending: false };
   const display = createDisplay(player);
   const audio = createAudio(player);
   const storage = createStorage();
@@ -27,25 +27,59 @@ function main() {
   const battery = createBattery(player, storage, message => {
     const note = $("save-note");
     if (note.textContent !== message) note.textContent = message;
-  }, askPlayer);
-  const saves = createSaves(player, storage, battery, { status, stateLoaded, resetGame, ask: askPlayer });
+  }, askPlayer, { conflict, changed: () => saves.refresh() });
+  const saves = createSaves(player, storage, battery, { status, stateLoaded, resetGame, ask: askPlayer, hold });
   const input = createInput(player, { flush: audio.flush, quickState: saves.quickState, resetGame, togglePause });
   let frameMs = 1000 / 60, previous = null, credit = 0, fpsStart = 0, frames = 0;
   let request = 0;
   $("dismiss").onclick = () => { $("error").hidden = true; };
   drawCartridge();
-  setInterval(battery.persist, 4000);
+  setInterval(battery.autosave, 1000);
 
-  // The game waits for the answer.
-  async function askPlayer(...question) {
-    player.asking = true;
+  // The game waits, for an answer or while one save takes another's place.
+  async function hold(task) {
+    player.held++;
     input.clearInput();
-    try { return await ask(...question); }
+    try { return await task(); }
     finally {
-      player.asking = false;
+      player.held--;
       clockReset();
     }
   }
+  function askPlayer(...question) {
+    return hold(() => ask(...question));
+  }
+
+  // Two pages have saved this game. The choice shows over everything, even in
+  // fullscreen, with the game paused; put off, it moves below the console.
+  let pausedFor = false;
+  function conflict(on) {
+    const box = $("conflict");
+    if (on) {
+      box.hidden = $("keep-later").hidden = false;
+      if (box.showPopover) {
+        box.popover = "manual";
+        box.showPopover();
+      }
+      if (!player.paused) { pausedFor = true; setPaused(true); }
+      // Not on a button: the player may be in the middle of pressing keys.
+      box.focus({ preventScroll: true });
+    } else {
+      box.popover = null;
+      box.hidden = true;
+      playOn();
+    }
+  }
+  function playOn() {
+    if (pausedFor && player.paused) setPaused(false);
+    pausedFor = false;
+  }
+  $("keep-later").onclick = () => {
+    $("conflict").popover = null;
+    $("keep-later").hidden = true;
+    playOn();
+    focusScreen();
+  };
   function stateLoaded() {
     input.restoreDevice();
     frameMs = 1e6 / player.wasm.frame_rate_milli();
@@ -71,7 +105,7 @@ function main() {
       !wasm || busy || statePending;
     $("import-save").disabled = busy || statePending;
     $("export-battery").hidden = !game || !wasm.sram_len();
-    for (const id of ["save-state", "load-state", "export-state", "export-battery"]) {
+    for (const id of ["save-state", "load-state", "export-state", "export-battery", "earlier", "keep-other", "keep-mine"]) {
       $(id).disabled = !game || busy || statePending;
     }
     $("reset").disabled = $("pause").disabled = $("disk").disabled = !game || busy;
@@ -79,11 +113,15 @@ function main() {
     $("pause").lastElementChild.textContent = paused ? "Resume (继续)" : "Pause (暂停)";
     $("pause").firstElementChild.textContent = paused ? "▷" : "Ⅱ";
   }
-  function togglePause() {
-    player.paused = !player.paused;
+  function setPaused(paused) {
+    player.paused = paused;
     input.clearInput();
     clockReset();
     status();
+  }
+  function togglePause() {
+    pausedFor = false;
+    setPaused(!player.paused);
     focusScreen();
   }
   function resetGame() {
@@ -103,8 +141,8 @@ function main() {
     } catch (e) { error("Fullscreen unavailable (无法全屏)", e); }
   };
   function tick(now) {
-    const { game, paused, busy, asking, wasm } = player;
-    if (game && !paused && !busy && !asking && !document.hidden) {
+    const { game, paused, busy, held, wasm } = player;
+    if (game && !paused && !busy && !held && !document.hidden) {
       if (previous !== null) credit = Math.min(credit + Math.max(0, now - previous), 3 * frameMs);
       previous = now;
       if (credit >= frameMs) {
@@ -129,11 +167,25 @@ function main() {
     }
     requestAnimationFrame(tick);
   }
+  function lookAround() {
+    if (!player.game) return;
+    battery.check();
+    saves.refresh();
+  }
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { battery.persist(); input.clearInput(); }
+    if (document.hidden) { battery.leave(); input.clearInput(); }
+    else lookAround();
     clockReset();
   });
-  window.addEventListener("pagehide", () => { battery.persist(); input.clearInput(); clockReset(); });
+  window.addEventListener("pagehide", () => { battery.leave(true); input.clearInput(); clockReset(); });
+  // Back from the browser's memory of recent pages, or from another window.
+  window.addEventListener("pageshow", e => { if (e.persisted) lookAround(); });
+  window.addEventListener("focus", lookAround);
+  // Signs that the player is about to leave: the pointer on its way to the
+  // tabs, Ctrl or Cmd held down. Without a change this does nothing.
+  window.addEventListener("blur", () => { battery.persist(); });
+  document.documentElement.addEventListener("mouseleave", () => { battery.persist(); });
+  window.addEventListener("keydown", e => { if (e.key === "Control" || e.key === "Meta") battery.persist(); });
 
   // `label` replaces the file name on screen, not in exported saves.
   async function openFile(file, label) {
@@ -163,6 +215,7 @@ function main() {
       diskWaiting = null;
       $("bios-prompt").hidden = true;
       $("state-note").textContent = "";
+      conflict(false);
       player.game = { name, crc: wasm.rom_crc32() >>> 0 };
       input.selectDevice();
       player.paused = false;
@@ -173,6 +226,7 @@ function main() {
       $("idle").hidden = true;
       $("touch").hidden = false;
       await battery.restore();
+      await saves.refresh();
       display.render();
       focusScreen();
     } catch (e) { error("Couldn’t open cartridge (无法载入游戏)", e); }

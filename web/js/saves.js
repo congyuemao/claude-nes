@@ -1,7 +1,9 @@
 import { $, focusScreen } from "./ui.js";
 import { withBytes, lastError } from "./wasm.js";
-import { idbPut } from "./storage.js";
+import { createTransactions } from "./storage.js";
 import { batteryRam } from "./battery.js";
+import { same, readCopies, addCopies, keepCopies } from "./copies.js";
+import { createEarlier } from "./earlier.js";
 
 export function saveKind(name) {
   if (/\.(sav|srm)$/i.test(name)) return "battery";
@@ -33,25 +35,15 @@ function snapshot(wasm) {
   return new Uint8Array(wasm.memory.buffer, wasm.state_ptr(), length).slice();
 }
 
-export function createSaves(player, storage, battery, { status, stateLoaded, resetGame, ask }) {
+export function createSaves(player, storage, battery, { status, stateLoaded, resetGame, ask, hold }) {
+  const transact = createTransactions(storage);
   // Quick saves and dropped files report next to the game, the buttons below
   // it where they are.
   const beside = $("state-note"), panel = $("transfer-note");
   const picker = $("save-file");
   const openFirst = "Open the game first, then import the save. (请先打开游戏，再导入存档。)";
-
-  function load(bytes) {
-    const { wasm } = player;
-    if (!(bytes instanceof Uint8Array)) throw Error("Invalid state (存档无效)");
-    if (withBytes(wasm, bytes, wasm.state_load) !== 0) {
-      const error = lastError(wasm);
-      if (error.message.includes("different ROM")) error.message += " (存档属于其他游戏)";
-      else if (error.message.includes("Unsupported save-state version")) error.message += " (不支持此存档版本)";
-      else error.message += " (无法读取此即时存档)";
-      throw error;
-    }
-    stateLoaded();
-  }
+  const keptBelow = " The in-game save it replaced is under “Earlier saves”. (被替换的游戏内存档在“之前的存档”里。)";
+  const earlier = createEarlier(player, storage, { restore: restoreCopy, save: exportCopy });
 
   async function run(note, action, task) {
     if (!player.game) { note.textContent = openFirst; return; }
@@ -70,18 +62,113 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
     }
   }
 
+  // `change` replaces what is in the battery RAM, alone or with all the rest.
+  // What was there is kept first. Without room for it the player decides.
+  async function exchange(wasm, change, why) {
+    const undo = snapshot(wasm);
+    const { saved, kept } = await battery.swap(change, why);
+    if (saved) return { saved, kept };
+    if (await ask("This browser couldn’t keep the in-game save you have now. Go on and lose it? " +
+      "Cancel to stay where you are and export it.",
+    "浏览器没能留下你现在的游戏内存档。仍要继续、丢掉它吗？取消可以留在原处，先导出它。", "Lose it (丢掉)")) {
+      return { saved: await battery.persist(why) };
+    }
+    withBytes(wasm, undo, wasm.state_load);
+    throw Error("Nothing changed (未做更改)");
+  }
+
+  async function load(wasm, bytes) {
+    if (!(bytes instanceof Uint8Array)) throw Error("Invalid state (存档无效)");
+    const { kept } = await exchange(wasm, () => {
+      if (withBytes(wasm, bytes, wasm.state_load) === 0) return;
+      const error = lastError(wasm);
+      if (error.message.includes("different ROM")) error.message += " (存档属于其他游戏)";
+      else if (error.message.includes("Unsupported save-state version")) error.message += " (不支持此存档版本)";
+      else error.message += " (无法读取此即时存档)";
+      throw error;
+    }, "state");
+    stateLoaded();
+    return kept ? keptBelow : "";
+  }
+
+  async function loadBattery(wasm, bytes, why) {
+    let fit;
+    const { saved, kept } = await exchange(wasm, () => {
+      fit = withBytes(wasm, bytes, wasm.sram_load);
+      if (fit !== 0 && fit !== 2) throw Error("Wrong save size. Nothing changed. (存档大小不符，未做更改。)");
+    }, why);
+    resetGame();
+    if (!saved) return { fit, more: " Not saved here. Export the in-game save. (未能保存，请导出游戏内存档。)" };
+    return { fit, more: kept ? keptBelow : "" };
+  }
+
   function quickState(save) {
     return run(beside, save ? "Save failed (存档失败)" : "Load failed (读档失败)", async (wasm, game) => {
       if (save) {
         const bytes = snapshot(wasm);
-        await idbPut(await storage.getDatabase(), "states", game.crc, bytes);
+        const { kept } = await transact("states", (tx, out) => {
+          const store = tx.objectStore("states"), main = store.get(game.crc);
+          readCopies(store, game.crc, copies => {
+            out.kept = main.result !== undefined && !same(main.result, bytes);
+            if (out.kept) addCopies(store, game.crc, copies, [{ bytes: main.result, why: "newer" }]);
+            store.put(bytes, game.crc);
+            tx.commit?.();
+          });
+        });
+        if (kept) earlier.refresh();
         return "State saved (已存档)";
       }
-      const saved = await storage.idbGet("states", game.crc);
-      if (saved === undefined) throw Error("No state saved for this ROM (此游戏尚无存档)");
-      load(saved);
-      return "State loaded (已读档)";
+      return hold(async () => {
+        const saved = await storage.idbGet("states", game.crc);
+        if (saved === undefined) throw Error("No state saved for this ROM (此游戏尚无存档)");
+        return "State loaded (已读档)" + await load(wasm, saved);
+      });
     });
+  }
+
+  // From the list of earlier saves.
+  function restoreCopy(kind, key, when) {
+    return run(panel, "Couldn’t restore (恢复失败)", async (wasm, game) => {
+      const bytes = await earlier.read(kind, key);
+      if (kind === "sram") {
+        if (!await ask("Go back to the in-game save from " + when + " and restart the game? The one you have now stays in the list.",
+          "要换回 " + when + " 的游戏内存档，并重新开始游戏吗？现在的存档会留在列表里。", "Go back (换回)")) return "";
+        const { more } = await hold(() => loadBattery(wasm, bytes, "restore"));
+        return "In-game save restored and game reset. (已恢复游戏内存档并重置游戏。)" + more;
+      }
+      return hold(async () => {
+        await transact("states", tx => keepCopies(tx.objectStore("states"), game.crc, [{ bytes: snapshot(wasm), why: "moment" }], bytes));
+        const more = await load(wasm, bytes);
+        earlier.refresh();
+        return "State loaded. Press F5 to make it the quick state. (已读取，按 F5 设为即时存档。)" + more;
+      });
+    });
+  }
+
+  async function exportCopy(kind, key) {
+    try {
+      const { game } = player, name = exportName(game.name, kind === "states" ? "state" : "battery");
+      download(name, await earlier.read(kind, key));
+      panel.textContent = "Download started (已开始下载) · " + name;
+    } catch (e) {
+      panel.textContent = "Export failed (导出失败) · " + (e.message || e);
+    }
+  }
+
+  // Two pages have saved the same game: this page's save, or the other's?
+  function choose(mine) {
+    return run(beside, "Couldn’t switch saves (切换存档失败)", wasm => hold(async () => {
+      if (mine) {
+        const { saved } = await battery.swap(() => {}, "choice");
+        if (!saved) throw Error("Both saves are still there (两份存档都还在)");
+        return "This page’s save is the main one now. The other is under “Earlier saves”. " +
+          "(已改用本页的存档，另一份在“之前的存档”里。)";
+      }
+      if (!await battery.takeOther()) throw Error("Both saves are still there (两份存档都还在)");
+      resetGame();
+      return "Went over to the other page’s save. This page’s is under “Earlier saves”. " +
+        "(已改用另一个页面的存档，本页的在“之前的存档”里。)";
+    }));
   }
 
   function exportSave(kind) {
@@ -101,23 +188,21 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
       const kind = saveKind(file.name);
       if (!kind) throw Error("Choose a .sav or .state file (请选择 .sav 或 .state 存档)");
       if (kind === "battery" && !wasm.sram_len()) throw Error("This game does not save by itself (此游戏本身没有存档功能)");
+      if (!file.size) throw Error("The file is empty (文件是空的)");
+      if (file.size > 16 * 1024 * 1024) throw Error("File too large for a save (文件过大，不是存档)");
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (kind === "state") {
-        load(bytes);
-        return "State imported. Press F5 to keep it. (已导入即时存档，按 F5 保存。)";
+        return "State imported. Press F5 to keep it. (已导入即时存档，按 F5 保存。)" + await hold(() => load(wasm, bytes));
       }
-      if (!await ask("Replace this game’s in-game save with “" + file.name + "” and restart the game? This cannot be undone.",
-        "要用“" + file.name + "”替换这个游戏现在的游戏内存档，并重新开始游戏吗？替换后无法撤销。", "Replace (替换)")) {
+      if (!await ask("Replace this game’s in-game save with “" + file.name + "” and restart the game? " +
+        "The save you have now stays on this page, under “Earlier saves”.",
+      "要用“" + file.name + "”替换这个游戏现在的游戏内存档，并重新开始游戏吗？现在的存档会留在本页的“之前的存档”里。", "Replace (替换)")) {
         return "Import cancelled (已取消导入)";
       }
-      const fit = withBytes(wasm, bytes, wasm.sram_load);
-      if (fit !== 0 && fit !== 2) throw Error("Wrong save size. Nothing changed. (存档大小不符，未做更改。)");
-      resetGame();
-      const saved = await battery.persist(true);
-      const result = fit === 2
+      const { fit, more } = await hold(() => loadBattery(wasm, bytes, "import"));
+      return (fit === 2
         ? "Size differs. Imported the part that fits and reset. (大小不符，已导入匹配的部分并重置。)"
-        : "In-game save imported and game reset. (已导入游戏内存档并重置游戏。)";
-      return saved ? result : result + " Not saved here. Export the in-game save. (未能保存，请导出游戏内存档。)";
+        : "In-game save imported and game reset. (已导入游戏内存档并重置游戏。)") + more;
     });
   }
 
@@ -125,6 +210,8 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
   $("load-state").onclick = () => quickState(false);
   $("export-state").onclick = () => exportSave("state");
   $("export-battery").onclick = () => exportSave("battery");
+  $("keep-other").onclick = () => choose(false);
+  $("keep-mine").onclick = () => choose(true);
   $("import-save").onclick = () => {
     if (player.game) picker.click();
     else panel.textContent = openFirst;
@@ -134,5 +221,5 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
     picker.value = "";
     if (file) importSave(file, panel);
   };
-  return { quickState, importSave };
+  return { quickState, importSave, refresh: earlier.refresh };
 }

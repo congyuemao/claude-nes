@@ -118,6 +118,14 @@ kbd { display: inline-block; background: #242823; border: 1px solid #42483e; bor
 .guide.transfer p:not(.note) { display: block; font: inherit; font-size: .82rem; margin-top: 11px }
 .guide.transfer p + p[lang="zh"] { margin-top: 4px }
 .guide.transfer p a { color: var(--accent) }
+.earlier { min-width: 0; margin: 16px 0 0; padding: 0; border: 0 }
+.earlier h3 { font-size: .95rem; font-weight: 620; margin: 0 0 4px }
+.earlier ul { list-style: none; margin: 0; padding: 0 }
+.earlier li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 0; border-top: 1px solid var(--edge) }
+.guide.transfer .earlier li p { flex: 1 1 260px; margin: 0; color: var(--text) }
+.earlier li p > * { display: block }
+.earlier time { font: 12px var(--mono); color: var(--accent) }
+.earlier li button { min-height: 34px; padding: 4px 12px; font-size: .82rem }
 .guide-rule { width: 12px; height: 1px; background: #697362; margin-inline: 4px }
 footer { border-top: 1px solid var(--edge); margin-top: 31px; padding: 18px 0 24px; color: var(--muted); font-size: 12px }
 footer a span { color: var(--accent) }
@@ -126,6 +134,12 @@ footer a span { color: var(--accent) }
 .notice p { margin-top: 3px; overflow-wrap: anywhere }
 .notice button { font-size: 18px; color: inherit; background: transparent; border: 0 }
 #bios-prompt button { font-size: 13px; border: 1px solid #655139; padding: 8px 12px; white-space: nowrap; flex: none }
+.conflict { color: #e7c99a; flex-wrap: wrap }
+.conflict > div:first-child { flex: 1 1 320px }
+.conflict p span { display: block; margin-top: 3px }
+.conflict .choices { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 320px }
+.notice .choices button { flex: 1 1 auto; font-size: 13px; border: 1px solid #655139; padding: 8px 12px }
+.conflict[popover] { position: fixed; inset: 10px auto auto 50%; translate: -50%; margin: 0; width: min(860px, calc(100vw - 20px)); height: auto; max-height: calc(100vh - 20px); overflow: auto; box-shadow: 0 8px 30px #000a }
 .note { margin-top: 8px; overflow-wrap: anywhere }
 .note:empty { margin: 0 }
 .question { max-width: min(460px, calc(100vw - 32px)); padding: 20px 22px; color: var(--text); background: var(--panel); border: 1px solid #655139; border-radius: 10px }

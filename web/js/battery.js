@@ -1,29 +1,71 @@
-import { idbPut } from "./storage.js";
+import { createTransactions } from "./storage.js";
+import { same, copyKey, readCopies, addCopies, keepCopies } from "./copies.js";
+import { leaveBehind, readBehind, clearBehind, behindId } from "./leaving.js";
 import { withBytes } from "./wasm.js";
 
 const failed = "Couldn’t save in this browser. Export the in-game save before leaving. " +
   "(浏览器无法保存，离开前请导出游戏内存档。)";
+const misfit = "Stored save doesn’t fit. Export the in-game save to keep new progress. " +
+  "(原存档不匹配，请导出游戏内存档保留新进度。)";
+const beside = "Another page saved this game. This page’s progress is kept beside it. " +
+  "(另一个页面也存了这个游戏，本页的进度已另外保存。)";
+const besideFailed = "Another page saved this game, and this browser couldn’t keep this page’s progress as well. " +
+  "Export the in-game save before leaving. (另一个页面也存了这个游戏，浏览器没能另外保存本页的进度，离开前请导出游戏内存档。)";
 
 export function batteryRam(wasm) {
   return new Uint8Array(wasm.memory.buffer, wasm.sram_ptr(), wasm.sram_len());
 }
 
-export function createBattery(player, storage, notice, ask) {
+// Keeps the battery RAM of the running game in the browser. Several pages can
+// have the same game open, so a page never writes over a save it doesn't know:
+// it stands beside that one, with its own progress in a record of its own,
+// until the player says which of the two to go on with. Whatever such a choice,
+// an import or a loaded state takes the place of is kept as a copy, in the same
+// transaction (see copies.js for the records).
+//
+// On `player.game`:
+//   stored           the battery RAM as last loaded or stored: this much is safe
+//   bases            what the main record can hold without another page having
+//                    been there: as last read or written, then this page's
+//                    writes under way, which may or may not come to pass
+//   queued, pending  the latest write under way and its outcome
+//   unsafe           the latest write failed: try again even without a change
+//   act              why the RAM is to replace the save whatever that is, as
+//                    long as this could not be stored
+//   beside, own      the main record is another page's; this page's progress is
+//                    in the record at `own`
+//   told             the player has been asked which one to go on with
+//   misfit           the main record can't be loaded by this game
+//   swap             a replacement under way
+//   seen, turns      the RAM at the last autosave, and how many found it changed
+//
+// `page.conflict(on)` shows or hides the choice between two saves,
+// `page.changed()` says that there are other copies now.
+export function createBattery(player, storage, notice, ask, page = {}) {
+  const transact = createTransactions(storage);
+  const { conflict = () => {}, changed = () => {} } = page;
+
   async function restore() {
     const { wasm, game } = player;
     notice("");
+    game.bases = [];
     if (!wasm.sram_len()) return;
     try {
-      const saved = await storage.idbGet("sram", game.crc);
-      // Players up to v0.3.0 stored less for some boards, always from the start.
-      // A longer save would lose its end, so leave that one alone.
-      if (saved !== undefined && (!(saved instanceof Uint8Array) || saved.length > wasm.sram_len() ||
-          withBytes(wasm, saved, wasm.sram_load) === 1)) {
-        notice("Stored save doesn’t fit. Export the in-game save to keep new progress. " +
-          "(原存档不匹配，请导出游戏内存档保留新进度。)");
+      const { main, found } = await start(game.crc);
+      // An empty record says nothing. Players up to v0.3.0 stored less for some
+      // boards, always from the start. A longer save would lose its end, so
+      // leave that one alone.
+      if (main !== undefined && main.length !== 0 && (!(main instanceof Uint8Array) ||
+          main.length > wasm.sram_len() || withBytes(wasm, main, wasm.sram_load) === 1)) {
+        game.misfit = true;
+        notice(misfit);
         return;
       }
-      game.db = await storage.getDatabase();
+      if (main !== undefined) game.bases.push(main);
+      if (found) {
+        notice("Progress from another page is under “Earlier saves” below. " +
+          "(另一个页面里的进度在下面的“之前的存档”里。)");
+      }
     } catch {
       notice("Battery storage unavailable. Export the in-game save. (无法访问存档，请导出游戏内存档。)");
     } finally {
@@ -31,45 +73,247 @@ export function createBattery(player, storage, notice, ask) {
     }
   }
 
-  async function persist(force = false) {
-    const { wasm, game } = player;
-    if (!game?.stored) return true;
-    // Only a confirmed import can replace a save we couldn't restore.
-    if (force) game.needsWrite = true;
-    if (force && !game.db) {
-      try { game.db = await storage.getDatabase(); } catch { /* Report below. */ }
+  async function start(crc) {
+    const words = readBehind(crc);
+    try {
+      const out = await transact("sram", (tx, out) => settle(tx.objectStore("sram"), crc, words, out));
+      for (const { id } of words) clearBehind(crc, id);
+      return out;
+    } catch {
+      // Perhaps there is no room to tidy up. The save itself can still be read.
+      return { main: await storage.idbGet("sram", crc) };
     }
-    const current = batteryRam(wasm);
-    const baseline = game.queued ?? game.stored;
-    const unchanged = current.length === baseline.length && current.every((v, i) => v === baseline[i]);
-    if (!force && unchanged && (!game.needsWrite || game.queued)) {
-      return game.pending ?? true;
-    }
-    if (!game.db) {
-      notice(failed);
-      return false;
-    }
-    // IndexedDB orders writes. Start the transaction synchronously even on pagehide.
-    const snapshot = current.slice();
-    game.queued = snapshot;
-    game.pending = idbPut(game.db, "sram", game.crc, snapshot).then(() => {
-      game.stored = snapshot;
-      if (game.queued === snapshot) {
-        game.needsWrite = false;
-        if (game === player.game) notice("In-game save kept in this browser (游戏内存档已保存在浏览器)");
+  }
+
+  // Can this page's progress have come from these bytes?
+  const knows = game => bytes => same(bytes, game.stored) || game.bases.some(base => same(bytes, base));
+  // A released player has overwritten the last save this code knew of, and this
+  // page doesn't have it either.
+  const lost = (last, now, known) => last !== undefined && !same(last, now) && !known(last);
+
+  function standBeside(store, out, game, bytes) {
+    out.beside = true;
+    out.own = game.own ??= copyKey(game.crc);
+    store.put({ bytes, time: Date.now(), why: "page", open: true }, out.own);
+  }
+
+  // `out.own` is the page's own record as of when the write was asked for. What
+  // the page left behind since then comes after this transaction.
+  function setMain(store, out, game, bytes) {
+    if (out.own) store.delete(out.own);
+    store.put(bytes, [game.crc]);
+    store.put(bytes, game.crc);
+    out.main = bytes;
+  }
+
+  // An autosave. An idle one has nothing to write and only looks.
+  function save(tx, out, game, bytes, idle) {
+    const store = tx.objectStore("sram"), main = store.get(game.crc), last = store.get([game.crc]);
+    last.onsuccess = () => {
+      const now = main.result, known = knows(game);
+      if (now !== undefined && !known(now) && !same(now, bytes)) {
+        try { standBeside(store, out, game, bytes); }
+        catch (e) { out.error = e; }
+      } else if (idle) {
+        if (out.own) store.delete(out.own);
+        out.main = now;
+      } else {
+        setMain(store, out, game, bytes);
+        if (lost(last.result, now, known)) {
+          keepCopies(store, game.crc, [{ bytes: last.result, why: "old" }]);
+          return;
+        }
       }
-      return true;
-    }).catch(() => {
-      if (game === player.game) notice(failed);
-      return false;
-    }).finally(() => {
-      if (game.queued === snapshot) { game.queued = null; game.pending = null; }
+      tx.commit?.(); // Nothing more to come; a page that closes now has saved.
+    };
+  }
+
+  // The player decided: from `before`, which this page had, to `after`, or
+  // without that to the main record. It is read here and not when the player
+  // was asked, so a version that arrived meanwhile is kept like any other.
+  // Without `before`, the page's progress has been given up already.
+  function replace(tx, out, game, before, after, why) {
+    const store = tx.objectStore("sram"), main = store.get(game.crc), last = store.get([game.crc]);
+    readCopies(store, game.crc, copies => {
+      const now = main.result, known = knows(game), strange = now !== undefined && !known(now);
+      const next = after ?? now, replaced = [];
+      if (!(next instanceof Uint8Array) || !after && next.length > before.length) {
+        out.error = Error("No save to go on with");
+        tx.abort();
+        return;
+      }
+      if (why === "state" && strange) {
+        // Loading a state is no word about the other page's save.
+        standBeside(store, out, game, next);
+        if (before) replaced.push({ bytes: before, why });
+      } else {
+        if (lost(last.result, now, known)) replaced.push({ bytes: last.result, why: "old" });
+        if (strange || now !== undefined && !before) replaced.push({ bytes: now, why });
+        // This page's progress comes after the save it knows and stands for
+        // both. Without either it is just the RAM of a game that never saved.
+        if (before && (known(now) || game.beside || !same(before, game.stored))) replaced.push({ bytes: before, why });
+        setMain(store, out, game, next);
+      }
+      const entries = replaced.filter(({ bytes }) => !same(bytes, next));
+      addCopies(store, game.crc, copies.filter(copy => copy.key[2] !== out.own?.[2]), entries, next);
+      out.kept = entries.length;
+    });
+  }
+
+  // After a write: is the main record this page's, or another's? The question
+  // promises that both are kept, so it has to wait until that is true.
+  function stand(game, out, safe) {
+    const news = !!game.beside !== !!out.beside;
+    game.beside = !!out.beside;
+    if (!out.beside) {
+      if (out.own) clearBehind(game.crc, behindId(out.own));
+      if (out.own === game.own) game.own = null;
+    }
+    if (game !== player.game) return;
+    if (game.told ? !game.beside : game.beside && safe && !game.misfit) {
+      game.told = game.beside;
+      conflict(game.told);
+    }
+    if (news || out.kept) changed();
+  }
+
+  function write(look = false) {
+    const { wasm, game } = player;
+    const bytes = batteryRam(wasm).slice(), out = { own: game.own }, { act } = game;
+    const idle = look && !act && !game.unsafe && !game.beside && same(bytes, game.stored);
+    // This begins at once: the page may be on its way out.
+    const written = transact("sram", tx => {
+      if (act) replace(tx, out, game, null, bytes, act);
+      else save(tx, out, game, bytes, idle);
+    });
+    game.queued = bytes;
+    game.bases.push(bytes);
+    game.pending = written.then(() => !out.error, () => false).then(safe => {
+      const at = game.bases.indexOf(bytes), later = game.bases.slice(at + 1);
+      if (!safe || out.beside) game.bases.splice(at, 1);
+      else game.bases = out.main === undefined ? later : [out.main, ...later];
+      if (game.queued === bytes) {
+        game.queued = game.pending = null;
+        game.unsafe = !safe && !(idle && !out.beside);
+      }
+      if (safe) {
+        game.stored = bytes;
+        if (!out.beside) game.misfit = false;
+        if (game.act === act) game.act = null;
+      }
+      const was = game.beside;
+      if (safe || out.beside) stand(game, out, safe);
+      if (game === player.game) {
+        if (out.beside) notice(!safe ? besideFailed : game.misfit ? misfit : beside);
+        else if (!safe && !idle) notice(failed);
+        else if (safe && (was || !idle)) notice("In-game save kept in this browser (游戏内存档已保存在浏览器)");
+      }
+      return !out.beside && (safe || idle);
     });
     return game.pending;
   }
 
+  // Resolves to true once the progress of the running game is its main save.
+  // `act` says that the player wants the RAM to be the save, whatever that is.
+  async function persist(act) {
+    const { wasm, game } = player;
+    if (!game?.stored) return true;
+    if (game.swap) return game.swap;
+    if (act) game.act = act;
+    const unchanged = same(batteryRam(wasm), game.queued ?? game.stored);
+    if (!act && unchanged && (game.queued || !game.unsafe && !game.act)) return game.pending ?? !game.beside;
+    return write();
+  }
+
+  // Once a second. A save is written as soon as the game is done with it. Some
+  // games change their RAM all the time; those are saved every four seconds.
+  function autosave() {
+    const { wasm, game } = player;
+    if (!game?.stored) return;
+    const ram = batteryRam(wasm), done = same(ram, game.seen);
+    if (!done) game.seen = ram.slice();
+    game.turns = done ? 0 : (game.turns ?? 0) + 1;
+    if (done || game.turns % 4 === 0) persist();
+  }
+
+  // The player is back at this page. Better to hear now than after an hour of
+  // play that another page has saved this game meanwhile.
+  async function check() {
+    const { game } = player;
+    if (game?.stored && !game.swap && !game.queued && !game.misfit) await write(true);
+  }
+
+  // The page may be gone before the database answers. So first leave word for
+  // the next start (leaving.js), then save as always and take it back.
+  function leave(closing = false) {
+    const { wasm, game } = player;
+    if (!game?.stored || game.swap) return;
+    const bytes = batteryRam(wasm).slice();
+    const news = game.queued || game.unsafe || !same(bytes, game.stored);
+    if (!news && !(closing && game.beside)) return;
+    const own = game.own ??= copyKey(game.crc), id = behindId(own);
+    // An import that could not keep what it replaces must not do so later on.
+    const word = { bytes, time: Date.now(), why: "page", bases: game.beside || game.act ? [] : [...game.bases] };
+    transact("sram", tx => {
+      tx.objectStore("sram").put(game.beside ? { ...word, bases: undefined, open: !closing } : word, own);
+      tx.commit?.();
+    }).then(() => clearBehind(game.crc, id), () => {});
+    leaveBehind(game.crc, id, word);
+    if (!game.beside) persist().then(() => { if (game.own === own && game === player.game) check(); });
+  }
+
+  // `change` puts another save into the RAM. Keeps what it replaces and
+  // resolves to { saved, kept }. If that failed, the caller either changes the
+  // RAM back or calls persist(why). The game must not run meanwhile.
+  async function swap(change, why) {
+    const { wasm, game } = player;
+    const before = batteryRam(wasm).slice();
+    change();
+    const after = batteryRam(wasm).slice(), out = { own: game.own };
+    if (!game.stored || why === "state" && same(before, after)) return { saved: true };
+    game.swap = transact("sram", tx => replace(tx, out, game, before, after, why)).then(() => true, () => false);
+    const saved = await game.swap;
+    game.swap = null;
+    if (saved) {
+      if (!out.beside) game.misfit = false;
+      swapped(game, out, after);
+    }
+    return { saved, kept: out.kept };
+  }
+
+  // Go on with the other page's save; this page's becomes a copy. The game must
+  // not run meanwhile. Resolves to false if nothing changed.
+  async function takeOther() {
+    const { wasm, game } = player;
+    const before = batteryRam(wasm).slice(), out = { own: game.own };
+    game.swap = transact("sram", tx => replace(tx, out, game, before, undefined, "choice")).then(() => true, () => false);
+    const kept = await game.swap;
+    game.swap = null;
+    if (!kept) return false;
+    game.misfit = withBytes(wasm, out.main, wasm.sram_load) === 1;
+    swapped(game, out, batteryRam(wasm).slice());
+    return !game.misfit;
+  }
+
+  function swapped(game, out, ram) {
+    game.stored = ram;
+    game.unsafe = false;
+    game.act = null;
+    if (!out.beside) game.bases = game.misfit ? [] : [out.main];
+    stand(game, out, true);
+    notice(game.misfit ? misfit : out.beside ? beside : "");
+  }
+
   async function canSwitch() {
+    const { game } = player;
     if (await persist()) return true;
+    if (game.beside && !game.unsafe) {
+      if (!await ask("This page’s progress is not the main save of this game. It stays under “Earlier saves”. " +
+        "Open another game now?",
+      "本页的进度不是这个游戏的主存档，会留在“之前的存档”里。现在打开别的游戏吗？", "Open it (打开)")) return false;
+      leave(true);
+      return true;
+    }
     if (await ask("This browser couldn’t save the game’s progress. Open another game anyway and lose it? " +
       "Cancel to keep playing and export your in-game save.",
     "浏览器没能存下这个游戏的进度。仍要打开别的游戏、丢掉这些进度吗？取消可以继续玩，并导出游戏内存档。",
@@ -77,5 +321,32 @@ export function createBattery(player, storage, notice, ask) {
     notice("Kept the current game. Export the in-game save. (已保留当前游戏，请导出游戏内存档。)");
     return false;
   }
-  return { restore, persist, canSwitch };
+  return { restore, persist, autosave, check, leave, swap, takeOther, canSwitch };
+}
+
+// The start of a game. Progress that a page left behind becomes the main save
+// if nothing else was saved since. What has no place there is kept as a copy.
+function settle(store, crc, words, out) {
+  const main = store.get(crc), last = store.get([crc]);
+  readCopies(store, crc, copies => {
+    const id = copy => copy.id ?? behindId(copy.key);
+    const theirs = copies.filter(copy => copy.bases || words.some(word => word.id === id(copy)));
+    // A page can leave word in both places. Only the latest counts.
+    const left = [...words, ...theirs].sort((a, b) => b.time - a.time)
+      .filter((copy, i, all) => all.findIndex(other => id(other) === id(copy)) === i);
+    let save = main.result;
+    const follows = copy => save === undefined || copy.bases?.some(base => same(base, save));
+    for (let i; (i = left.findIndex(follows)) >= 0;) save = left.splice(i, 1)[0].bytes;
+    const entries = left.filter(copy => !same(copy.bytes, save)).map(({ bytes, time }) => ({ bytes, time, why: "page" }));
+    // A released player has overwritten the last save this code knew of.
+    if (last.result !== undefined && !same(last.result, main.result)) entries.push({ bytes: last.result, why: "old" });
+    for (const copy of theirs) store.delete(copy.key);
+    if (entries.length) addCopies(store, crc, copies.filter(copy => !theirs.includes(copy)), entries);
+    if (save instanceof Uint8Array) {
+      if (!same(save, last.result)) store.put(save, [crc]);
+      if (!same(save, main.result)) store.put(save, crc);
+    }
+    out.main = save;
+    out.found = entries.length;
+  });
 }

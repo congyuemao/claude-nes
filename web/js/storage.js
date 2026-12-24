@@ -1,41 +1,77 @@
+// The database is shared with every released player on this site, open at the
+// same version, so neither its version nor its stores can change.
 export function createStorage() {
   // Open on demand for either battery RAM or a quick state.
-  let database;
-  function getDatabase() {
+  let database, current;
+  function forget(db) {
+    if (db === current) database = current = null;
+  }
+  // `closed` is a connection the caller found closed, to be replaced.
+  function getDatabase(closed) {
+    if (closed) forget(closed);
     if (!database) {
       database = new Promise((resolve, reject) => {
         const request = indexedDB.open("claude-nes", 3);
+        let late = false;
         request.onupgradeneeded = () => {
           const db = request.result;
           for (const name of ["sram", "states", "bios"]) {
             if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
           }
         };
-        request.onsuccess = () => resolve(request.result);
+        request.onsuccess = () => {
+          const db = request.result;
+          if (late) { db.close(); return; }
+          current = db;
+          // Step aside for a future player that has to change the database.
+          db.onversionchange = () => { db.close(); forget(db); };
+          // The browser can close it too, for example when site data is cleared.
+          db.onclose = () => forget(db);
+          resolve(db);
+        };
         request.onerror = () => reject(request.error);
-        request.onblocked = () => reject(Error("Storage busy"));
+        request.onblocked = () => { late = true; reject(Error("Storage busy")); };
       }).catch(e => { database = null; throw e; });
     }
     return database;
   }
+  const transact = createTransactions({ getDatabase });
   async function idbGet(store, key) {
-    const db = await getDatabase();
-    return new Promise((resolve, reject) => {
-      const req = db.transaction(store).objectStore(store).get(key);
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
+    const { request } = await transact(store, (tx, out) => { out.request = tx.objectStore(store).get(key); }, "readonly");
+    return request.result;
   }
   return { getDatabase, idbGet };
 }
 
-// Starts the transaction synchronously (it must, during pagehide) and
-// resolves once it has committed.
 export function idbPut(db, store, key, value) {
+  return finished(db.transaction(store, "readwrite"), tx => tx.objectStore(store).put(value, key));
+}
+
+// Returns transact(stores, work, mode): runs `work(tx, out)` in a transaction and
+// resolves to `out` once that has committed, never earlier. It begins at once
+// while the connection is open (a page that is being closed gets no second
+// turn), and opens another one if the browser has closed it.
+export function createTransactions(storage) {
+  let db = null;
+  return async function transact(stores, work, mode = "readwrite", out = {}) {
+    let tx;
+    for (let tries = 0; !tx; tries++) {
+      try { if (db) tx = db.transaction(stores, mode); }
+      catch (e) { if (tries > 1) throw e; }
+      if (!tx) db = await storage.getDatabase(db);
+    }
+    return finished(tx, work, out);
+  };
+}
+
+function finished(tx, work, out = {}) {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, "readwrite");
-    tx.objectStore(store).put(value, key);
-    tx.oncomplete = resolve;
-    tx.onabort = () => reject(tx.error || Error("Save aborted"));
+    tx.oncomplete = () => resolve(out);
+    tx.onabort = () => reject(out.error || tx.error || Error("Save aborted"));
+    try { work(tx, out); }
+    catch (e) {
+      out.error = e;
+      tx.abort();
+    }
   });
 }

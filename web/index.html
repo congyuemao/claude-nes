@@ -75,6 +75,13 @@
       </aside>
     </div>
 
+    <div id="conflict" class="notice conflict" role="alertdialog" aria-labelledby="conflict-title" aria-describedby="conflict-text" tabindex="-1" hidden><div>
+      <strong id="conflict-title">Another page saved this game too <span lang="zh">(另一个页面也存了这个游戏)</span></strong>
+      <p id="conflict-text">Both saves are kept. Which one do you want to go on with? The other stays under “Earlier saves” below.
+      <span lang="zh">两份存档都已保留。接下来用哪一份？另一份会留在页面下方的“之前的存档”里。</span></p></div>
+      <div class="choices"><button id="keep-other">The other page’s, restarting the game <span lang="zh">(用另一页的，重新开始游戏)</span></button>
+        <button id="keep-mine">This page’s, playing on <span lang="zh">(用本页的，接着玩)</span></button>
+        <button id="keep-later">Decide later <span lang="zh">(以后再说)</span></button></div></div>
     <div id="bios-prompt" class="notice" role="alert" hidden><div><strong>Famicom Disk System game <span lang="zh">(磁碟机游戏)</span></strong>
       <p>It needs the disk system's BIOS, a file usually named <code>disksys.rom</code> (8 KB). Choose it once; it stays in this browser and is never uploaded.
       <span lang="zh">需要磁碟机的 BIOS 文件（通常叫 disksys.rom，8 KB）。选择一次即可，只保存在本浏览器里，不会上传。</span></p></div>
@@ -89,6 +96,10 @@
         <button id="import-save" aria-describedby="save-help">Import a save <span lang="zh">(导入存档)</span></button>
       </div>
       <p id="transfer-note" class="note" role="status" aria-atomic="true"></p>
+      <fieldset id="earlier" class="earlier" aria-labelledby="earlier-title" hidden>
+        <h3 id="earlier-title">Earlier saves <small lang="zh">之前的存档</small></h3>
+        <ul id="earlier-list"></ul>
+      </fieldset>
       <p id="save-help">Put the exported file next to the game file, and the <a href="https://github.com/congyuemao/claude-nes/releases" target="_blank" rel="noopener noreferrer">desktop player</a> carries on from there (F8 loads a .state1). Drop a save from the desktop player on this page to bring it back.</p>
       <p lang="zh">把导出的文件放到游戏文件旁边，<a href="https://github.com/congyuemao/claude-nes/releases" target="_blank" rel="noopener noreferrer">桌面版</a>就能接着玩（.state1 按 F8 读取）。把桌面版的存档拖进本页，就能带回来。</p>
     </section>
