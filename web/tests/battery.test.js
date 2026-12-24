@@ -72,7 +72,7 @@ test("going on with this page's save keeps the other page's latest", async () =>
   await a.press(9, 0);
   await b.press(0, 7);
   await a.press(10, 0); // Arrives while the player of B is thinking.
-  assert.deepEqual(await b.battery.swap(() => {}, "choice"), { saved: true, kept: 1 });
+  assert.deepEqual(await b.battery.swap(() => {}, () => {}, "choice"), { saved: true, kept: 1 });
   assert.deepEqual(browser.main(1), [0, 7]);
   assert.deepEqual(bytesOf(browser.copies(1)), [[10, 0]]);
   assert.deepEqual(b.conflicts, [true, false]);
@@ -121,7 +121,7 @@ test("a choice that can't be stored changes nothing", async () => {
   assert.equal(await b.battery.takeOther(), false);
   assert.deepEqual([...b.ram], [0, 7]);
   browser.failNext = new DOMException("Full", "QuotaExceededError");
-  assert.equal((await b.battery.swap(() => {}, "choice")).saved, false);
+  assert.equal((await b.battery.swap(() => {}, () => {}, "choice")).saved, false);
   assert.deepEqual(browser.main(1), [9, 0]);
   has(browser, [0, 7]);
   assert.deepEqual(b.conflicts, [true], "the choice is still open");
@@ -246,10 +246,10 @@ test("without changes nothing is written", async () => {
 test("an import keeps the stored save, or the progress that comes after it", async () => {
   const browser = createBrowser(), a = await browser.open();
   await a.press(1, 1);
-  assert.deepEqual(await a.battery.swap(() => a.set(50, 0), "import"), { saved: true, kept: 1 });
+  assert.deepEqual(await a.swap([50, 0], "import"), { saved: true, kept: 1 });
   assert.deepEqual([browser.main(1), browser.copies(1).map(({ bytes, why }) => [bytes, why])], [[50, 0], [[[1, 1], "import"]]]);
   a.set(51, 0); // Not stored when the next import comes.
-  await a.battery.swap(() => a.set(60, 0), "import");
+  await a.swap([60, 0], "import");
   assert.deepEqual(browser.main(1), [60, 0]);
   has(browser, [51, 0]);
   has(browser, [1, 1]);
@@ -260,7 +260,7 @@ test("an import keeps progress whose autosave failed", async () => {
   const browser = createBrowser(), a = await browser.open();
   browser.failNext = new DOMException("Disk", "UnknownError");
   assert.equal(await a.press(5, 0), false);
-  await a.battery.swap(() => a.set(60, 0), "import");
+  await a.swap([60, 0], "import");
   assert.deepEqual(browser.main(1), [60, 0]);
   has(browser, [5, 0]);
 });
@@ -271,7 +271,7 @@ test("an import keeps a version that another page stored after the question", as
   b.set(0, 5);
   // B's player has said yes, and in this moment A saves again.
   await a.press(2, 2);
-  await b.battery.swap(() => b.set(70, 0), "import");
+  await b.swap([70, 0], "import");
   assert.deepEqual(browser.main(1), [70, 0]);
   has(browser, [2, 2]);
   has(browser, [0, 5]);
@@ -280,7 +280,7 @@ test("an import keeps a version that another page stored after the question", as
 
 test("a first import into a game that never saved keeps no empty save", async () => {
   const browser = createBrowser(), a = await browser.open(1, { blank: 255 });
-  assert.deepEqual(await a.battery.swap(() => a.set(50, 0), "import"), { saved: true, kept: 0 });
+  assert.deepEqual(await a.swap([50, 0], "import"), { saved: true, kept: 0 });
   assert.deepEqual(browser.copies(1), []);
 });
 
@@ -288,11 +288,13 @@ test("without room for the copy the original stays", async () => {
   const browser = createBrowser(), a = await browser.open(1, { size: 100 });
   await a.press(1, 1);
   browser.room = browser.data.size();
-  const { saved } = await a.battery.swap(() => a.set(50, 0), "import");
+  const { saved } = await a.swap([50, 0], "import");
   assert.equal(saved, false);
   assert.deepEqual(browser.main(1).slice(0, 2), [1, 1]);
   assert.deepEqual(browser.copies(1), []);
+  assert.deepEqual([...a.ram].slice(0, 2), [1, 1], "nor does the game have the import");
   // The player takes it anyway: from now on it is tried with every autosave.
+  a.set(50, 0);
   assert.equal(await a.battery.persist("import"), false);
   assert.equal(await a.battery.persist(), false);
   assert.deepEqual(browser.main(1).slice(0, 2), [1, 1]);
@@ -306,7 +308,8 @@ test("an import that could not be stored doesn't push out the save when the page
   const browser = createBrowser(), a = await browser.open();
   await a.press(1, 1);
   browser.failNext = new DOMException("Full", "QuotaExceededError");
-  await a.battery.swap(() => a.set(50, 0), "import");
+  await a.swap([50, 0], "import");
+  a.set(50, 0);
   browser.failNext = new DOMException("Full", "QuotaExceededError");
   await a.battery.persist("import");
   await a.close({ survive: "nothing survives" });
@@ -315,14 +318,100 @@ test("an import that could not be stored doesn't push out the save when the page
   has(browser, [50, 0]);
 });
 
+test("while the player is asked about an import that found no room, autosave keeps to the game's progress", async () => {
+  for (const leaving of [false, true]) {
+    const browser = createBrowser(), a = await browser.open();
+    await a.press(1, 1);
+    a.set(2, 2);
+    browser.failNext = new DOMException("Full", "QuotaExceededError");
+    assert.equal((await a.swap([50, 0], "import")).saved, false);
+    // The question is open now, and there is room again.
+    for (let i = 0; i < 3; i++) a.battery.autosave();
+    if (leaving) a.battery.leave(true);
+    await browser.settled();
+    assert.deepEqual(browser.main(1), [2, 2]);
+    assert.ok(!reachable(browser).some(save => save[0] === 50));
+    // "Lose it": there is no need to any more.
+    a.set(50, 0);
+    assert.equal(await a.battery.persist("import"), true);
+    assert.deepEqual(browser.main(1), [50, 0]);
+    has(browser, [2, 2]);
+  }
+});
+
+for (const survive of ["committed survive", "nothing survives"]) {
+  test("closing in the middle of an import keeps the last moments before it, " + survive, async () => {
+    for (const progress of [[1, 1], [2, 2]]) {
+      const browser = createBrowser(), a = await browser.open();
+      await a.press(1, 1);
+      a.set(...progress);
+      a.swap([50, 0], "import");
+      await a.close({ survive });
+      const next = await browser.open();
+      assert.deepEqual([...next.ram], progress, "the import never came about");
+      assert.deepEqual([browser.main(1), browser.copies(1), { ...browser.words }], [progress, [], {}]);
+    }
+  });
+
+  test("closing just after an import has what it replaced once, " + survive, async () => {
+    const browser = createBrowser(), a = await browser.open();
+    await a.press(1, 1);
+    a.set(2, 2);
+    const { commits } = browser;
+    a.swap([50, 0], "import");
+    a.battery.leave(true);
+    while (browser.commits === commits) await new Promise(resolve => setImmediate(resolve));
+    await a.close({ survive, silent: true });
+    const next = await browser.open();
+    assert.deepEqual([...next.ram], [50, 0]);
+    assert.deepEqual(bytesOf(browser.copies(1)), [[2, 2]]);
+    assert.deepEqual([next.note(), { ...browser.words }], ["", {}]);
+  });
+}
+
+test("a page that is hidden in the middle of an import clears away what it left", async () => {
+  for (const fails of [false, true]) {
+    const browser = createBrowser(), a = await browser.open();
+    await a.press(1, 1);
+    a.set(2, 2);
+    if (fails) browser.failNext = new DOMException("Full", "QuotaExceededError");
+    const importing = a.swap([50, 0], "import");
+    a.battery.leave();
+    assert.equal((await importing).saved, !fails);
+    await browser.settled();
+    assert.deepEqual(browser.main(1), fails ? [2, 2] : [50, 0]);
+    assert.deepEqual(bytesOf(browser.copies(1)), fails ? [] : [[2, 2]]);
+    assert.deepEqual({ ...browser.words }, {});
+  }
+});
+
+test("nothing is saved while a replacement is under way", async () => {
+  const browser = createBrowser(), a = await browser.open();
+  await a.press(1, 1);
+  let open;
+  browser.gate = new Promise(resolve => { open = resolve; });
+  const importing = a.swap([50, 0], "import");
+  const saving = a.battery.persist();
+  for (let i = 0; i < 3; i++) a.battery.autosave();
+  a.battery.check();
+  await browser.settled();
+  assert.equal(browser.data.queue.length, 1, "only the replacement");
+  browser.failNext = new DOMException("Full", "QuotaExceededError");
+  browser.gate = null;
+  open();
+  assert.deepEqual([(await importing).saved, await saving], [false, false]);
+  await browser.settled();
+  assert.deepEqual([browser.main(1), browser.copies(1)], [[1, 1], []]);
+});
+
 test("a loaded state with an older save keeps the newer one", async () => {
   const browser = createBrowser(), a = await browser.open();
   await a.press(5, 5);
-  assert.deepEqual(await a.battery.swap(() => a.set(2, 2), "state"), { saved: true, kept: 1 });
+  assert.deepEqual(await a.swap([2, 2], "state"), { saved: true, kept: 1 });
   assert.deepEqual(browser.main(1), [2, 2]);
   assert.deepEqual(browser.copies(1).map(({ bytes, why }) => [bytes, why]), [[[5, 5], "state"]]);
   const { commits } = browser;
-  await a.battery.swap(() => a.set(2, 2), "state");
+  await a.swap([2, 2], "state");
   assert.equal(browser.commits, commits, "the same save needs no write");
 });
 
@@ -332,7 +421,7 @@ test("loading a state is no decision about another page's save", async () => {
     await a.press(9, 0);
     if (noticed) await b.press(0, 7);
     else b.set(0, 7);
-    await b.battery.swap(() => b.set(0, 3), "state");
+    await b.swap([0, 3], "state");
     assert.deepEqual(browser.main(1), [9, 0]);
     has(browser, [0, 7]);
     has(browser, [0, 3]);
@@ -348,11 +437,11 @@ test("copies are the newest ten different ones, and only they are cleared away",
   const browser = createBrowser(), a = await browser.open(), other = await browser.open(2);
   const beside = await browser.open(), idle = await browser.open(2);
   await other.press(199, 0);
-  await other.battery.swap(() => other.set(200, 0), "import");
+  await other.swap([200, 0], "import");
   await idle.press(0, 201); // An open conflict in another game…
   await a.press(1, 0);
   await beside.press(0, 77); // … and one in this game.
-  for (let i = 2; i <= 30; i++) await a.battery.swap(() => a.set(i, 0), "import");
+  for (let i = 2; i <= 30; i++) await a.swap([i, 0], "import");
   assert.deepEqual(browser.main(1), [30, 0]);
   const settled = browser.copies(1).filter(copy => !copy.open).sort((x, y) => y.time - x.time);
   assert.deepEqual(settled.map(copy => copy.bytes[0]), [29, 28, 27, 26, 25, 24, 23, 22, 21, 20]);
@@ -361,7 +450,7 @@ test("copies are the newest ten different ones, and only they are cleared away",
   has(browser, [199, 0], 2);
   has(browser, [0, 201], 2);
   // Back and forth between two saves takes no more than two places.
-  for (let i = 0; i < 6; i++) await a.battery.swap(() => a.set(i % 2 ? 30 : 20, 0), "restore");
+  for (let i = 0; i < 6; i++) await a.swap([i % 2 ? 30 : 20, 0], "restore");
   const left = bytesOf(browser.copies(1).filter(copy => !copy.open)).map(bytes => bytes[0]).sort((x, y) => x - y);
   assert.deepEqual(left, [20, 22, 23, 24, 25, 26, 27, 28, 29, 30]);
 });
@@ -369,9 +458,9 @@ test("copies are the newest ten different ones, and only they are cleared away",
 test("the copy that is brought back is not the one to go", async () => {
   const browser = createBrowser(), a = await browser.open();
   await a.press(1, 0);
-  for (let i = 2; i <= 11; i++) await a.battery.swap(() => a.set(i, 0), "import");
+  for (let i = 2; i <= 11; i++) await a.swap([i, 0], "import");
   assert.equal(browser.copies(1).length, 10);
-  await a.battery.swap(() => a.set(1, 0), "restore"); // The oldest of all.
+  await a.swap([1, 0], "restore"); // The oldest of all.
   assert.equal(browser.copies(1).length, 10);
   await a.press(1, 1);
   has(browser, [1, 0]);
@@ -380,10 +469,10 @@ test("the copy that is brought back is not the one to go", async () => {
 test("copies from loading states leave room for the others", async () => {
   const browser = createBrowser(), a = await browser.open();
   await a.press(1, 0);
-  for (let i = 2; i <= 4; i++) await a.battery.swap(() => a.set(i, 0), "import");
+  for (let i = 2; i <= 4; i++) await a.swap([i, 0], "import");
   for (let i = 100; i < 120; i++) {
     await a.press(i, 0);
-    await a.battery.swap(() => a.set(4, 0), "state");
+    await a.swap([4, 0], "state");
   }
   const left = why => browser.copies(1).filter(copy => copy.why === why).map(copy => copy.bytes[0]).sort((x, y) => x - y);
   assert.deepEqual([left("import"), left("state")], [[1, 2, 3], [115, 116, 117, 118, 119]]);
@@ -393,8 +482,8 @@ test("a copy that another open page still changes does not stand in for a kept o
   const browser = createBrowser(), a = await browser.open(), b = await browser.open();
   await a.press(9, 9);
   await b.press(0, 7); // B's own record now holds [0, 7] …
-  await a.battery.swap(() => a.set(0, 7), "import");
-  await a.battery.swap(() => a.set(60, 0), "import"); // … and so did the main one, until here.
+  await a.swap([0, 7], "import");
+  await a.swap([60, 0], "import"); // … and so did the main one, until here.
   await b.press(0, 8);
   has(browser, [0, 7]);
 });
@@ -402,10 +491,10 @@ test("a copy that another open page still changes does not stand in for a kept o
 test("a clock put back does not push out the newest copy", async t => {
   const browser = createBrowser(), a = await browser.open();
   await a.press(1, 0);
-  for (let i = 2; i <= 12; i++) await a.battery.swap(() => a.set(i, 0), "import");
+  for (let i = 2; i <= 12; i++) await a.swap([i, 0], "import");
   t.mock.timers.enable({ apis: ["Date"], now: 1000 });
-  await a.battery.swap(() => a.set(13, 0), "import");
-  await a.battery.swap(() => a.set(14, 0), "import");
+  await a.swap([13, 0], "import");
+  await a.swap([14, 0], "import");
   has(browser, [12, 0]);
   has(browser, [13, 0]);
 });
@@ -436,7 +525,7 @@ test("a released player that writes over a newer save doesn't destroy it", async
 });
 
 test("a third page's save under a released player's is kept by any choice", async () => {
-  for (const choose of [page => page.battery.takeOther(), page => page.battery.swap(() => {}, "choice")]) {
+  for (const choose of [page => page.battery.takeOther(), page => page.battery.swap(() => {}, () => {}, "choice")]) {
     const browser = createBrowser(), a = await browser.open(), b = await browser.open();
     await a.press(9, 9);
     browser.oldPageSaves(1, 1, 7);
@@ -468,7 +557,7 @@ for (const survive of ["committed survive", "nothing survives"]) {
     const browser = createBrowser(), c = await leftBehind(browser, { autosaved: true, survive });
     await c.battery.check();
     assert.deepEqual(c.conflicts, [true]);
-    assert.equal((await c.battery.swap(() => {}, "choice")).saved, true);
+    assert.equal((await c.battery.swap(() => {}, () => {}, "choice")).saved, true);
     assert.deepEqual(browser.main(1), [1, 1], "bytes that the closed page once knew");
     await c.close();
     const next = await browser.open();
@@ -483,7 +572,7 @@ for (const survive of ["committed survive", "nothing survives"]) {
     test(`nor a return to an older save (${why}), ${survive}`, async () => {
       const browser = createBrowser(), c = await leftBehind(browser, { survive });
       await c.press(3, 3);
-      await c.battery.swap(() => c.set(1, 1), why);
+      await c.swap([1, 1], why);
       assert.deepEqual(browser.main(1), [1, 1]);
       await c.close();
       const next = await browser.open();
@@ -497,7 +586,7 @@ for (const survive of ["committed survive", "nothing survives"]) {
     browser.oldPageSaves(1, 1, 1);
     const c = await browser.open(), p = await browser.open();
     await c.press(3, 3);
-    await c.battery.swap(() => c.set(1, 1), "restore");
+    await c.swap([1, 1], "restore");
     p.set(2, 2);
     await p.close({ survive });
     const next = await browser.open();
@@ -511,7 +600,7 @@ test("a page with older progress asks after a choice in another one, a page with
   browser.oldPageSaves(1, 1, 1);
   const c = await browser.open(), p = await browser.open(), quiet = await browser.open();
   await c.press(3, 3);
-  await c.battery.swap(() => c.set(1, 1), "restore");
+  await c.swap([1, 1], "restore");
   assert.equal(await p.press(2, 2), false);
   assert.deepEqual(p.conflicts, [true]);
   assert.deepEqual(browser.main(1), [1, 1]);
@@ -526,7 +615,7 @@ test("an import keeps this page's save under the one a released player has just 
     const browser = createBrowser(), a = await browser.open();
     await a.press(9, 9);
     browser.oldPageSaves(1, 1, 7);
-    await a.battery.swap(() => a.set(50, 0), why); // Before the page has looked again.
+    await a.swap([50, 0], why); // Before the page has looked again.
     assert.deepEqual(browser.main(1), [50, 0]);
     has(browser, [9, 9]);
     has(browser, [1, 7]);
@@ -784,7 +873,7 @@ test("released players still find what they know", async () => {
   const a = await browser.open(), b = await browser.open();
   await a.press(3, 3);
   await b.press(0, 7);
-  await b.battery.swap(() => b.set(4, 4), "import");
+  await b.swap([4, 4], "import");
   a.battery.leave(true);
   await browser.settled();
   assert.equal(browser.data.version, 3);

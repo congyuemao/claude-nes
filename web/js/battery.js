@@ -39,7 +39,7 @@ export function batteryRam(wasm) {
 //                    in the record at `own`
 //   told             the player has been asked which one to go on with
 //   misfit           the main record can't be loaded by this game
-//   swap             a replacement under way
+//   swap, before     a replacement under way, and the RAM it began with
 //   seen, turns      the RAM at the last autosave, and how many found it changed
 //
 // `page.conflict(on)` shows or hides the choice between two saves,
@@ -172,6 +172,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
       const entries = replaced.filter(({ bytes }) => !same(bytes, next));
       addCopies(store, game.crc, copies.filter(copy => copy.key[2] !== out.own?.[2]), entries, next);
       out.kept = entries.length;
+      tx.commit?.();
     });
   }
 
@@ -265,38 +266,52 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   // the next start (leaving.js), then save as always and take it back.
   function leave(closing = false) {
     const { wasm, game } = player;
-    if (!game?.stored || game.swap) return;
-    const bytes = batteryRam(wasm).slice();
+    if (!game?.stored) return;
+    // While a replacement is under way, the RAM is not this page's progress.
+    const { swap } = game, bytes = swap ? game.before : batteryRam(wasm).slice();
     const news = game.queued || game.unsafe || !same(bytes, game.stored);
-    if (!news && !(closing && game.beside)) return;
-    const own = game.own ??= copyKey(game.crc), id = behindId(own);
+    if (!news && (swap || !closing || !game.beside)) return;
+    const own = swap ? copyKey(game.crc) : game.own ??= copyKey(game.crc), id = behindId(own);
     // An import that could not keep what it replaces must not do so later on.
     const word = { bytes, time: Date.now(), why: "page", bases: game.beside || game.act ? [] : [...game.bases], turn: game.turn };
     transact("sram", tx => {
-      tx.objectStore("sram").put(game.beside ? { ...word, bases: undefined, open: !closing } : word, own);
+      tx.objectStore("sram").put(game.beside && !swap ? { ...word, bases: undefined, open: !closing } : word, own);
       tx.commit?.();
     }).then(() => clearBehind(game.crc, id), () => {});
     leaveBehind(game.crc, id, word);
-    if (!game.beside) persist().then(() => { if (game.own === own && game === player.game) check(); });
+    if (swap) {
+      // The page is still here. Its progress is a copy now, or in the RAM again.
+      swap.then(() => transact("sram", tx => { tx.objectStore("sram").delete(own); }))
+        .then(() => { if (game === player.game) persist(); }, () => {});
+    } else if (!game.beside) persist().then(() => { if (game.own === own && game === player.game) check(); });
   }
 
   // `change` puts another save into the RAM. Keeps what it replaces and
-  // resolves to { saved, kept }. If that failed, the caller either changes the
-  // RAM back or calls persist(why). The game must not run meanwhile.
-  async function swap(change, why) {
+  // resolves to { saved, kept }. If that failed, `undo` has put the RAM back:
+  // the autosave goes on, and must not take the new save for progress made in
+  // the game. Whoever wants it all the same changes the RAM again and calls
+  // persist(why). The game must not run meanwhile.
+  async function swap(change, undo, why) {
     const { wasm, game } = player;
     const before = batteryRam(wasm).slice();
     change();
     const after = batteryRam(wasm).slice(), out = { own: game.own };
     if (!game.stored || why === "state" && same(before, after)) return { saved: true };
-    game.swap = transact("sram", tx => replace(tx, out, game, before, after, why)).then(() => true, () => false);
-    const saved = await game.swap;
-    game.swap = null;
-    if (saved) {
+    const saved = await swapping(game, before, tx => replace(tx, out, game, before, after, why));
+    if (!saved) undo();
+    else {
       if (!out.beside) game.misfit = false;
       swapped(game, out, after);
     }
     return { saved, kept: out.kept };
+  }
+
+  async function swapping(game, before, work) {
+    game.before = before;
+    game.swap = transact("sram", work).then(() => true, () => false);
+    const saved = await game.swap;
+    game.swap = game.before = null;
+    return saved;
   }
 
   // Go on with the other page's save; this page's becomes a copy. The game must
@@ -304,10 +319,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   async function takeOther() {
     const { wasm, game } = player;
     const before = batteryRam(wasm).slice(), out = { own: game.own };
-    game.swap = transact("sram", tx => replace(tx, out, game, before, undefined, "choice")).then(() => true, () => false);
-    const kept = await game.swap;
-    game.swap = null;
-    if (!kept) return false;
+    if (!await swapping(game, before, tx => replace(tx, out, game, before, undefined, "choice"))) return false;
     game.misfit = withBytes(wasm, out.main, wasm.sram_load) === 1;
     swapped(game, out, batteryRam(wasm).slice());
     return !game.misfit;

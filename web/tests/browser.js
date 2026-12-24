@@ -236,6 +236,10 @@ export function createBrowser() {
     self.set = (...bytes) => ram.set(bytes);
     self.note = () => notes.at(-1);
     self.press = async (...bytes) => { self.set(...bytes); return self.battery.persist(); };
+    self.swap = (bytes, why) => {
+      const before = [...ram];
+      return self.battery.swap(() => self.set(...bytes), () => self.set(...before), why);
+    };
     // The tab is closed: pagehide, and then nothing of the page runs any more.
     self.close = async ({ survive = "committed survive", silent = false } = {}) => {
       if (!silent) self.battery.leave(true);

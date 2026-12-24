@@ -63,17 +63,18 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
   }
 
   // `change` replaces what is in the battery RAM, alone or with all the rest.
-  // What was there is kept first. Without room for it the player decides.
+  // What was there is kept first. Without room for it the player decides, with
+  // everything as it was until then.
   async function exchange(wasm, change, why) {
-    const undo = snapshot(wasm);
-    const { saved, kept } = await battery.swap(change, why);
+    const now = snapshot(wasm);
+    const { saved, kept } = await battery.swap(change, () => withBytes(wasm, now, wasm.state_load), why);
     if (saved) return { saved, kept };
     if (await ask("This browser couldn’t keep the in-game save you have now. Go on and lose it? " +
       "Cancel to stay where you are and export it.",
     "浏览器没能留下你现在的游戏内存档。仍要继续、丢掉它吗？取消可以留在原处，先导出它。", "Lose it (丢掉)")) {
+      change();
       return { saved: await battery.persist(why) };
     }
-    withBytes(wasm, undo, wasm.state_load);
     throw Error("Nothing changed (未做更改)");
   }
 
@@ -159,7 +160,7 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
   function choose(mine) {
     return run(beside, "Couldn’t switch saves (切换存档失败)", wasm => hold(async () => {
       if (mine) {
-        const { saved } = await battery.swap(() => {}, "choice");
+        const { saved } = await battery.swap(() => {}, () => {}, "choice");
         if (!saved) throw Error("Both saves are still there (两份存档都还在)");
         return "This page’s save is the main one now. The other is under “Earlier saves”. " +
           "(已改用本页的存档，另一份在“之前的存档”里。)";
