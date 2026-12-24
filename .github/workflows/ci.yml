@@ -5,51 +5,104 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # release.yml runs exactly these checks before it publishes anything.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
-  test-roms:
+  unit:
+    name: unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The desktop player's save files depend on how each system locks,
+        # renames and compares names, so its tests run on all three.
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: SDL3 build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sh scripts/install-sdl-deps.sh
+      - name: Unit tests of every crate, the desktop player included
+        run: cargo test --workspace
+
+  accuracy:
+    name: test ROMs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Unit tests
-        run: cargo test --workspace --exclude nes-desktop
-      - name: Browser player unit tests
-        run: node --test web/tests/*.test.js
       - name: Build headless runner
         run: cargo build --release -p nes-headless
-      - name: Fetch public test ROMs
+      - name: Fetch public test ROMs (fixed versions)
         run: sh scripts/fetch-test-roms.sh
+      - name: The ROMs and reference files are the ones the results were recorded with
+        run: ./target/release/nes-headless inputs tests/inputs.sha256
+      # Each check writes into a fresh folder, and one failing does not stop the others.
+      - run: mkdir results
       - name: nestest (cycle-exact CPU log comparison)
         run: ./target/release/nes-headless nestest test-roms/ntr/other/nestest.nes test-roms/ntr/other/nestest.log
       - name: Test ROM suite
-        run: ./target/release/nes-headless suite tests/suite.txt --json suite.json --md suite.md
+        if: ${{ !cancelled() }}
+        run: ./target/release/nes-headless suite tests/suite.txt --json results/suite.json --md results/suite.md
       - name: AccuracyCoin
-        if: always()
-        run: ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv --json accuracycoin.json --md accuracycoin.md
-      - name: TASVideos accuracy list (including four DMC waveform checks)
-        if: always()
-        run: ./target/release/nes-headless suite tests/tasvideos.txt --json tasvideos.json --md tasvideos.md
+        if: ${{ !cancelled() }}
+        run: ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv --json results/accuracycoin.json --md results/accuracycoin.md
+      - name: TASVideos accuracy list
+        if: ${{ !cancelled() }}
+        run: ./target/release/nes-headless suite tests/tasvideos.txt --json results/tasvideos.json --md results/tasvideos.md
       - name: Star Basket (rebuild the built-in game from source, replay its demo and a scripted game)
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           python3 games/star-basket/build.py --check
-          ./target/release/nes-headless suite tests/games.txt
-      - name: Publish results to the job summary
-        if: always()
+          ./target/release/nes-headless suite tests/games.txt --json results/games.json --md results/games.md
+          ./target/release/nes-headless statetest games/star-basket/star-basket.nes 600
+      - name: Paddle test ROMs through the controller interface
+        if: ${{ !cancelled() }}
+        run: cargo test --release -p nes-core --test input_roms -- --ignored vaus paddle
+      - name: Every report was written and agrees with its list
+        if: ${{ !cancelled() }}
         run: |
-          cat suite.md >> "$GITHUB_STEP_SUMMARY" || true
-          cat accuracycoin.md >> "$GITHUB_STEP_SUMMARY" || true
-          cat tasvideos.md >> "$GITHUB_STEP_SUMMARY" || true
+          python3 scripts/check-reports.py results
+          cat results/*.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ !cancelled() }}
         with:
           name: results
-          path: |
-            suite.json
-            suite.md
-            accuracycoin.json
-            accuracycoin.md
-            tasvideos.json
-            tasvideos.md
+          path: results
+          if-no-files-found: error
+
+  web:
+    name: browser player (${{ matrix.browser }})
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests
+        run: node --test web/tests/*.test.js
+      - name: Build the hosted and the single-file player
+        run: node scripts/build-web.mjs
+      - name: Play both in a real browser, with saves, several pages and failures
+        working-directory: web/e2e
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          npm ci
+          npx playwright install --with-deps ${{ matrix.browser }}
+          npm test

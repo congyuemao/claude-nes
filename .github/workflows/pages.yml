@@ -1,11 +1,14 @@
 name: web player
 
-# Builds the WebAssembly player from main and publishes dist/web to GitHub
-# Pages. Every release tag is also built from its own source into /<tag>/
-# (for example /v0.1.0/), so released versions stay playable unchanged while
-# main moves on. The only ROM included is the original game Star Basket.
+# Once the tests of a push to main have passed, builds the WebAssembly player
+# from that commit and publishes dist/web to GitHub Pages. Every release tag is
+# also built from its own source into /<tag>/ (for example /v0.1.0/), so
+# released versions stay playable unchanged while main moves on. The only ROM
+# included is the original game Star Basket.
 on:
-  push:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -20,11 +23,13 @@ concurrency:
 
 jobs:
   build:
+    # People's saves live in this player: a version that fails its tests is not published.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.event.workflow_run.head_sha || 'main' }}
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:

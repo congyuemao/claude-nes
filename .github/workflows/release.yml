@@ -16,6 +16,11 @@ env:
   VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'dev' }}
 
 jobs:
+  # The same checks as for every push: unit tests on three systems, all test
+  # ROMs, and the browser player in real browsers.
+  tests:
+    uses: ./.github/workflows/ci.yml
+
   native:
     strategy:
       fail-fast: false
@@ -41,12 +46,7 @@ jobs:
           key: release-${{ matrix.target }}
       - name: SDL3 build dependencies (Linux; X11, Wayland and audio are loaded at run time)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
-            libxi-dev libxss-dev libxfixes-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
-            libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libdrm-dev libgbm-dev libasound2-dev \
-            libpulse-dev libdbus-1-dev libudev-dev
+        run: sh scripts/install-sdl-deps.sh
       - name: Build the desktop player and the headless runner
         run: cargo build --release -p nes-desktop -p nes-headless
       - name: Check the binaries on this platform (Star Basket demo and scripted game against frame CRCs)
@@ -97,7 +97,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [native, web]
+    needs: [tests, native, web]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
