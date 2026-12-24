@@ -94,19 +94,25 @@ test("a frame that fails stops the game with a word, not the page", async () => 
 
 test("after a crash of the core the game's save can still be taken along", async () => {
   const { context, open, saved, errors } = await profile(browser, host.origin);
-  // The page never hands out its core, so hold on to it where it is made.
+  // A core that behaves as after a panic (nes-web has a test for the real one):
+  // every call traps, but the two that find the game's save. Provoking a trap
+  // with a bad address takes the whole page along in some browsers.
   await context.addInitScript(() => {
     window.autosaveEvery = 1e6;
     const { instantiate } = WebAssembly;
     WebAssembly.instantiate = async (...args) => {
-      const result = await instantiate.apply(WebAssembly, args);
-      window.core = result.instance.exports;
-      return result;
+      const { module, instance } = await instantiate.apply(WebAssembly, args);
+      const exports = Object.fromEntries(Object.entries(instance.exports).map(([name, call]) => [name,
+        typeof call !== "function" || name === "sram_ptr" || name === "sram_len" ? call : (...values) => {
+          if (window.crashed) throw new WebAssembly.RuntimeError("unreachable");
+          return call(...values);
+        }]));
+      return { module, instance: { exports } };
     };
   });
   const page = await open();
   await press(page, "A", 3);
-  await page.evaluate(() => { try { window.core.state_load(0xfffff000, 0x2000); } catch { /* It has crashed. */ } });
+  await page.evaluate(() => { window.crashed = true; });
   const works = async () => {
     await page.locator("#error-title", { hasText: "The emulator has stopped" }).waitFor();
     assert.equal(await page.locator("#state").getAttribute("data-mode"), "stopped");

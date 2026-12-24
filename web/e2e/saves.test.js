@@ -446,6 +446,7 @@ describe("storage that fails", { concurrency: 3 }, () => {
     };
     await asked();
     await answer(page, false);
+    await says(page, "transfer-note", "Nothing changed");
     assert.deepEqual((await records()).main, [1, 0]);
     // While the question is open again, there is room: for the game's progress,
     // not for the import nobody has agreed to lose anything for.
