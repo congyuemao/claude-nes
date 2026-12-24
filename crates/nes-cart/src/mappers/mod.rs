@@ -89,7 +89,7 @@ pub const SUPPORTED: &[u16] = &[
     0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 13, 15, 16, 18, 19, 21, 22, 23, 24, 25, 26, 28, 30, 32, 33, 34,
     37, 38, 41, 47, 48, 57, 58, 61, 62, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79,
     80, 82, 85, 86, 87, 88, 89, 92, 93, 94, 95, 96, 97, 99, 101, 105, 107, 113, 118, 119, 133, 140,
-    141, 144, 145, 146, 147, 148, 149, 150, 152, 153, 154, 156, 157, 158, 159, 168, 177, 179, 180,
+    141, 144, 145, 146, 147, 148, 149, 150, 152, 153, 154, 155, 156, 157, 158, 159, 168, 177, 179, 180,
     184, 185, 188, 189, 193, 200, 201, 202, 203, 206, 207, 210, 212, 213, 224, 225, 226, 227, 228, 229,
     231, 232, 233, 234, 235, 240, 241, 242, 243, 246, 256, 268,
 ];
@@ -122,7 +122,7 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
     let unsupported = CartError::UnsupportedMapper { mapper: info.mapper, submapper: info.submapper };
     let m: Box<dyn Mapper> = match info.mapper {
         0 => Box::new(nrom::Nrom::new(info)),
-        1 | 105 => Box::new(mmc1::Mmc1::new(info)),
+        1 | 105 | 155 => Box::new(mmc1::Mmc1::new(info)),
         2 | 94 | 180 => Box::new(uxrom::new(info)),
         // A CNROM latch only exists to switch CHR banks; with a single 8 KiB CHR ROM
         // there is nothing to switch. The licensed boards built that way are the

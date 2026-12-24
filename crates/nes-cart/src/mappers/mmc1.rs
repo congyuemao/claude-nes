@@ -53,7 +53,8 @@ pub(super) struct Mmc1 {
     /// The MMC1B's `$E000` bit 4 switches PRG RAM off, to protect battery
     /// saves; the earlier MMC1A has no such switch, and some of its games
     /// write the bit set. iNES 1.0 cannot name the revision, so there the
-    /// switch is honoured only on boards with a battery.
+    /// switch is honoured only on boards with a battery, unless they are known
+    /// to have an MMC1A.
     #[serde(skip)]
     ram_switch: bool,
 }
@@ -83,7 +84,7 @@ impl Mmc1 {
             chr_controls_cpu,
             snrom,
             event: event.then(EventTimer::default),
-            ram_switch: info.nes2 || info.battery,
+            ram_switch: (info.nes2 || info.battery) && !crate::db::is_mmc1a(info),
         };
         board.sync();
         board

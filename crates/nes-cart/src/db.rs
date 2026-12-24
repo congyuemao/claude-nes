@@ -59,6 +59,71 @@ pub const FIXES: &[Fix] = &[
     },
 ];
 
+/// CRC32 of the cartridges with a battery in NesCartDB (snapshot of 2017-08-21), in rising
+/// order. Many old dumps lack the battery flag, and without it the player's saves would be
+/// gone when the emulator closes: 53 licensed Famicom games in one collection. Left out are
+/// Days of Thunder and Where in Time Is Carmen Sandiego?, whose battery came only with
+/// left-over boards.
+const BATTERY: [u32; 305] = [
+    0x0225_89B9, 0x0283_74F2, 0x03E2_898F, 0x0476_6130, 0x05F0_4EAC, 0x078C_ED30, 0x0794_F2A5, 0x0902_C8F0,
+    0x093E_845F, 0x098C_672A, 0x09FF_DF45, 0x0AE3_CC5E, 0x0BBF_80CB, 0x0C17_92DA, 0x0D9F_5BD1, 0x0E16_83C5,
+    0x0E99_7CF6, 0x0EC6_C023, 0x0F1B_ABE7, 0x1066_B66D, 0x10B0_F8B0, 0x10C8_F2FA, 0x1208_E754, 0x1248_326D,
+    0x127D_76F4, 0x1335_CB05, 0x1352_F1B9, 0x13E0_1649, 0x1411_005B, 0x1590_CF62, 0x15FE_6D0F, 0x174F_860A,
+    0x179A_0D57, 0x184C_2124, 0x18A9_F0D9, 0x18D4_4BBA, 0x1AC7_01B5, 0x1CED_086F, 0x1E47_2E7A, 0x1F6E_A423,
+    0x209B_4BED, 0x20CC_079D, 0x2225_C20F, 0x23C3_FB2D, 0x23E9_C736, 0x250F_7913, 0x252F_FD12, 0x2545_214C,
+    0x2595_2141, 0x2604_9798, 0x2651_F227, 0x26CE_C726, 0x2856_111F, 0x2858_933B, 0x286F_CD20, 0x2A19_19FE,
+    0x2B14_97DC, 0x2BB3_DABE, 0x2BFB_1186, 0x2C08_8DC5, 0x2C33_161D, 0x2D02_0965, 0x3057_B904, 0x31C7_AD13,
+    0x332C_47E0, 0x34DE_BDFD, 0x3691_C120, 0x369D_A42D, 0x3708_8EFF, 0x37B6_2D04, 0x3836_EEAC, 0x391A_A1B8,
+    0x39D4_3261, 0x39F2_CE4B, 0x3B3F_88F0, 0x3BBF_F3A6, 0x3D09_96B2, 0x3D4B_64F1, 0x3F15_D20D, 0x3F2B_DA65,
+    0x3F7A_D415, 0x3FE2_72FB, 0x3FF4_4F87, 0x40D1_59B6, 0x43D0_1C10, 0x44B0_60DA, 0x4582_F22E, 0x459D_0C2A,
+    0x45F0_3D2E, 0x4640_EBE0, 0x4642_DDA6, 0x466E_FDC2, 0x46F3_0F2D, 0x47B6_A39F, 0x47C2_020B, 0x47FD_88CF,
+    0x4823_EEFE, 0x48CA_0EE1, 0x4981_87B6, 0x4C0E_8BBB, 0x4D1D_F589, 0x506E_259D, 0x532A_27E6, 0x5337_F73C,
+    0x5539_7DB3, 0x565A_4681, 0x57E2_20D0, 0x57E9_B21C, 0x5850_7BC9, 0x58A7_4747, 0x5944_9E3B, 0x5A04_54F3,
+    0x5A5A_0CD9, 0x5A8B_4DA8, 0x5BC9_D7A1, 0x5C12_3EF7, 0x5D10_5C10, 0x5DE6_1639, 0x5ED6_F221, 0x60EA_98A0,
+    0x61A8_52EA, 0x6346_9396, 0x6396_B988, 0x668D_1715, 0x6755_5417, 0x6A1F_628A, 0x6BC3_3D2F, 0x6C94_0A59,
+    0x6F4E_4312, 0x708E_A2BE, 0x70F6_7AB7, 0x71D8_C6E9, 0x73F7_E5D8, 0x7433_87FF, 0x771C_E357, 0x7AE0_BF3C,
+    0x7EE0_2CA2, 0x83CB_743F, 0x83EA_F3B1, 0x8500_90BC, 0x85BC_0777, 0x85F1_2D37, 0x8695_01CA, 0x8891_29CB,
+    0x8950_37BC, 0x89E0_85FE, 0x8BCB_0993, 0x8C4D_59D6, 0x8C5A_784E, 0x8CA7_2D80, 0x8CE4_78DB, 0x8D26_FDEA,
+    0x8DCD_9486, 0x8EE2_5F78, 0x8EEF_8B76, 0x8F01_1713, 0x9129_89DC, 0x91E2_E863, 0x923F_915B, 0x9254_7F1C,
+    0x9273_F18E, 0x93A2_EEFB, 0x9509_F703, 0x956E_3D90, 0x9677_3F32, 0x972D_08C5, 0x974E_8840, 0x97CA_D370,
+    0x97D5_2C06, 0x98CC_C9AB, 0x9984_22FC, 0x9B20_8AB1, 0x9B3C_5124, 0x9B54_7E05, 0x9B82_1A83, 0x9BAC_73EF,
+    0x9BDC_D892, 0x9C18_762B, 0x9CBA_DC25, 0x9CFA_55E7, 0x9D45_D8EC, 0x9D97_6153, 0x9D9A_4A26, 0x9E35_6267,
+    0x9EBD_C94E, 0x9F01_687D, 0x9F27_12DF, 0xA25A_750F, 0xA262_3BC1, 0xA2F7_13C0, 0xA406_2017, 0xA49B_48B8,
+    0xA4BD_CC1D, 0xA4DC_DF28, 0xA4E9_35DF, 0xA558_FB52, 0xA60F_BA51, 0xA86A_5318, 0xA980_46B8, 0xABAA_6F78,
+    0xABBF_7217, 0xACA1_5643, 0xACE5_6F39, 0xAE5C_3D94, 0xB175_74F3, 0xB253_0AFC, 0xB2EF_7F4B, 0xB305_99A1,
+    0xB5F7_E661, 0xB5FF_71AB, 0xB640_78F3, 0xB7D6_9A6D, 0xBA32_2865, 0xBA43_568A, 0xBA76_6EC6, 0xBAEB_A201,
+    0xBB43_5255, 0xBC11_E61A, 0xBC80_FB52, 0xBDC1_24E5, 0xBE25_0388, 0xBE3B_F3B3, 0xC22B_C87B, 0xC247_CC80,
+    0xC2EF_3422, 0xC30C_9EC9, 0xC3DE_7C69, 0xC483_63B4, 0xC4E1_886F, 0xC618_2024, 0xC622_4026, 0xC918_7B43,
+    0xC948_4BB3, 0xC955_6B36, 0xC9ED_F585, 0xCA50_3F32, 0xCA73_0971, 0xCB0A_76B1, 0xCB32_E243, 0xCB5A_CB49,
+    0xCCF3_5C02, 0xCD7A_2FD7, 0xCEA3_5D5A, 0xCEBD_2A31, 0xCEE5_857B, 0xCF23_290F, 0xCF40_B1C5, 0xCFD4_A281,
+    0xD054_FFB0, 0xD0A9_F4E1, 0xD0CC_5EC8, 0xD0E5_3454, 0xD29D_B3C7, 0xD44B_412E, 0xD532_E98F, 0xD68A_6F33,
+    0xD721_5873, 0xD779_4AFC, 0xD9BB_572C, 0xDA8E_4AF4, 0xDB2D_4F9D, 0xDB56_4628, 0xDC1E_07D2, 0xDC45_A886,
+    0xDE9C_9C64, 0xDFC0_CE21, 0xE08C_8A60, 0xE138_3DEB, 0xE149_E0B2, 0xE192_93A2, 0xE244_83B1, 0xE46A_EE21,
+    0xE4A7_D436, 0xE616_FF0A, 0xE63D_9193, 0xE64B_8975, 0xE8BA_A782, 0xE94D_5181, 0xEAF7_ED72, 0xEB92_B32A,
+    0xEBCF_8419, 0xECBF_33CE, 0xED7F_5555, 0xEE8E_6553, 0xEEE6_314E, 0xEEE9_A682, 0xF005_84B6, 0xF011_E490,
+    0xF053_AC5F, 0xF19A_11AF, 0xF4B7_0BFE, 0xF540_677B, 0xF5B2_AFCA, 0xF6B9_799C, 0xF714_FAE3, 0xF71E_7EDD,
+    0xF760_6810, 0xF79A_75D7, 0xF7E0_7B83, 0xF885_D931, 0xFA2A_8A8B, 0xFB1C_0551, 0xFB69_743A, 0xFE34_88D1,
+    0xFE36_4BE5,
+];
+
+/// CRC32 of the cartridges with a battery and the first revision of the MMC1, the MMC1A, in
+/// NesCartDB, in rising order. That one cannot switch the RAM off, which iNES 1.0 has no way
+/// to say. The Money Game needs the difference: it writes the bit and goes on using the RAM.
+/// https://www.nesdev.org/wiki/INES_Mapper_155
+const MMC1A: [u32; 45] = [
+    0x0902_C8F0, 0x1208_E754, 0x1AC7_01B5, 0x26CE_C726, 0x2858_933B, 0x2BFB_1186, 0x3057_B904, 0x3836_EEAC,
+    0x3BBF_F3A6, 0x3F7A_D415, 0x3FE2_72FB, 0x44B0_60DA, 0x4642_DDA6, 0x466E_FDC2, 0x46F3_0F2D, 0x47FD_88CF,
+    0x4981_87B6, 0x4C0E_8BBB, 0x5A5A_0CD9, 0x73F7_E5D8, 0x89E0_85FE, 0x8DCD_9486, 0x9254_7F1C, 0x9273_F18E,
+    0x97D5_2C06, 0x9CFA_55E7, 0x9EBD_C94E, 0xA49B_48B8, 0xABAA_6F78, 0xABBF_7217, 0xAE5C_3D94, 0xB5F7_E661,
+    0xBA32_2865, 0xC30C_9EC9, 0xC948_4BB3, 0xCD7A_2FD7, 0xCFD4_A281, 0xD29D_B3C7, 0xD44B_412E, 0xDC1E_07D2,
+    0xDFC0_CE21, 0xE192_93A2, 0xEAF7_ED72, 0xED7F_5555, 0xFB69_743A,
+];
+
+/// Whether an MMC1 board is known to have the MMC1A (mapper 155 where the header knows).
+pub(crate) fn is_mmc1a(info: &RomInfo) -> bool {
+    info.mapper == 155 || (!info.nes2 && MMC1A.binary_search(&info.crc32).is_ok())
+}
+
 /// iNES 1.0 images made for the Arkanoid paddle of the Famicom, which is wired differently
 /// from the one sold with the NES version. Their headers cannot name a controller. Each
 /// reads the button from $4016 bit 1 and the knob from $4017 bit 1.
@@ -83,6 +148,12 @@ pub fn famicom_paddle(image: &[u8], info: &RomInfo) -> bool {
 pub fn apply(info: &mut RomInfo, crc32: u32) -> Option<&'static Fix> {
     if info.nes2 {
         return None;
+    }
+    if !info.battery && BATTERY.binary_search(&crc32).is_ok() {
+        // The same RAM as before, so quick saves still fit.
+        info.battery = true;
+        info.prg_nvram_size = std::mem::take(&mut info.prg_ram_size);
+        info.warnings.push("battery flag missing in header; this cartridge has one".into());
     }
     let fix = FIXES.iter().find(|f| f.crc32 == crc32)?;
     if let Some(m) = fix.mapper {
@@ -115,6 +186,60 @@ mod tests {
         info.crc32 = crc32;
         apply(&mut info, crc32);
         info
+    }
+
+    #[test]
+    fn known_battery_boards_save_even_if_the_header_forgot() {
+        assert!(BATTERY.is_sorted());
+        // MMC1, MMC4, X1-005 (128 bytes inside the chip), Namco 163 (chip RAM) and MMC3.
+        for (flags6, flags7, crc32, size) in [
+            (0x10, 0x00, 0x46F3_0F2D, 0x2000),
+            (0xA0, 0x00, 0x9B54_7E05, 0x2000),
+            (0x01, 0x50, 0x0E16_83C5, 0x80),
+            (0x31, 0x10, 0x0C17_92DA, 0x2080),
+            (0x40, 0x00, 0xDC45_A886, 0x2000),
+        ] {
+            let forgot = known(flags6, flags7, 8, 16, crc32);
+            assert!(forgot.battery, "{crc32:08X}");
+            let mut cart = crate::create_mapper(&forgot).unwrap();
+            assert_eq!(cart.battery_ram().map(<[u8]>::len), Some(size), "{crc32:08X}");
+            assert_eq!(cart.load_battery_ram(&vec![0x5A; size]), crate::BatteryFit::Exact);
+            assert!(cart.battery_ram().unwrap().iter().all(|&byte| byte == 0x5A));
+
+            // The same board as with the flag, and quick saves made without it still load.
+            let mut said = known(flags6 | 2, flags7, 8, 16, 0);
+            said.crc32 = crc32;
+            let said = crate::create_mapper(&said).unwrap();
+            assert_eq!(said.battery_ram().map(<[u8]>::len), Some(size));
+            let old = crate::create_mapper(&known(flags6, flags7, 8, 16, 0)).unwrap();
+            assert_eq!(old.battery_ram(), None);
+            cart.load_state(&old.save_state()).unwrap();
+            assert_eq!(cart.battery_ram().map(<[u8]>::len), Some(size));
+        }
+        // NES 2.0 headers are taken at their word.
+        assert!(!known(0x10, 0x08, 8, 16, 0x46F3_0F2D).battery);
+    }
+
+    #[test]
+    fn the_first_mmc1_cannot_switch_its_ram_off() {
+        assert!(MMC1A.is_sorted());
+        // (flags 6, flags 7, checksum, RAM still there after the switch)
+        for (flags6, flags7, crc32, stays) in [
+            (0x12, 0x00, 0xCFD4_A281, true),  // The Money Game with a complete header
+            (0x10, 0x00, 0xCFD4_A281, true),  // and as it is found
+            (0xB2, 0x90, 0, true),            // mapper 155
+            (0x12, 0x00, 0, false),
+        ] {
+            let mut cart = crate::create_mapper(&known(flags6, flags7, 8, 4, crc32)).unwrap();
+            assert_eq!(cart.battery_ram().map(<[u8]>::len), Some(0x2000));
+            cart.cpu_write(0x6000, 0x5A);
+            for bit in [0, 0, 0, 0, 1] {
+                cart.cpu_clock();
+                cart.cpu_clock();
+                cart.cpu_write(0xE000, bit);
+            }
+            assert_eq!(cart.cpu_read(0x6000, 0) == 0x5A, stays, "{flags6:X} {crc32:X}");
+        }
     }
 
     #[test]
