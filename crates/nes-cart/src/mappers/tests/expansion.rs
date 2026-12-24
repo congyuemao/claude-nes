@@ -198,7 +198,8 @@ fn family_circuit_91_mapper_19_header_becomes_namco175_with_2k_battery_wram() {
     bytes[8..16].fill(0);
     let mut i = parse(&bytes).unwrap();
     i.crc32 = 0xC247_CC80;
-    crate::db::apply(&mut i);
+    let crc32 = i.crc32;
+    crate::db::apply(&mut i, crc32);
     let mut m = create(&i).unwrap();
     assert_eq!(m.name(), "Namco 175");
     m.ppu_write(0x2000, 0x5a);

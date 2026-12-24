@@ -78,12 +78,13 @@ pub fn famicom_paddle(image: &[u8], info: &RomInfo) -> bool {
     }
 }
 
-/// Apply a correction to an iNES (not NES 2.0) image if one is known.
-pub fn apply(info: &mut RomInfo) -> Option<&'static Fix> {
+/// Apply a correction to an iNES (not NES 2.0) image if one is known. `crc32` is the
+/// checksum of the data in the file, which `info.crc32` is not if the header claims more.
+pub fn apply(info: &mut RomInfo, crc32: u32) -> Option<&'static Fix> {
     if info.nes2 {
         return None;
     }
-    let fix = FIXES.iter().find(|f| f.crc32 == info.crc32)?;
+    let fix = FIXES.iter().find(|f| f.crc32 == crc32)?;
     if let Some(m) = fix.mapper {
         info.mapper = m;
     }
@@ -112,7 +113,7 @@ mod tests {
         }
         let mut info = parse(&image).unwrap();
         info.crc32 = crc32;
-        apply(&mut info);
+        apply(&mut info, crc32);
         info
     }
 

@@ -292,6 +292,8 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     }
     let mut prg_rom;
     let mut chr_rom;
+    // Size of a CHR ROM smaller than the header says but complete.
+    let mut whole_chr = None;
     if available >= prg_size + chr_size {
         prg_rom = data[offset..offset + prg_size].to_vec();
         offset += prg_size;
@@ -314,6 +316,9 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         let c = data.len().saturating_sub(offset).min(chr_size);
         chr_rom = data[offset..offset + c].to_vec();
         chr_rom.resize(chr_size, 0xFF);
+        if !nes2 && c >= 0x2000 && c < chr_size && c.is_power_of_two() {
+            whole_chr = Some(c);
+        }
         offset += c;
     }
 
@@ -356,9 +361,25 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         warnings.push("mapper 88 with four-screen bit: using mapper 154 (NAMCOT-3453)".into());
     }
 
-    let mut crc = Crc32::new();
-    crc.update(&prg_rom);
-    crc.update(&chr_rom);
+    let checksum = |chr: &[u8]| {
+        let mut crc = Crc32::new();
+        crc.update(&prg_rom);
+        crc.update(chr);
+        crc.finish()
+    };
+    let crc32 = checksum(&chr_rom);
+    // Known images are listed by the data they really have. Quick saves go by `crc32`.
+    let known_as = whole_chr.map_or(crc32, |size| checksum(&chr_rom[..size]));
+
+    // Where the file ends at a chip size, it is the header that is wrong (Famicom Wars,
+    // Yoshi and others claim twice their CHR ROM). The board does not decode the missing
+    // address line, so the banks above repeat the ones below.
+    if let Some(size) = whole_chr {
+        for i in size..chr_rom.len() {
+            chr_rom[i] = chr_rom[i - size];
+        }
+        warnings.push(format!("CHR ROM is {} KiB; its banks repeat", size / 1024));
+    }
 
     // A sub-page device mirrors within its window. Keep the padding out of the map.
     if prg_size < 0x2000 {
@@ -384,10 +405,10 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         console_type,
         nes2,
         misc_rom,
-        crc32: crc.finish(),
+        crc32,
         warnings,
     };
-    crate::db::apply(&mut info);
+    crate::db::apply(&mut info, known_as);
     crate::vs::identify(&mut info);
     Ok(info)
 }
@@ -542,6 +563,34 @@ mod tests {
         let base = crate::CartBase::new(&info);
         assert_eq!(base.read_prg(0x8000 + 768 + 17), 0xa5);
         assert_eq!(base.read_chr(384 + 3), 0x7e);
+    }
+
+    #[test]
+    fn a_header_that_claims_too_much_chr_gives_repeating_banks() {
+        // 32 KiB PRG and a complete 16 KiB CHR ROM under a header saying 64 KiB.
+        let mut image = header(2, 8, 0x30, 0);
+        image.truncate(16 + 0x8000 + 0x4000);
+        for (i, byte) in image[16 + 0x8000..].iter_mut().enumerate() {
+            *byte = (i / 0x400) as u8;
+        }
+        let mut padded = image[16..].to_vec();
+        padded.resize(0x8000 + 0x10000, 0xFF);
+        let mut crc = Crc32::new();
+        crc.update(&padded);
+        let rom = parse(&image).unwrap();
+        let pages = |rom: &RomInfo| rom.chr_rom.chunks(0x400).map(|page| page[0]).collect::<Vec<_>>();
+        assert_eq!(pages(&rom), (0..64).map(|page| page % 16).collect::<Vec<u8>>());
+        // Quick saves of released versions carry the checksum with the padding.
+        assert_eq!(rom.crc32, crc.finish());
+
+        // A dump cut off in the middle of a chip is padded, and so is one with a NES 2.0
+        // header, which is taken at its word.
+        image.truncate(16 + 0x8000 + 0x3000);
+        assert_eq!(pages(&parse(&image).unwrap())[11..14], [11, 0xFF, 0xFF]);
+        image.truncate(16 + 0x8000 + 0x2000);
+        assert_eq!(pages(&parse(&image).unwrap())[7..10], [7, 0, 1]);
+        image[7] = 8;
+        assert_eq!(pages(&parse(&image).unwrap())[7..10], [7, 0xFF, 0xFF]);
     }
 
     #[test]
