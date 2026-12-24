@@ -56,9 +56,19 @@ test("a longer stored save is untouched until a confirmed import", async () => {
   assert.match(notices.at(-1), /doesn’t fit/);
   assert.deepEqual(main(), [9, 9, 9]);
   assert.deepEqual(browser.copies(42).map(copy => copy.bytes), [[3, 0]]);
+  assert.deepEqual(page.conflicts, [], "there is no choice between a save that fits and one that doesn't");
   assert.equal(await battery.persist(true), true);
   assert.deepEqual(main(), [3, 0]);
   assert.deepEqual(browser.copies(42).map(copy => copy.bytes), [[9, 9, 9]]);
+});
+
+test("after an import over a save that doesn't fit, everything is as usual", async () => {
+  const { page, browser, main } = await batteryFixture(Uint8Array.of(9, 9, 9));
+  assert.equal((await page.swap([3, 0], "import")).saved, true);
+  assert.deepEqual(main(), [3, 0]);
+  browser.oldPageSaves(42, 7, 7);
+  await page.battery.check();
+  assert.deepEqual(page.conflicts, [true]);
 });
 
 test("switch waits for the pending write and keeps the game on failure unless discarded", async () => {

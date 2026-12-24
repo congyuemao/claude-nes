@@ -194,7 +194,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
         store.put(out.turn = Math.random(), turnKey(game.crc));
       }
       const entries = replaced.filter(({ bytes }) => !same(bytes, next));
-      addCopies(store, game.crc, copies.filter(copy => copy.key[2] !== out.own?.[2]), entries, next);
+      addCopies(store, game.crc, copies, entries, next);
       out.kept = entries.length;
       tx.commit?.();
     });
