@@ -192,6 +192,7 @@ impl Mapper for Mmc1 {
         if one_bank {
             saved.base.prg_ram = saved.base.prg_ram.repeat(self.base.prg_ram.len() / 0x2000);
         }
+        saved.base.extend_nametables(&self.base);
         saved.base.check_memory(&self.base, &chr_ram)?;
         saved.keep_wiring(self)?;
         saved.base.attach_memory(&mut self.base, chr_ram);

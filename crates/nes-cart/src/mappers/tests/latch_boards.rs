@@ -287,3 +287,19 @@ fn old_headers_do_not_hide_the_boards_that_pick_the_nametable_page() {
     m.cpu_write(0x7ef0, 0x8a);
     assert_eq!((pages(&*m), m.ppu_peek(0)), ([0, 0, 1, 1], 0x8a));
 }
+
+/// Up to 128 KiB, bit 7 of an iNES 1.0 image for mapper 70 can only be the nametable page of
+/// mapper 152. An enlarged image uses it for its banks.
+#[test]
+fn an_enlarged_mapper_70_image_keeps_its_mirroring() {
+    for (prg, stays) in [(8, false), (16, true)] {
+        let mut bytes = image(70, 0, prg, 16);
+        bytes[7] &= 0xf0;
+        bytes[8..16].fill(0);
+        let mut m = create(&parse(&bytes).unwrap()).unwrap();
+        let before = m.base().mirroring;
+        m.cpu_write(0xffff, 0x90); // the ROM has $FF there, so no bus conflict
+        assert_eq!(m.base().mirroring == before, stays, "{prg} banks");
+        assert_eq!(m.cpu_read(0x8000, 0), if stays { 18 } else { 2 });
+    }
+}

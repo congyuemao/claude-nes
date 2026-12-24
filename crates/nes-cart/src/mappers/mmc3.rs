@@ -366,6 +366,7 @@ impl Mapper for Mmc3 {
         if self.ram_always_on && saved.base.prg_ram.len() + EXTRA_RAM == self.base.prg_ram.len() {
             saved.base.prg_ram.resize(self.base.prg_ram.len(), 0);
         }
+        saved.base.extend_nametables(&self.base);
         saved.base.check_memory(&self.base, &chr_ram)?;
         saved.restore_resources(self)?;
         saved.base.attach_memory(&mut self.base, chr_ram);

@@ -9,7 +9,7 @@
 //! * Nametables `$2000-$2FFF` (PPU, mirrored up to `$3EFF`) are four 1 KiB slots, each
 //!   pointing into console CIRAM (2 KiB, or 4 KiB for four-screen carts).
 
-use crate::rom::{Mirroring, RomInfo};
+use crate::rom::{ConsoleType, Mirroring, RomInfo};
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NtSource {
@@ -44,6 +44,10 @@ pub struct CartBase {
     pub nt_map: [NtSource; 4],
     pub mirroring: Mirroring,
     pub header_mirroring: Mirroring,
+    /// A Vs. cabinet: it has four nametables of its own, and the board's
+    /// mirroring outputs lead nowhere.
+    #[serde(skip)]
+    pub in_cabinet: bool,
 }
 
 // Bank maps normally address a complete page. NES 2.0 also permits devices
@@ -69,6 +73,21 @@ enum NtCell {
 }
 
 impl CartBase {
+    /// Players up to v0.4.0 had two nametables in a cabinet. Give a state of
+    /// theirs four that show the same.
+    pub(crate) fn extend_nametables(&mut self, live: &Self) {
+        if !live.in_cabinet || self.ciram.len() != 0x800 || live.ciram.len() != 0x1000 {
+            return;
+        }
+        let pages = self.nt_map.map(|source| match source {
+            NtSource::Ciram(page @ 0..=1) => usize::from(page),
+            _ => 0,
+        });
+        self.ciram = pages.iter().flat_map(|page| self.ciram[page * 0x400..][..0x400].to_vec()).collect();
+        self.set_mirroring(Mirroring::FourScreen);
+        self.header_mirroring = Mirroring::FourScreen;
+    }
+
     pub(crate) fn check_memory(&self, live: &Self, chr_ram: &[u8]) -> Result<(), String> {
         if self.mapper_id != live.mapper_id
             || self.submapper != live.submapper
@@ -100,6 +119,7 @@ impl CartBase {
         self.battery = live.battery;
         self.battery_offset = live.battery_offset;
         self.battery_len = live.battery_len;
+        self.in_cabinet = live.in_cabinet;
         self.prg_rom = std::mem::take(&mut live.prg_rom);
         self.chr = if self.chr_is_ram {
             chr_ram
@@ -146,6 +166,7 @@ impl CartBase {
             nt_map: [NtSource::Ciram(0); 4],
             mirroring: info.mirroring,
             header_mirroring: info.mirroring,
+            in_cabinet: matches!(info.console_type, ConsoleType::VsSystem(_)),
         };
         base.set_prg_32k(0);
         base.set_chr_8k(0);
@@ -226,6 +247,7 @@ impl CartBase {
     // ------------------------------------------------------------------ nametables
 
     pub fn set_mirroring(&mut self, m: Mirroring) {
+        let m = if self.in_cabinet { Mirroring::FourScreen } else { m };
         self.mirroring = m;
         let pages: [u8; 4] = match m {
             Mirroring::Horizontal => [0, 0, 1, 1],

@@ -115,8 +115,8 @@ pub(crate) fn wanted(header: &[u8], crc32: u32) -> bool {
     if nes2 {
         header[15] == 0x23
     } else {
-        // Family BASIC v2.1a and Playbox BASIC
-        matches!(crc32, 0x8950_37BC | 0xACB8_FE86)
+        // Family BASIC v2.1a and V3, and Playbox BASIC
+        matches!(crc32, 0x8950_37BC | 0xB253_0AFC | 0xACB8_FE86)
     }
 }
 

@@ -192,6 +192,12 @@ pub(super) fn image(random: &mut Random, header: Header) -> Vec<u8> {
         rom[10] = more | if flags & 2 != 0 { 0x70 } else { 0x07 };
         rom[11] = if chr == 0 { 7 } else { 0 };
         rom[12] = [0, 1, 3][region as usize];
+        if region == Region::Ntsc && matches!(mapper, 0 | 1 | 2 | 4 | 67 | 75 | 99 | 206) && random.below(2) == 0 {
+            // In an arcade cabinet, with any of its PPUs and protection chips.
+            rom[7] |= 1;
+            rom[13] = random.below(5) as u8 * 16 + random.pick(&[0, 2, 3, 4, 5, 8, 9, 10, 11]);
+            rom[15] = 4 + random.below(2) as u8;
+        }
     } else {
         rom[9] = u8::from(region == Region::Pal);
     }
@@ -304,6 +310,7 @@ pub(super) fn headers() -> Vec<Header> {
             34 | 85 | 210 | 227 => &[0, 1, 2],
             78 => &[0, 3],
             185 => &[0, 4, 5],
+            268 => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
             _ => &[0],
         };
         for &sub in submappers {

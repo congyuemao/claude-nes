@@ -150,7 +150,6 @@ pub(crate) fn identify(info: &mut RomInfo) {
         _ if matches!(info.mapper, 99 | 151) || known.is_some() => VsSystem::PLAIN,
         _ => return,
     };
-    let mut four_screens = matches!(info.mapper, 99 | 151);
     if info.mapper == 151 {
         info.mapper = 75;
     }
@@ -160,16 +159,14 @@ pub(crate) fn identify(info: &mut RomInfo) {
         // that never switches CHR, an MMC3 for a Namco 108).
         if protection != VsProtection::None || (mapper == 99 && info.chr_rom.len() > 0x2000) {
             info.mapper = mapper;
-            four_screens = true;
         }
         info.warnings.push("Vs. System game: PPU, controls and protection from a table".into());
     } else if info.mapper == 99 && !info.nes2 {
         vs.dual = holds_two_programs(info);
     }
-    if four_screens {
-        // The cabinet has 4 KiB of its own for the nametables.
-        info.mirroring = Mirroring::FourScreen;
-    }
+    // The cabinet has 4 KiB of its own for the nametables, whatever the board
+    // would do with them in a console.
+    info.mirroring = Mirroring::FourScreen;
     info.console_type = ConsoleType::VsSystem(vs);
 }
 
@@ -218,12 +215,64 @@ mod tests {
             assert_eq!(info.console_type, ConsoleType::VsSystem(VsSystem::PLAIN));
         }
         assert_eq!(parse(&image(75, 2, 2, Option::None)).unwrap().console_type, ConsoleType::Nes);
-        // Marked in an iNES 1.0 header: the board and its mirroring stay.
+        // Marked in an iNES 1.0 header: the board stays.
         let mut marked = image(2, 8, 0, Option::None);
         marked[7] |= 1;
         let info = parse(&marked).unwrap();
-        assert_eq!((info.mapper, info.mirroring), (2, Mirroring::Horizontal));
+        assert_eq!((info.mapper, info.mirroring), (2, Mirroring::FourScreen));
         assert_eq!(info.console_type, ConsoleType::VsSystem(VsSystem::PLAIN));
+    }
+
+    /// Four numbers written to the four nametables stay apart, also on boards
+    /// that switch the mirroring in a console.
+    #[test]
+    fn every_board_has_four_nametables_in_a_cabinet() {
+        let write = |cart: &mut dyn crate::Mapper, address: u16, value: u8| {
+            cart.cpu_clock();
+            cart.cpu_clock();
+            cart.cpu_write(address, value);
+        };
+        for mapper in [0, 1, 2, 4, 67, 75, 99, 206] {
+            for nes2 in [Option::None, Some((0, 4))] {
+                let mut data = image(mapper, 8, 4, nes2);
+                data[7] |= 1;
+                let info = parse(&data).unwrap();
+                let mut cart = crate::create_mapper(&info).unwrap();
+                for address in [0x8000, 0x9000, 0xA000, 0xE800, 0x9000] {
+                    write(&mut *cart, address, 1);
+                }
+                for i in 0..4u16 {
+                    cart.ppu_write(0x2000 + i * 0x400, 1 + i as u8);
+                }
+                let seen = [0, 1, 2, 3].map(|i| cart.ppu_peek(0x2000 + i * 0x400));
+                assert_eq!(seen, [1, 2, 3, 4], "{mapper} {nes2:?}");
+            }
+        }
+    }
+
+    /// v0.4.0 ran marked games as if they were for a console.
+    #[test]
+    fn a_state_with_two_nametables_shows_what_it_showed() {
+        for (flags6, pages) in [(0u8, [1, 1, 2, 2]), (1, [1, 2, 1, 2])] {
+            let mut data = image(2, 8, 0, Option::None);
+            data[6] |= flags6;
+            let mut old = crate::create_mapper(&parse(&data).unwrap()).unwrap();
+            for (i, page) in pages.into_iter().enumerate() {
+                old.ppu_write(0x2000 + i as u16 * 0x400, page);
+            }
+            data[7] |= 1;
+            let mut cart = crate::create_mapper(&parse(&data).unwrap()).unwrap();
+            cart.load_state(&old.save_state()).unwrap();
+            let seen = |cart: &dyn crate::Mapper| [0, 1, 2, 3].map(|i| cart.ppu_peek(0x2000 + i * 0x400));
+            assert_eq!(seen(&*cart), pages);
+            cart.ppu_write(0x2C00, 9);
+            assert_eq!(seen(&*cart)[..3], pages[..3]);
+            // Its own states come back as they are, and only a cabinet takes the old ones so.
+            let state = cart.save_state();
+            cart.load_state(&state).unwrap();
+            assert_eq!(cart.save_state(), state);
+            assert!(old.load_state(&state).is_err());
+        }
     }
 
     /// Give the last bytes of `data` the value that makes its CRC32 `target`.
@@ -281,7 +330,7 @@ mod tests {
         // did before: the table adds the cabinet.
         for (mapper, prg, chr, crc) in [(0, 2, 1, 0x9AE2_BAA0), (2, 8, 0, 0xFFBE_F374)] {
             let info = known(mapper, prg, chr, crc);
-            assert_eq!((info.mapper, info.mirroring), (mapper.into(), Mirroring::Horizontal));
+            assert_eq!((info.mapper, info.mirroring), (mapper.into(), Mirroring::FourScreen));
             assert!(matches!(info.console_type, ConsoleType::VsSystem(vs) if vs.ppu == VsPpu::Rp2c04(2)));
         }
         // A NES 2.0 header is the authority.

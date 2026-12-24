@@ -21,7 +21,7 @@ pub(super) fn new(i: &RomInfo) -> Discrete {
         240 => "C&E",
         _ => unreachable!(),
     };
-    let mut m = Discrete::new(i, name, if i.mapper == 70 && !i.nes2 { write_70_or_152 } else { write });
+    let mut m = Discrete::new(i, name, if i.mapper == 70 && !i.nes2 && i.prg_rom.len() <= 0x20000 { write_70_or_152 } else { write });
     if matches!(i.mapper, 70 | 78 | 89 | 152) || (i.mapper == 184 && m.base.chr_is_ram) {
         m.base.set_prg_16k(1, -1);
     }
@@ -43,7 +43,7 @@ pub(super) fn new(i: &RomInfo) -> Discrete {
 /// Mapper 152 was split from 70 after iNES, so old headers of its games (Arkanoid II, Saint
 /// Seiya, ...) still say 70: the same latch, but bit 7 selects the nametable page instead of
 /// solder pads. On a hardwired board that bit has nothing to select, since none has more
-/// than 128 KiB of PRG ROM. So the first write that sets it tells the board, and from then
+/// than 128 KiB of PRG ROM (an enlarged translation has, and keeps its header). So the first write that sets it tells the board, and from then
 /// on it is one-screen, which save states keep as the mirroring.
 /// https://www.nesdev.org/wiki/INES_Mapper_152
 fn write_70_or_152(b: &mut CartBase, a: u16, v: u8) {

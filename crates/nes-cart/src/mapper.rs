@@ -270,6 +270,7 @@ macro_rules! impl_mapper_state {
 
         fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
             let (mut saved, chr_ram): (Self, _) = crate::mapper::decode(data)?;
+            saved.base_mut().extend_nametables(self.base());
             saved.base().check_memory(self.base(), &chr_ram)?;
             $(saved.$restore(self)?;)?
             saved.base_mut().attach_memory(self.base_mut(), chr_ram);

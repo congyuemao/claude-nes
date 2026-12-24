@@ -126,7 +126,10 @@ impl Aa6023 {
         self.select = 0;
         self.regs = Self::POWER_ON_BANKS;
         self.outer = [0; 6];
+        // The counter forgets, but the PPU's address line is what it is.
+        let a12 = std::mem::take(&mut self.irq.a12);
         self.irq = ScanlineIrq::default();
+        self.irq.a12 = a12;
         self.horizontal = self.base.header_mirroring == Mirroring::Horizontal;
         self.base.prg_ram_enabled = false;
         self.sync();
@@ -920,5 +923,27 @@ mod tests {
         rejects(&mut m, |s| s.wiring = Wiring::Revised);
         rejects(&mut m, |s| s.register_page = 5);
         rejects(&mut m, |s| s.chr_ram = vec![0; 4]);
+    }
+
+    /// The PPU only reports changes of A12. If reset forgot that the line is
+    /// high, the next address would look like a rise.
+    #[test]
+    fn reset_does_not_move_the_ppus_address_line() {
+        for submapper in [0, 1, 8] {
+            let mut m = board(submapper, MIB, 0);
+            m.cpu_clocks(20);
+            m.ppu_bus_address(0x1000);
+            m.reset(true);
+            for address in [0xC000, 0xC001, 0xE001] {
+                m.cpu_write(address, 0);
+            }
+            m.cpu_clocks(20);
+            m.ppu_bus_address(0x1FFF);
+            assert!(!m.irq(), "still high");
+            m.ppu_bus_address(0x0FFF);
+            m.cpu_clocks(20);
+            m.ppu_bus_address(0x1000);
+            assert!(m.irq());
+        }
     }
 }
