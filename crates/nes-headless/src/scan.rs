@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+use nes_core::Refusal;
+
 use crate::script::Script;
 use crate::{json, report};
 
@@ -169,9 +171,11 @@ fn scan_one(dir: &Path, file: &Path, opts: &ScanOptions) -> (ScanRow, Option<nes
     let mut nes = match nes_core::load_game_at(file, &data) {
         Ok(nes) => nes,
         Err(e) => {
-            let detail = e.to_string();
-            let verdict = if detail.contains("unsupported mapper") { Verdict::Unsupported } else { Verdict::BadRom };
-            return (ScanRow { name, mapper, verdict, detail }, None);
+            let verdict = match nes_core::refusal(&data) {
+                Some(Refusal::UnsupportedBoard { .. } | Refusal::OtherConsole(_)) => Verdict::Unsupported,
+                _ => Verdict::BadRom,
+            };
+            return (ScanRow { name, mapper, verdict, detail: e.to_string() }, None);
         }
     };
     opts.input.connect_devices(&mut nes);

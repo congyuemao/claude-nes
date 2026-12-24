@@ -13,15 +13,9 @@ pub fn picture(nes: &Nes, ntsc: bool) -> Vec<u8> {
 }
 
 fn encode_palette(nes: &Nes) -> Vec<u8> {
-    let pal = palette::ntsc_palette();
-    let rgb: Vec<u8> = nes
-        .frame_buffer()
-        .iter()
-        .flat_map(|&c| {
-            let v = pal[usize::from(c & 0x1FF)];
-            [(v >> 16) as u8, (v >> 8) as u8, v as u8]
-        })
-        .collect();
+    let mut rgba = Vec::new();
+    palette::frame_to_rgba(nes.frame_buffer(), &palette::ntsc_palette(), &mut rgba);
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     encode(WIDTH as u32, HEIGHT as u32, &rgb, None)
 }
 
