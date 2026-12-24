@@ -1,8 +1,8 @@
 # Star Basket
 ## games/star-basket, the original game built into the web player. Not part of the accuracy scorecard.
 ## These frame checksums lock its behaviour, so a change to the game or the emulator that alters it
-## shows up in CI (the format is explained in suite.txt).
-## With no input the title hands over to the autopilot demo; frame 3400 is mid-demo.
-../games/star-basket/star-basket.nes 3400 crc=29C31ED3
+## shows up in CI (see FRAMES.md; the format is explained in suite.txt).
+## With no input the title hands over to the autopilot demo: the title, then the demo from level 1 to 4.
+../games/star-basket/star-basket.nes 3400 crc=600:451F1C4B,1200:05D9A422,1800:929E37A3,2600:0421C4BA,3400:29C31ED3
 ## A scripted game: press Start, walk left and right, dash with B.
-../games/star-basket/star-basket.nes 900 crc=8D4A78B0 input=60=T;62=;100=L;160=R;230=RB;300=L;360=;420=R;500=L;600=R;700=;760=L;820=R
+../games/star-basket/star-basket.nes 900 crc=300:97A67F21,600:A370129A,900:8D4A78B0 input=60=T;62=;100=L;160=R;230=RB;300=L;360=;420=R;500=L;600=R;700=;760=L;820=R
