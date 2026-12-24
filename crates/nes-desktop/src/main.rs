@@ -220,6 +220,8 @@ struct Loop {
     notice_until: Instant,
     last_battery_save: Instant,
     slot: u8,
+    /// The keys go to the game's own keyboard (Family BASIC).
+    typing: bool,
     /// Last on-screen x of the Arkanoid paddle (kept while the mouse is outside).
     paddle: u8,
     redraw: bool,
@@ -242,11 +244,12 @@ fn event_loop(
         notice_until: now,
         last_battery_save: now,
         slot: 1,
+        typing: false,
         paddle: 128,
         redraw: true,
     };
     let mut wait_ms = 0;
-    screen.set_title(&session.title(0.0))?;
+    greet(screen, session, &mut state)?;
 
     loop {
         if shutdown::requested() {
@@ -279,9 +282,15 @@ fn event_loop(
         }
         if let Some(game) = &mut session.game {
             aim_port_2(&mut game.nes, screen, &events.mouse_state(), &mut state.paddle);
+            // A loaded state can bring another device.
+            state.typing &= game.nes.keyboard_connected();
+            let keys = input::family_keys(|key| state.typing && keyboard.is_scancode_pressed(key));
+            for (key, held) in keys.into_iter().enumerate() {
+                game.nes.set_key(key as u8, held);
+            }
         }
         let remaining = state.limit.unwrap_or(u64::MAX) - state.total;
-        let count = session.run_due(input.buttons(&keyboard), remaining);
+        let count = session.run_due(input.buttons(&keyboard, state.typing), remaining);
         state.total += u64::from(count);
         state.fps_frames += count;
         if state.redraw || count > 0 {
@@ -354,10 +363,7 @@ fn handle_event(
                 return Ok(Flow::Continue);
             }
             open_game(path, screen, session)?;
-            state.fps_frames = 0;
-            state.fps_start = Instant::now();
-            screen.set_title(&session.title(0.0))?;
-            state.redraw = true;
+            greet(screen, session, state)?;
         }
         Event::KeyDown {
             scancode: Some(key),
@@ -365,6 +371,14 @@ fn handle_event(
             repeat: false,
             ..
         } => {
+            if key == Scancode::F12 {
+                screen.set_title(switch_typing(session, state))?;
+                state.notice_until = Instant::now() + Duration::from_secs(4);
+                return Ok(Flow::Continue);
+            }
+            if state.typing && !matches!(key, Scancode::F9 | Scancode::F11) {
+                return Ok(Flow::Continue);
+            }
             if let Some(notice) = game_key(key, session, state) {
                 screen.set_title(&notice)?;
                 state.notice_until = Instant::now() + Duration::from_secs(2);
@@ -408,6 +422,37 @@ fn handle_event(
     Ok(Flow::Continue)
 }
 
+/// A game was opened: show its name, and what a player could not guess.
+fn greet(screen: &mut Screen, session: &Session, state: &mut Loop) -> Result<(), String> {
+    let now = Instant::now();
+    state.fps_frames = 0;
+    state.fps_start = now;
+    state.redraw = true;
+    let nes = session.game.as_ref().map(|game| &game.nes);
+    state.typing = nes.is_some_and(Nes::keyboard_connected);
+    let hint = if state.typing {
+        "The keyboard types into the game. F12: normal keys (键盘直接输入游戏，按 F12 换回普通按键)"
+    } else if nes.is_some_and(|nes| nes.vs_system().is_some()) {
+        "Arcade game: Select = coin, Start = play (街机游戏：Select 投币，Start 开始)"
+    } else {
+        return screen.set_title(&session.title(0.0));
+    };
+    state.notice_until = now + Duration::from_secs(8);
+    screen.set_title(hint)
+}
+
+fn switch_typing(session: &Session, state: &mut Loop) -> &'static str {
+    if !session.game.as_ref().is_some_and(|game| game.nes.keyboard_connected()) {
+        return "This game has no keyboard. F6 connects one (这个游戏没有接键盘，按 F6 可以接上)";
+    }
+    state.typing = !state.typing;
+    if state.typing {
+        "The keyboard types into the game (键盘直接输入游戏)"
+    } else {
+        "Normal keys. F12: type into the game (普通按键，按 F12 输入游戏)"
+    }
+}
+
 /// Keys that act on the running game: state slots, the port 2 device and the
 /// disk side. Returns the notice for the title bar, or `None` for other keys.
 fn game_key(key: Scancode, session: &mut Session, state: &mut Loop) -> Option<String> {
@@ -435,13 +480,24 @@ fn game_key(key: Scancode, session: &mut Session, state: &mut Loop) -> Option<St
                 format!("Slot {slot}: not saved")
             }
         },
+        Scancode::F6 if game.nes.vs_system().is_some() => "An arcade cabinet has fixed controls".to_owned(),
         Scancode::F6 => {
-            let (device, name) = match game.nes.device(1) {
-                InputDevice::Joypad => (InputDevice::Zapper, "Zapper"),
-                InputDevice::Zapper => (InputDevice::Vaus, "Arkanoid paddle"),
-                InputDevice::Vaus => (InputDevice::Joypad, "Controller"),
+            let nes = &mut game.nes;
+            let name = if nes.keyboard_connected() {
+                nes.connect_keyboard(false);
+                "Controller"
+            } else {
+                match nes.device(1) {
+                    InputDevice::Joypad => nes.set_device(1, InputDevice::Zapper),
+                    InputDevice::Zapper => nes.set_device(1, InputDevice::Vaus),
+                    InputDevice::Vaus => nes.connect_keyboard(true),
+                }
+                match nes.device(1) {
+                    InputDevice::Zapper => "Zapper",
+                    InputDevice::Vaus => "Arkanoid paddle",
+                    InputDevice::Joypad => "Family BASIC keyboard. F12: type into it",
+                }
             };
-            game.nes.set_device(1, device);
             format!("Port 2: {name}")
         }
         Scancode::F7 => match game.nes.flip_disk() {

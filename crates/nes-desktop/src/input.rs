@@ -1,5 +1,6 @@
 //! Keyboard and SDL gamepad state are sampled together at frame boundaries.
 
+use nes_core::keyboard::{key_for_usage, KEY_NAMES, PC_KEYS};
 use nes_core::{
     BUTTON_A, BUTTON_B, BUTTON_DOWN, BUTTON_LEFT, BUTTON_RIGHT, BUTTON_SELECT, BUTTON_START,
     BUTTON_UP,
@@ -12,7 +13,9 @@ use sdl3::{GamepadSubsystem, Sdl};
 pub const HELP: &str = "\
 P1  Arrows move, X = A, Z = B, Enter = Start, either Shift = Select
 P2  I/J/K/L move, N = A, M = B, Space = Start, right Ctrl = Select
-F6 cycles P2 through controller, Zapper and Arkanoid paddle. Aim or turn with the mouse, left click to fire.
+F6 cycles P2 through controller, Zapper, Arkanoid paddle and Family BASIC keyboard. Aim or turn with the mouse, left click to fire.
+F12 decides who gets the keyboard: a Family BASIC game, which starts with it, or the keys listed here. Tab, F9, F11 and F12 always work.
+Vs. arcade games: Select drops a coin, Start begins (P2 Start for two players).
 Pads  D-pad moves, east = A, south = B (Nintendo layout), Start / Back = Start / Select
 Esc quits, P pauses, Ctrl+R resets, hold Tab for 4x (muted)
 1–4 select a state slot (default 1), F5 saves, F8 loads
@@ -117,9 +120,11 @@ impl Input {
         }
     }
 
-    pub fn buttons(&self, keyboard: &KeyboardState) -> [u8; 2] {
+    /// `typing`: the keys go to the game's own keyboard, and only the
+    /// gamepads are controllers.
+    pub fn buttons(&self, keyboard: &KeyboardState, typing: bool) -> [u8; 2] {
         std::array::from_fn(|port| {
-            let held = |key| keyboard.is_scancode_pressed(key);
+            let held = |key| !typing && keyboard.is_scancode_pressed(key);
             let mut bits = 0;
             for &(key, button) in KEYS[port] {
                 // Alt+Enter belongs to the window, not the controller.
@@ -143,5 +148,40 @@ impl Input {
             }
             bits
         })
+    }
+}
+
+/// Which keys of the Family BASIC keyboard (by number) are held on the PC's.
+/// Several PC keys can stand for the same one.
+pub fn family_keys(held: impl Fn(Scancode) -> bool) -> [bool; KEY_NAMES.len()] {
+    let mut keys = [false; KEY_NAMES.len()];
+    for pc in PC_KEYS {
+        // SDL numbers the keys like USB does.
+        let scancode = Scancode::from_i32(pc.usage.into());
+        if let (Some(scancode), Some(key)) = (scancode, key_for_usage(pc.usage)) {
+            keys[usize::from(key)] |= held(scancode);
+        }
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pc_keys_become_family_basic_keys() {
+        let press = |pressed: &[Scancode]| -> Vec<&str> {
+            let keys = family_keys(|key| pressed.contains(&key));
+            KEY_NAMES.into_iter().zip(keys).filter(|(_, held)| *held).map(|(name, _)| name).collect()
+        };
+        assert_eq!(press(&[Scancode::LShift, Scancode::P, Scancode::_1]), ["P", "LSHIFT", "1"]);
+        // Two PC keys for one: it stays down until both are up.
+        assert_eq!(press(&[Scancode::LCtrl, Scancode::RCtrl]), ["CTR"]);
+        assert_eq!(press(&[Scancode::RCtrl]), ["CTR"]);
+        assert_eq!(press(&[Scancode::KpEnter, Scancode::F5, Scancode::Escape]), ["RETURN", "F5", "ESC"]);
+        let own = [Scancode::Tab, Scancode::F9, Scancode::F11, Scancode::F12];
+        assert!(press(&own).is_empty(), "the player's own keys");
+        assert_eq!(family_keys(|_| true), [true; 72], "every key can be typed");
     }
 }
