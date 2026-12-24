@@ -22,11 +22,22 @@ fn setup(region: Region) -> (Ppu, Box<dyn Mapper>) {
     (Ppu::new(region), cart)
 }
 
+impl Ppu {
+    /// Do something without the picture, which makes up most of the state.
+    pub(crate) fn hide_picture(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.frame)
+    }
+
+    pub(crate) fn show_picture(&mut self, picture: Vec<u16>) {
+        self.frame = picture;
+    }
+}
+
 /// Everything but the picture, which is compared once in a while.
 fn registers(ppu: &mut Ppu) -> Vec<u8> {
-    let frame = std::mem::take(&mut ppu.frame);
+    let picture = ppu.hide_picture();
     let bytes = bincode::serialize(&*ppu).unwrap();
-    ppu.frame = frame;
+    ppu.show_picture(picture);
     bytes
 }
 

@@ -2,6 +2,10 @@
 
 use super::*;
 
+mod boards;
+mod damage;
+mod files;
+
 fn test_console() -> Nes {
     let mut rom = vec![0; 16 + 0x4000];
     rom[..5].copy_from_slice(b"NES\x1a\x01");
@@ -42,6 +46,39 @@ fn zapper_never_samples_last_frames_pixel_in_the_output_pipeline() {
         assert_eq!(nes.bus_read(0x4016) & 8, 8);
     }
     assert_eq!(nes.frame_buffer()[0], 0x0f);
+}
+
+/// The game polls the light sensor and touches nothing else that would bring
+/// the PPU to the present.
+#[test]
+fn the_zapper_sees_what_a_late_ppu_has_not_drawn_yet() {
+    let mut rom = vec![0xea; 16 + 0x4000];
+    rom[..16].copy_from_slice(b"NES\x1a\x01\0\0\0\0\0\0\0\0\0\0\0");
+    // $C000: LDA $4017, AND #8, CLC, ADC $10, STA $10, LDA $11, ADC #0, STA $11, JMP $C000
+    rom[16..34].copy_from_slice(&[
+        0xad, 0x17, 0x40, 0x29, 0x08, 0x18, 0x65, 0x10, 0x85, 0x10, 0xa5, 0x11, 0x69, 0x00, 0x85, 0x11, 0x4c, 0x00,
+    ]);
+    rom[34] = 0xc0;
+    rom[16 + 0x3ffc..16 + 0x3ffe].copy_from_slice(&[0x00, 0xc0]);
+    let dark = [0, 1].map(|i| {
+        let mut nes = Nes::from_rom(&rom).unwrap();
+        nes.in_step = i == 0;
+        nes.choose_ppu_sync();
+        nes.set_device(1, InputDevice::Zapper);
+        nes.ppu.palette[0] = 0x30;
+        nes.run_frame();
+        nes.ram[0x10..0x12].fill(0);
+        [3, 77, 120, 200, 239].map(|y| {
+            nes.set_zapper(1, Some((y, y)), false);
+            nes.run_frame();
+            // Bit 3 is set in the dark, so this counts in eights.
+            u16::from_le_bytes([nes.ram[0x10], nes.ram[0x11]]) / 8
+        })
+    });
+    assert_eq!(dark[0], dark[1]);
+    // A poll takes 26 cycles, and there is light for some 20 of 262 lines.
+    let polls = 5 * 29_781 / 26;
+    assert!((polls * 85 / 100..polls * 96 / 100).contains(&dark[0][4].into()), "{} of {polls}", dark[0][4]);
 }
 
 #[test]

@@ -64,6 +64,10 @@ macro_rules! define_console {
             resampler: Option<AudioResampler>,
             // The arcade cabinet of a Vs. System game.
             pub(crate) vs: Option<Cabinet>,
+            /// Bring everything to the present in every cycle, to have
+            /// something to compare the shortcuts with.
+            #[cfg(test)]
+            in_step: bool,
         }
 
         #[derive(serde::Serialize)]
@@ -240,6 +244,8 @@ impl Nes {
             rom_crc32: info.crc32,
             resampler: None,
             vs: None,
+            #[cfg(test)]
+            in_step: false,
         };
         nes.set_region(region);
         if let ConsoleType::VsSystem(system) = info.console_type {

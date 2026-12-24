@@ -75,6 +75,14 @@ impl Nes {
         self.asked_hooks = self.cart.hooks();
         self.hooks = self.asked_hooks;
         self.ppu_due = i64::MIN;
+        #[cfg(test)]
+        if self.in_step {
+            // Every hook in every cycle is right for any board.
+            self.hooks = nes_cart::Hooks::ALL;
+            self.ppu.plain = true;
+            self.ppu.listen(true);
+            return;
+        }
         // The order of dots and CPU clocks only repeats every cycle on NTSC,
         // and only from the usual alignment. Otherwise follow every cycle.
         let regular = self.region == Region::Ntsc && (self.master_clock - self.ppu.master_clock) % 4 == 0;
@@ -114,6 +122,10 @@ impl Nes {
             }
         }
         self.apu.clock();
+        #[cfg(test)]
+        if self.in_step {
+            self.apu.settle();
+        }
         if self.apu.dmc_dma_pending() {
             self.start_dmc_dma();
         }
