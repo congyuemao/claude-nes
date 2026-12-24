@@ -42,11 +42,20 @@ fn survives(mut nes: Nes, rounds: u32) {
     let good = nes.save_state();
     assert!(nes.load_state(&good).is_ok());
 
-    // Everything but RAM and the picture, which may hold any value.
+    // Everything but the picture and the memories, which may hold any value.
     let frame = nes.frame_buffer()[..64].iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<_>>();
     let picture = good.windows(128).position(|w| w == frame).unwrap();
-    let registers: Vec<usize> =
-        (12..40).chain(40 + 8 + 0x800..picture + 4).chain(picture + 2 * 61440..good.len() - 4).collect();
+    let base = nes.cart.base();
+    let mut memories = vec![40 + 8..40 + 8 + 0x800, picture + 4..picture + 2 * 61440];
+    for memory in [&base.prg_ram, &base.ciram, &base.chr].into_iter().filter(|m| !m.is_empty()) {
+        // Each comes after its length.
+        let start = [&(memory.len() as u64).to_le_bytes()[..], &memory[..32]].concat();
+        if let Some(at) = good[picture..].windows(40).position(|w| w == start) {
+            memories.push(picture + at + 8..picture + at + 8 + memory.len());
+        }
+    }
+    assert!(memories.len() >= 4, "{memories:?}");
+    let registers: Vec<usize> = (12..good.len() - 4).filter(|at| !memories.iter().any(|m| m.contains(at))).collect();
 
     let mut random = 0x1357_9bdfu32;
     let mut next = || {
@@ -79,5 +88,5 @@ fn survives(mut nes: Nes, rounds: u32) {
         assert!(audio.len() < 5000, "round {round}: {} samples", audio.len());
         audio.clear();
     }
-    assert!(refused > rounds / 15 && ran > rounds / 15, "{refused} refused, {ran} ran");
+    assert!(refused > rounds / 4 && ran > rounds / 4, "{refused} refused, {ran} ran");
 }
