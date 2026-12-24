@@ -1,5 +1,9 @@
 //! Single-threaded C ABI. All exported buffers are borrowed until the next mutating
 //! call. JavaScript must also refresh typed views whenever WebAssembly memory grows.
+//!
+//! A panic stops the module in the middle of a call. After that every export
+//! traps except `sram_ptr` and `sram_len`, which can still rescue what the
+//! game has saved.
 
 use nes_core::{ntsc, palette, BatteryFit, InputDevice, LoadError, Nes, WIDTH};
 use std::{cell::RefCell, ptr, slice};
@@ -330,24 +334,25 @@ pub unsafe extern "C" fn state_load(data: *const u8, len: usize) -> i32 {
     })
 }
 
-#[no_mangle]
-pub extern "C" fn sram_len() -> usize {
-    PLAYER.with_borrow(|p| {
-        p.game
-            .as_ref()
-            .and_then(Nes::battery_ram)
-            .map_or(0, <[u8]>::len)
+/// Start and length of the game's battery RAM, also after a panic.
+fn battery() -> Option<(*const u8, usize)> {
+    PLAYER.with(|p| {
+        // SAFETY: there is one thread, and no export calls back into
+        // JavaScript, so no other call is running. If the player is still
+        // marked as borrowed, that call has trapped and will never go on.
+        let p = unsafe { &*p.as_ptr() };
+        p.game.as_ref().and_then(Nes::battery_ram).map(|ram| (ram.as_ptr(), ram.len()))
     })
 }
 
 #[no_mangle]
+pub extern "C" fn sram_len() -> usize {
+    battery().map_or(0, |(_, len)| len)
+}
+
+#[no_mangle]
 pub extern "C" fn sram_ptr() -> *const u8 {
-    PLAYER.with_borrow(|p| {
-        p.game
-            .as_ref()
-            .and_then(Nes::battery_ram)
-            .map_or(ptr::null(), <[u8]>::as_ptr)
-    })
+    battery().map_or(ptr::null(), |(start, _)| start)
 }
 
 /// Returns 0 for an exact fit, 1 if refused, or 2 if only the common part was copied.
@@ -381,4 +386,123 @@ pub extern "C" fn frame_rate_milli() -> u32 {
             .as_ref()
             .map_or(0, |nes| (nes.region.frame_rate() * 1000.0).round() as u32)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A looping program with a battery.
+    fn cartridge(tag: u8) -> Vec<u8> {
+        let mut rom = vec![0; 16 + 0x4000];
+        rom[..8].copy_from_slice(b"NES\x1a\x01\0\x02\0");
+        rom[16..19].copy_from_slice(&[0x4c, 0x00, 0x80]); // JMP $8000
+        rom[19] = tag;
+        rom[16 + 0x3ffd] = 0x80;
+        rom
+    }
+
+    fn load(rom: &[u8]) -> i32 {
+        unsafe { load_rom(rom.as_ptr(), rom.len(), ptr::null(), 0) }
+    }
+
+    fn bytes(start: *const u8, len: usize) -> Vec<u8> {
+        if len == 0 { Vec::new() } else { unsafe { slice::from_raw_parts(start, len) }.to_vec() }
+    }
+
+    fn state() -> Vec<u8> {
+        let len = state_save() as usize;
+        bytes(state_ptr(), len)
+    }
+
+    fn message() -> String {
+        String::from_utf8(bytes(last_error_ptr(), last_error_len())).unwrap()
+    }
+
+    /// Everything JavaScript can call, in an order that makes no sense.
+    fn call_everything() {
+        run_frame();
+        reset();
+        for port in [0, 1, 2, usize::MAX] {
+            set_buttons(port, 0xff);
+            for kind in [0, 1, 2, 3, 255] {
+                set_device(port, kind);
+                set_zapper(port, 5, 5, true);
+                set_zapper(port, -1, i32::MAX, false);
+                set_vaus(port, 200, true);
+                get_device(port);
+            }
+        }
+        for rate in [0, 1, 48_000, u32::MAX] {
+            audio_init(rate);
+        }
+        audio_take();
+        audio_ptr();
+        set_ntsc(true);
+        assert!(frame_width() > WIDTH);
+        run_frame();
+        set_ntsc(false);
+        frame_ptr();
+        flip_disk();
+        let _ = (disk_sides(), disk_inserted(), mapper_id(), rom_crc32(), frame_rate_milli());
+        unsafe {
+            assert_eq!(set_fds_bios(ptr::null(), 0x2000), 1);
+            assert_eq!(state_load(ptr::null(), 0), 1);
+            assert_eq!(sram_load(ptr::null(), 0), 1);
+            dealloc(alloc(0), 0);
+            dealloc(alloc(5), 5);
+        }
+        assert!(alloc(usize::MAX).is_null());
+        last_error_ptr();
+    }
+
+    #[test]
+    fn any_order_of_calls_is_safe() {
+        call_everything();
+        assert!(frame_ptr().is_null() && sram_ptr().is_null());
+        assert_eq!((sram_len(), state_save(), rom_crc32()), (0, 0, 0));
+        assert_eq!(load(&cartridge(1)), 0);
+        call_everything();
+        assert!(!frame_ptr().is_null());
+        assert_eq!(sram_len(), 0x2000);
+    }
+
+    #[test]
+    fn a_file_that_does_not_load_changes_nothing() {
+        audio_init(48_000);
+        assert_eq!(load(&cartridge(1)), 0);
+        assert_eq!(unsafe { sram_load([7; 0x2000].as_ptr(), 0x2000) }, 0);
+        run_frame();
+        audio_take();
+        let before = (state(), rom_crc32(), sram_len(), bytes(sram_ptr(), sram_len()), frame_rate_milli());
+        let mut unknown_board = cartridge(2);
+        unknown_board[6] |= 0x30;
+        unknown_board[7] |= 0x60; // mapper 99
+        let mut disk = b"\x01*NINTENDO-HVC*".to_vec();
+        disk.resize(65500, 0);
+        for (file, result) in [(&[][..], 1), (b"NES\x1a", 1), (&unknown_board, 1), (&disk, 2)] {
+            assert_eq!(load(file), result);
+            assert!(!message().is_empty());
+            let after = (state(), rom_crc32(), sram_len(), bytes(sram_ptr(), sram_len()), frame_rate_milli());
+            assert!(before == after);
+        }
+        // States of another game, or cut short, neither.
+        let own = state();
+        assert_eq!(load(&cartridge(2)), 0);
+        let other = state();
+        for bad in [&own[..], &other[..100], &[]] {
+            assert_eq!(unsafe { state_load(bad.as_ptr(), bad.len()) }, 1);
+            assert!(!message().is_empty() && state() == other);
+        }
+    }
+
+    #[test]
+    fn the_battery_can_be_read_after_a_crash() {
+        assert_eq!(load(&cartridge(1)), 0);
+        assert_eq!(unsafe { sram_load([0x5a; 0x2000].as_ptr(), 0x2000) }, 0);
+        // What a panic in `run_frame` leaves behind.
+        PLAYER.with(|p| std::mem::forget(p.borrow_mut()));
+        assert!(PLAYER.with(|p| p.try_borrow().is_err()));
+        assert_eq!(bytes(sram_ptr(), sram_len()), [0x5a; 0x2000]);
+    }
 }
