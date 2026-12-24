@@ -22,7 +22,11 @@ KEYS / 按键
   Reset 重置       Ctrl+R
   Fast-forward    Tab
   Save / Load     F5 / F8   (slot 1-4: number keys 数字键选存档位)
-  Port 2 device   F6        (controller, Zapper light gun, Arkanoid paddle 手柄/光枪/打砖块旋钮)
+  Port 2 device   F6        (controller, Zapper light gun, Arkanoid paddle, Family BASIC keyboard
+                             手柄/光枪/打砖块旋钮/BASIC 键盘)
+  Type 打字        F12       (your keys go to a Family BASIC game, or back to the player
+                             键盘输入 Family BASIC 游戏，再按换回普通按键)
+  Arcade 街机      Select drops a coin, Start begins (Vs. System games) Select 投币，Start 开始
   CRT filter      F9
   Disk side 换面   F7        (Famicom Disk System; sides also change automatically 也会自动换面)
   Gamepads 手柄    standard gamepads work for players 1 and 2
@@ -33,6 +37,14 @@ SAVES / 存档
   to the game, or drop a save onto the window while the game is open.
   存档就在游戏文件旁边：游戏.nes.sav 是游戏自己存的，游戏.nes.state1 到 .state4 是 F5 / F8 存的。
   网页版导出、导入的是同样的文件：把导出的存档放到游戏旁边，或者开着游戏时把存档拖进窗口。
+
+  Nothing is overwritten silently. You may also find: "game.nes (copy 1).sav" (the same game was
+  open twice, or the usual file could not be written), "game.nes (replaced 1).sav" to 5 (in-game
+  saves that a loaded state replaced, 1 is the newest), game.nes.sav.bak (before an import) and
+  game.nes.state1.bak. To go on from one, open the game and drop that file onto the window.
+  存档不会被悄悄覆盖，所以旁边还可能有："游戏.nes (copy 1).sav"（同一个游戏开了两份，或原文件写不进去）、
+  "游戏.nes (replaced 1).sav" 到 5（读档时被替换的游戏内存档，1 最新）、游戏.nes.sav.bak（导入之前的）和
+  游戏.nes.state1.bak。想接着玩哪一份，打开游戏后把它拖进窗口。
 
 UNSIGNED BINARIES / 未签名
   These files are built by GitHub Actions from the tagged source and are not code-signed.
