@@ -381,9 +381,19 @@ impl Mapper for Mmc5 {
     fn audio_output(&self) -> f32 {
         self.audio.output()
     }
+    /// The chip notices the reset button by the pause in M2 and restores
+    /// these registers, among them the bank with the reset vector. The other
+    /// bank numbers stay (NESdev wiki, "MMC5": "Reset detection").
     fn reset(&mut self, _: bool) {
         self.end_frame();
+        self.prg_mode = 3;
+        self.prg[4] = 0xff;
+        self.sync_prg();
+        self.protection = [1, 2];
+        self.ex_mode = 3;
+        self.upper = 0;
         self.split_control = 0;
+        self.split_scroll = 0;
         self.irq_enabled = false;
         self.pending = false;
         self.audio = Audio::default();

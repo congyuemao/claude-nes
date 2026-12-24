@@ -211,6 +211,30 @@ fn family_circuit_91_mapper_19_header_becomes_namco175_with_2k_battery_wram() {
     m.cpu_write(0xc000, 0);
     assert_eq!(m.cpu_read(0x6000, 0xee), 0xee);
 }
+/// Pressing reset must bring back the bank with the reset vector.
+#[test]
+fn mmc5_detects_the_reset_button() {
+    let mut m = board(5, 0, 16, 8);
+    let vector_bank = m.cpu_read(0xfffc, 0);
+    assert_eq!(vector_bank, 31);
+    for (register, value) in
+        [(0x5100, 1), (0x5117, 0x80), (0x5102, 2), (0x5103, 1), (0x5104, 0), (0x5130, 3), (0x5114, 0x83), (0x5105, 0x44)]
+    {
+        m.cpu_write(register, value);
+    }
+    assert_ne!(m.cpu_read(0xfffc, 0), vector_bank);
+    m.reset(true);
+    assert_eq!(m.cpu_read(0xfffc, 0), vector_bank);
+    // RAM is write-protected and ExRAM read-only; $5114 and $5105 stay.
+    m.cpu_write(0x6000, 0x5a);
+    m.cpu_write(0x5c00, 0x5a);
+    assert_eq!((m.cpu_read(0x6000, 0), m.cpu_read(0x5c00, 0)), (0, 0));
+    assert_eq!(m.cpu_read(0x8000, 0), 3);
+    m.ppu_write(0x2000, 0x21);
+    m.ppu_write(0x2400, 0x42);
+    assert_eq!((m.ppu_read(0x2800), m.ppu_read(0x2c00)), (0x21, 0x42));
+}
+
 #[test]
 fn mmc5_rom_ram_modes_and_multiplier() {
     let mut i = info(5, 0, 16, 8);
