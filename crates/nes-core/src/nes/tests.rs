@@ -5,6 +5,7 @@ use super::*;
 mod boards;
 mod damage;
 mod files;
+mod timing;
 
 fn test_console() -> Nes {
     let mut rom = vec![0; 16 + 0x4000];
