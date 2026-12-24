@@ -8,13 +8,16 @@
 //! Entries are only added for images whose correct values are documented; each entry says
 //! where the information comes from.
 
-use crate::rom::{Mirroring, RomInfo};
+use crate::rom::{Mirroring, RomInfo, Timing};
 
 pub struct Fix {
     /// CRC32 of PRG ROM followed by CHR ROM (`RomInfo::crc32`).
     pub crc32: u32,
     pub mapper: Option<u16>,
     pub submapper: Option<u8>,
+    /// The console it was made for. iNES 1.0 cannot name the PAL Famicom clones ("Dendy")
+    /// at all, and its PAL bit is hardly ever set.
+    pub timing: Option<Timing>,
     /// Battery-backed PRG RAM size in bytes, which iNES 1.0 cannot express below 8 KiB.
     pub prg_nvram: Option<usize>,
     pub note: &'static str,
@@ -27,6 +30,7 @@ pub const FIXES: &[Fix] = &[
         crc32: 0xF312_D1DE,
         mapper: None,
         submapper: Some(4),
+        timing: None,
         prg_nvram: None,
         note: "mmc3_irq_tests/5.MMC3_rev_A.nes: MMC3A (old IRQ behaviour)",
     },
@@ -34,6 +38,7 @@ pub const FIXES: &[Fix] = &[
         crc32: 0x633A_FE6F,
         mapper: None,
         submapper: Some(4),
+        timing: None,
         prg_nvram: None,
         note: "mmc3_test_2/6-MMC3_alt.nes: MMC3A (old IRQ behaviour)",
     },
@@ -41,6 +46,7 @@ pub const FIXES: &[Fix] = &[
         crc32: 0xA512_BDF6,
         mapper: None,
         submapper: Some(1),
+        timing: None,
         prg_nvram: None,
         note: "mmc3_test/6-MMC6.nes: MMC6",
     },
@@ -54,8 +60,36 @@ pub const FIXES: &[Fix] = &[
         crc32: 0xC247_CC80,
         mapper: Some(210),
         submapper: Some(1),
+        timing: None,
         prg_nvram: Some(0x800),
         note: "Family Circuit '91: Namco 175 with 2 KiB battery WRAM",
+    },
+    // Two Chinese translations sold on cartridges for PAL Famicom clones, which break on an
+    // NTSC console. The NES 2.0 header database (as Mesen's UI/Dependencies/MesenNesDB.txt
+    // has it) lists the first for the UA6538 PPU, "Dendy", like most games of its publisher
+    // Waixing, and another dump of the second's cartridge for PAL.
+    //
+    // The first draws its publisher's logo for 142,000 CPU cycles with NMI off, then enables
+    // NMI with its own bank still mapped. On NTSC that moment falls into vertical blanking:
+    // the NMI fires at once, its handler maps another bank, and the program jams.
+    Fix {
+        crc32: 0x77EF_B5D9,
+        mapper: None,
+        submapper: None,
+        timing: Some(Timing::Dendy),
+        prg_nvram: None,
+        note: "Dragon Ball translation by Waixing: made for PAL Famicom clones",
+    },
+    // The second draws up to nine new characters in one NMI, with rendering on. That takes
+    // 7,700 CPU cycles. Vertical blanking has 7,460 of them on PAL and 2,270 on NTSC, where
+    // everything after the second character lands in random places of VRAM.
+    Fix {
+        crc32: 0x8599_D7A1,
+        mapper: None,
+        submapper: None,
+        timing: Some(Timing::Pal),
+        prg_nvram: None,
+        note: "Tenchi wo Kurau II translation (mapper 198 board): made for PAL timing",
     },
 ];
 
@@ -196,6 +230,9 @@ pub fn apply(info: &mut RomInfo, crc32: u32) -> Option<&'static Fix> {
     if let Some(s) = fix.submapper {
         info.submapper = s;
     }
+    if let Some(timing) = fix.timing {
+        info.timing = timing;
+    }
     if let Some(size) = fix.prg_nvram {
         info.battery = true;
         info.prg_ram_size = 0;
@@ -293,6 +330,14 @@ mod tests {
                 assert_eq!(pages(&*cart), pages(&*old));
             }
         }
+    }
+
+    #[test]
+    fn translations_for_famicom_clones_get_their_console() {
+        assert_eq!(known(0x40, 0, 16, 0, 0x77EF_B5D9).timing, Timing::Dendy);
+        assert_eq!(known(0x43, 0, 40, 0, 0x8599_D7A1).timing, Timing::Pal);
+        assert_eq!(known(0x40, 0, 16, 0, 0).timing, Timing::Ntsc);
+        assert_eq!(known(0x40, 8, 16, 0, 0x77EF_B5D9).timing, Timing::Ntsc);
     }
 
     #[test]
