@@ -1,10 +1,11 @@
 name: web player
 
-# Once the tests of a push to main have passed, builds the WebAssembly player
-# from that commit and publishes dist/web to GitHub Pages. Every release tag is
-# also built from its own source into /<tag>/ (for example /v0.1.0/), so
-# released versions stay playable unchanged while main moves on. The only ROM
-# included is the original game Star Basket.
+# Builds the WebAssembly player from the newest commit of main whose tests have
+# passed and publishes dist/web to GitHub Pages: after every push that passes,
+# after a release, or by hand. Every published release is also built from its own
+# source into /<tag>/ (for example /v0.1.0/), so released versions stay playable
+# unchanged while main moves on. The only ROM included is the original game Star
+# Basket.
 on:
   workflow_run:
     workflows: [tests]
@@ -14,8 +15,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -23,13 +22,28 @@ concurrency:
 
 jobs:
   build:
-    # People's saves live in this player: a version that fails its tests is not published.
+    permissions:
+      contents: read
+      actions: read
+      pages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     steps:
+      # People's saves live in this player, so nothing goes online that has not
+      # passed: neither the tip of main while its tests are running, nor an older
+      # commit whose tests happen to end last.
+      - name: Find the newest tested commit of main
+        id: tested
+        run: |
+          sha=$(gh run list --workflow ci.yml --branch main --event push --status success --limit 1 --json headSha --jq '.[0].headSha // empty')
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || 'main' }}
+          ref: ${{ steps.tested.outputs.sha }}
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -44,7 +58,10 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
-          for tag in $(git tag --list 'v*'); do
+          # Releases, not tags: a tag stays even if its tests fail.
+          tags=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName')
+          test -n "$tags"
+          for tag in $tags; do
             git worktree add --detach "$RUNNER_TEMP/$tag" "$tag"
             (cd "$RUNNER_TEMP/$tag" && node scripts/build-web.mjs)
             mkdir -p "dist/web/$tag"
@@ -58,6 +75,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

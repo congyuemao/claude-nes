@@ -23,6 +23,7 @@ Inside `ntr/`, as far as the files name their authors:
 | `other/nestest.nes` with its log | Kevin Horton (`nestest.txt`) | none stated |
 | `volume_tests` with the recording `nes-001.ogg` | Damian Yerrick | zlib-style (`README.txt`, "Legal") |
 | `dpcmletterbox` | Damian Yerrick | all-permissive (`README.txt`, "Legal") |
+| `vaus-test` (used by `crates/nes-core/tests/input_roms.rs`) | Damian Yerrick | all-permissive (`README.txt`) |
 | `tvpassfail` | Damian Yerrick | copyright notice that asks not to distribute the preview (`README.txt`, "Legal") |
 | `exram` | Quietust, with code by Kevin Horton (`mmc5exram.asm`) | none stated |
 | `scanline` | no name in the files | none stated |

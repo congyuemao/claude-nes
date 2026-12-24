@@ -16,6 +16,17 @@ env:
   VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'dev' }}
 
 jobs:
+  # Better now than after an hour of building.
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The release has notes, and the version of the source is the tag's
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          test -s "docs/releases/$VERSION.md"
+          grep -qx "version = \"${VERSION#v}\"" Cargo.toml
+
   # The same checks as for every push: unit tests on three systems, all test
   # ROMs, and the browser player in real browsers.
   tests:
@@ -63,7 +74,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip "$dir.zip" "$dir"; else tar czf "$dir.tar.gz" "$dir"; fi
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
+          name: download-${{ matrix.target }}
           path: |
             claude-nes-*-${{ matrix.target }}.zip
             claude-nes-*-${{ matrix.target }}.tar.gz
@@ -90,14 +101,14 @@ jobs:
           (cd dist && mv web "claude-nes-$VERSION-web" && zip -r "../claude-nes-$VERSION-web.zip" "claude-nes-$VERSION-web")
       - uses: actions/upload-artifact@v4
         with:
-          name: web
+          name: download-web
           path: |
             claude-nes-*-web.zip
             claude-nes-*-web-single.html
           if-no-files-found: error
 
   publish:
-    needs: [tests, native, web]
+    needs: [notes, tests, native, web]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -107,6 +118,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          # Not the test reports, which belong to the same run.
+          pattern: download-*
           path: files
           merge-multiple: true
       - name: Checksums

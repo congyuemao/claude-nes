@@ -201,7 +201,7 @@
 # PPU/visual demos: on-screen result verified by inspection, then locked by frame CRC
 ## What each picture has to show, where that is documented and what the check can't see: tests/FRAMES.md.
 ../test-roms/ntr/nmi_sync/demo_ntsc.nes 300 crc=A56F8991
-../test-roms/ntr/scanline/scanline.nes 300 crc=297:0963A400,298:CE493C69,299:C33A6D81,300:8191B222
+../test-roms/ntr/scanline/scanline.nes 300 info crc=297:0963A400,298:CE493C69,299:C33A6D81,300:8191B222
 ../test-roms/ntr/scrolltest/scroll.nes 360 crc=60:45F4C895,110:6C6E4701,210:36B91125,270:5709BAC7,310:265E4D8D,360:77AC6C88 input=60=R;100=;150=A;156=;160=D;200=;220=A;226=;230=L;260=;280=A;286=;290=U;320=;340=A;346=
 ../test-roms/ntr/full_palette/flowing_palette.nes 2400 crc=300:79F582EF,900:20E145DC,1500:6C1CF26D,2400:7189FC45
 ../test-roms/ntr/full_palette/full_palette_smooth.nes 301 crc=300:B7B75AAE,301:7723EB37

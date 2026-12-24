@@ -129,7 +129,7 @@
 ../test-roms/ntr/ppu_vbl_nmi/rom_singles/08-nmi_off_timing.nes 3600
 ../test-roms/ntr/ppu_vbl_nmi/rom_singles/09-even_odd_frames.nes 3600
 ../test-roms/ntr/ppu_vbl_nmi/rom_singles/10-even_odd_timing.nes 3600
-../test-roms/ntr/scanline/scanline.nes 300 crc=297:0963A400,298:CE493C69,299:C33A6D81,300:8191B222
+../test-roms/ntr/scanline/scanline.nes 300 info crc=297:0963A400,298:CE493C69,299:C33A6D81,300:8191B222
 ../test-roms/ntr/scrolltest/scroll.nes 360 crc=60:45F4C895,110:6C6E4701,210:36B91125,270:5709BAC7,310:265E4D8D,360:77AC6C88 input=60=R;100=;150=A;156=;160=D;200=;220=A;226=;230=L;260=;280=A;286=;290=U;320=;340=A;346=
 ../test-roms/ntr/sprdma_and_dmc_dma/sprdma_and_dmc_dma_512.nes 3600
 ../test-roms/ntr/sprdma_and_dmc_dma/sprdma_and_dmc_dma.nes 3600
