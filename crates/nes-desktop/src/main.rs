@@ -222,7 +222,7 @@ struct Loop {
     slot: u8,
     /// The keys go to the game's own keyboard (Family BASIC).
     typing: bool,
-    /// Last on-screen x of the Arkanoid paddle (kept while the mouse is outside).
+    /// Last position of the Arkanoid paddle's knob (kept while the mouse is outside).
     paddle: u8,
     redraw: bool,
 }
@@ -529,7 +529,7 @@ fn aim_port_2(nes: &mut Nes, screen: &Screen, mouse: &sdl3::mouse::MouseState, p
         nes.set_zapper(1, aim, fire);
     } else {
         if let Some((x, _)) = aim {
-            *paddle = x;
+            *paddle = nes_core::paddle_position(x);
         }
         nes.set_vaus(1, *paddle, fire);
     }
