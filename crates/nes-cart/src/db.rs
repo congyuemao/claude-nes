@@ -8,7 +8,7 @@
 //! Entries are only added for images whose correct values are documented; each entry says
 //! where the information comes from.
 
-use crate::rom::RomInfo;
+use crate::rom::{Mirroring, RomInfo};
 
 pub struct Fix {
     /// CRC32 of PRG ROM followed by CHR ROM (`RomInfo::crc32`).
@@ -124,6 +124,14 @@ pub(crate) fn is_mmc1a(info: &RomInfo) -> bool {
     info.mapper == 155 || (!info.nes2 && MMC1A.binary_search(&info.crc32).is_ok())
 }
 
+/// TwinBee (J), whose header says mapper 3 (CNROM). NesCartDB: board KONAMI-74*139/74, which
+/// got mapper number 87 after iNES. Its CHR latch is at $6000, where CNROM has nothing, so
+/// the enemies of stages 4 and 5 were drawn from the wrong half of the CHR ROM. `create`
+/// picks the board; the number stays, because quick saves carry it.
+pub(crate) fn is_j87(info: &RomInfo) -> bool {
+    info.mapper == 87 || (info.mapper == 3 && !info.nes2 && info.crc32 == 0x985B_1D05)
+}
+
 /// iNES 1.0 images made for the Arkanoid paddle of the Famicom, which is wired differently
 /// from the one sold with the NES version. Their headers cannot name a controller. Each
 /// reads the button from $4016 bit 1 and the knob from $4017 bit 1.
@@ -143,6 +151,26 @@ pub fn famicom_paddle(image: &[u8], info: &RomInfo) -> bool {
     }
 }
 
+/// Boards with solder pads for the mirroring that were dumped with the wrong header bit, as
+/// NesCartDB has the pads. Only images where the difference shows in the first 40 seconds:
+/// attributes of two screens in one, or the next screen while it is being drawn.
+const MIRRORING: [(u32, Mirroring); 14] = [
+    (0x8BAA_5FF2, Mirroring::Vertical),   // Yie Ar Kung-Fu (J) (V1.2)
+    (0x12E6_CB79, Mirroring::Horizontal), // Door Door (J)
+    (0x9085_05EE, Mirroring::Horizontal), // Super Arabian (J)
+    (0x1DBD_1D2B, Mirroring::Vertical),   // Geimos (J)
+    (0x02D7_976B, Mirroring::Horizontal), // Penguin-kun Wars (J)
+    (0x8575_A0CB, Mirroring::Vertical),   // Hydlide Special (J)
+    (0x684A_FCCD, Mirroring::Vertical),   // Space Hunter (J)
+    (0x87D7_CAF0, Mirroring::Horizontal), // Family Computer Othello (J) (PRG0)
+    (0xB04B_A659, Mirroring::Vertical),   // The Black Bass (J)
+    (0x370C_EB65, Mirroring::Vertical),   // Family Trainer 5: Meiro Daisakusen (J)
+    (0x6CCA_1C1F, Mirroring::Vertical),   // Family Trainer 7 (J)
+    (0x8A12_A7D9, Mirroring::Vertical),   // Family Trainer 8: Totsugeki! Fuuun Takeshi-jou (J)
+    (0xDD8E_D0F7, Mirroring::Vertical),   // Kamen Rider Club (J)
+    (0x2061_772A, Mirroring::Vertical),   // Jinguuji Saburou: Toki no Sugiyuku Mama ni (J)
+];
+
 /// Apply a correction to an iNES (not NES 2.0) image if one is known. `crc32` is the
 /// checksum of the data in the file, which `info.crc32` is not if the header claims more.
 pub fn apply(info: &mut RomInfo, crc32: u32) -> Option<&'static Fix> {
@@ -154,6 +182,12 @@ pub fn apply(info: &mut RomInfo, crc32: u32) -> Option<&'static Fix> {
         info.battery = true;
         info.prg_nvram_size = std::mem::take(&mut info.prg_ram_size);
         info.warnings.push("battery flag missing in header; this cartridge has one".into());
+    }
+    if let Some(&(_, pads)) = MIRRORING.iter().find(|&&(known, _)| known == crc32) {
+        if info.mirroring != pads {
+            info.mirroring = pads;
+            info.warnings.push(format!("wrong mirroring in header; the board has it {pads:?}"));
+        }
     }
     let fix = FIXES.iter().find(|f| f.crc32 == crc32)?;
     if let Some(m) = fix.mapper {
@@ -240,6 +274,45 @@ mod tests {
             }
             assert_eq!(cart.cpu_read(0x6000, 0) == 0x5A, stays, "{flags6:X} {crc32:X}");
         }
+    }
+
+    #[test]
+    fn solder_pads_come_from_the_board_except_in_older_quick_saves() {
+        let pages = |cart: &dyn crate::Mapper| (cart.base().mirroring, cart.base().nt_map);
+        for &(crc32, pads) in &MIRRORING {
+            // CNROM; the wrong bit, then the right one.
+            for wrong in [true, false] {
+                let vertical = (pads == Mirroring::Vertical) != wrong;
+                let image = |crc32| known(0x30 | u8::from(vertical), 0, 2, 2, crc32);
+                let mut cart = crate::create_mapper(&image(crc32)).unwrap();
+                assert_eq!(cart.base().mirroring, pads);
+                // An older quick save goes on as it was: its nametables are filled that way.
+                let old = crate::create_mapper(&image(0)).unwrap();
+                assert_eq!(pages(&*old) == pages(&*cart), !wrong);
+                cart.load_state(&old.save_state()).unwrap();
+                assert_eq!(pages(&*cart), pages(&*old));
+            }
+        }
+    }
+
+    #[test]
+    fn twinbee_switches_chr_at_6000_under_its_old_mapper_number() {
+        let bank = |crc32| {
+            let info = known(0x30, 0, 2, 2, crc32);
+            assert_eq!(info.mapper, 3);
+            let mut cart = crate::create_mapper(&info).unwrap();
+            let first = cart.ppu_peek(0);
+            cart.cpu_write(0x6000, 2); // D1 drives the lower bank line
+            (cart.ppu_peek(0) - first, cart.save_state())
+        };
+        let (cnrom, old) = bank(0);
+        let (j87, _) = bank(0x985B_1D05);
+        assert_eq!((cnrom, j87), (0, 8));
+        let mut cart = crate::create_mapper(&known(0x30, 0, 2, 2, 0x985B_1D05)).unwrap();
+        cart.load_state(&old).unwrap();
+        cart.cpu_write(0x6000, 2);
+        assert_eq!(cart.ppu_peek(0x1C00), cart.ppu_peek(0) + 7);
+        assert_eq!(cart.base().chr_map[0], 0x2000);
     }
 
     #[test]

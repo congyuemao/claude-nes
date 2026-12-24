@@ -133,6 +133,7 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
         // board only blanks the first two pattern reads after reset, so an
         // unprotected game is unaffected.
         3 if !info.nes2 && info.chr_rom.len() == 0x2000 => Box::new(cnrom::Protected::new(info)),
+        3 | 87 if crate::db::is_j87(info) => Box::new(j87::new(info)),
         3 => Box::new(cnrom::new(info)),
         4 if matches!(info.submapper, 0 | 1 | 2 | 4) => Box::new(mmc3::Mmc3::new(info)),
         5 => Box::new(mmc5::Mmc5::new(info)),
@@ -170,7 +171,6 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
         79 | 146 => Box::new(nina::new(info)),
         80 | 82 | 207 => Box::new(taito::X1::new(info)),
         85 => Box::new(vrc7::Vrc7::new(info)),
-        87 => Box::new(j87::new(info)),
         141 | 147 | 150 | 243 => Box::new(sachen::Sachen::new(info)),
         168 => Box::new(racermate::Racermate::new(info)),
         185 => Box::new(cnrom::Protected::new(info)),
