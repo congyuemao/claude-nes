@@ -129,8 +129,9 @@ export async function openGame(page, file = makeGame()) {
   // note appears and moves the buttons below it; let that be over.
   await page.keyboard.press("F2");
   if (engine === "webkit") await page.waitForTimeout(600);
-  if (!file.name.startsWith("Game")) return;
-  // Grey before the first frame, then dark until the game sets its colour.
+  if (!/^(Game|Typing)/.test(file.name)) return;
+  // Grey before the first frame and in Typing's first one, then dark until the
+  // game sets its colour.
   const waiting = ([r, g, b]) => r + g + b < 110 || r === g && g === b && r < 100;
   for (let tries = 0; waiting(await pixel(page)); tries++) {
     assert.ok(tries < 500, "the game doesn't start");
