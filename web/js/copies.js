@@ -7,10 +7,12 @@
 //   [crc]                   only in "sram": the save this code last knew of. If
 //                           the main one is different, a released player, which
 //                           overwrites without looking, has been there since
-//   [crc, created, random]  a copy: { bytes, time, why, open, bases }
+//   [crc, "turn"]           only in "sram": a random number, another one after
+//                           every time the player decided between saves
+//   [crc, created, random]  a copy: { bytes, time, why, open, bases, turn }
 //
-// `open` marks the progress of a page that is still open, `bases` progress that
-// a page left behind on its way out (leaving.js).
+// `open` marks the progress of a page that is still open, `bases` and `turn`
+// progress that a page left behind on its way out (leaving.js).
 
 export function same(a, b) {
   if (!(a instanceof Uint8Array && b instanceof Uint8Array) || a.length !== b.length) return false;
@@ -20,6 +22,10 @@ export function same(a, b) {
 
 export function copyKey(crc) {
   return [crc, Date.now(), Math.random()];
+}
+
+export function turnKey(crc) {
+  return [crc, "turn"];
 }
 
 // `then` runs inside the transaction.
@@ -40,16 +46,17 @@ function claimed(copy) {
 // Adds `entries` to the `copies` just read in this transaction and lets the
 // oldest go, but not the one that holds the same as `spare`. F8 is pressed
 // often, so saves replaced by loading a state get only half of the places.
+// Returns how many there were not before.
 export function addCopies(store, crc, copies, entries, spare) {
   const settled = copies.filter(copy => !claimed(copy)).map(copy => ({ ...copy, stays: same(copy.bytes, spare) }));
   // New ones are the newest, even if the clock has been put back.
-  let next = settled.reduce((time, copy) => Math.max(time, copy.time + 1), Date.now());
+  let next = settled.reduce((time, copy) => Math.max(time, copy.time + 1), Date.now()), found = 0;
   for (const { bytes, why, time = next++ } of entries) {
     const twin = settled.findIndex(copy => same(copy.bytes, bytes));
     if (twin >= 0) {
       if (settled[twin].time >= time) continue;
       store.delete(settled.splice(twin, 1)[0].key);
-    }
+    } else found++;
     const key = copyKey(crc);
     store.put({ bytes, time, why }, key);
     settled.push({ bytes, time, why, key, stays: true });
@@ -64,6 +71,7 @@ export function addCopies(store, crc, copies, entries, spare) {
       if (why === "state") loads++;
     }
   }
+  return found;
 }
 
 export function keepCopies(store, crc, entries, spare) {

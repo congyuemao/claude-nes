@@ -446,6 +446,93 @@ test("a third page's save under a released player's is kept by any choice", asyn
   }
 });
 
+// Pages C and P have the save [1, 1]. P goes on to [2, 2] and is closed so soon
+// that its last word is still waiting. With `autosaved`, that is just when an
+// autosave has made [2, 2] the main save: the word can follow either.
+async function leftBehind(browser, { autosaved = false, survive }) {
+  browser.oldPageSaves(1, 1, 1);
+  const c = await browser.open(), p = await browser.open();
+  p.set(2, 2);
+  if (autosaved) {
+    const { commits } = browser;
+    p.battery.persist();
+    p.battery.leave(true);
+    while (browser.commits === commits) await new Promise(resolve => setImmediate(resolve));
+  }
+  await p.close({ survive, silent: autosaved });
+  return c;
+}
+
+for (const survive of ["committed survive", "nothing survives"]) {
+  test("what a closed page left does not overturn the player's choice of a save, " + survive, async () => {
+    const browser = createBrowser(), c = await leftBehind(browser, { autosaved: true, survive });
+    await c.battery.check();
+    assert.deepEqual(c.conflicts, [true]);
+    assert.equal((await c.battery.swap(() => {}, "choice")).saved, true);
+    assert.deepEqual(browser.main(1), [1, 1], "bytes that the closed page once knew");
+    await c.close();
+    const next = await browser.open();
+    assert.deepEqual([...next.ram], [1, 1]);
+    assert.deepEqual(browser.main(1), [1, 1]);
+    has(browser, [2, 2]);
+    assert.equal(browser.copies(1).length, 1);
+    assert.equal(next.note(), "", "it is in the list since the choice");
+  });
+
+  for (const why of ["state", "restore"]) {
+    test(`nor a return to an older save (${why}), ${survive}`, async () => {
+      const browser = createBrowser(), c = await leftBehind(browser, { survive });
+      await c.press(3, 3);
+      await c.battery.swap(() => c.set(1, 1), why);
+      assert.deepEqual(browser.main(1), [1, 1]);
+      await c.close();
+      const next = await browser.open();
+      assert.deepEqual([...next.ram], [1, 1]);
+      for (const save of [[2, 2], [3, 3]]) has(browser, save);
+    });
+  }
+
+  test("nor what a page leaves only after the choice, " + survive, async () => {
+    const browser = createBrowser();
+    browser.oldPageSaves(1, 1, 1);
+    const c = await browser.open(), p = await browser.open();
+    await c.press(3, 3);
+    await c.battery.swap(() => c.set(1, 1), "restore");
+    p.set(2, 2);
+    await p.close({ survive });
+    const next = await browser.open();
+    assert.deepEqual([...next.ram], [1, 1]);
+    has(browser, [2, 2]);
+  });
+}
+
+test("a page with older progress asks after a choice in another one, a page without goes along", async () => {
+  const browser = createBrowser();
+  browser.oldPageSaves(1, 1, 1);
+  const c = await browser.open(), p = await browser.open(), quiet = await browser.open();
+  await c.press(3, 3);
+  await c.battery.swap(() => c.set(1, 1), "restore");
+  assert.equal(await p.press(2, 2), false);
+  assert.deepEqual(p.conflicts, [true]);
+  assert.deepEqual(browser.main(1), [1, 1]);
+  await quiet.battery.check();
+  assert.deepEqual(quiet.conflicts, []);
+  assert.equal(await quiet.press(1, 2), true);
+  assert.deepEqual(browser.main(1), [1, 2]);
+});
+
+test("an import keeps this page's save under the one a released player has just written", async () => {
+  for (const why of ["import", "restore"]) {
+    const browser = createBrowser(), a = await browser.open();
+    await a.press(9, 9);
+    browser.oldPageSaves(1, 1, 7);
+    await a.battery.swap(() => a.set(50, 0), why); // Before the page has looked again.
+    assert.deepEqual(browser.main(1), [50, 0]);
+    has(browser, [9, 9]);
+    has(browser, [1, 7]);
+  }
+});
+
 for (const [how, survive, noLocalStorage] of [
   ["in the database", "committed survive", true],
   ["in localStorage", "nothing survives", false],
