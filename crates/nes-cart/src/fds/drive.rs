@@ -1,6 +1,6 @@
 //! Head movement and byte transfers on the expanded disk surface.
 
-use super::{swap::ARM_FRAMES, Fds};
+use super::Fds;
 
 /// 96.4 kbit/s: a byte every 149 CPU cycles.
 const BYTE_CYCLES: u32 = 149;
@@ -9,7 +9,7 @@ pub(super) const REWIND_CYCLES: u32 = 50_000;
 
 /// The drive's `$4024/$4025` controls and the head. (Field order is part of
 /// the save state.)
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(super) struct Drive {
     pub(super) motor: bool,
     pub(super) transfer_reset: bool,
@@ -55,13 +55,17 @@ impl Default for Drive {
 }
 
 impl Fds {
+    /// The head is not moving and the game has not asked it to.
+    pub(super) fn disk_at_rest(&self) -> bool {
+        !self.drive.scanning && (!self.drive.motor || self.drive.transfer_reset)
+    }
+
     pub(super) fn clock_drive(&mut self) {
         if let Some((side, cycles)) = self.pending {
-            if cycles == 0 {
-                self.inserted = Some(side);
-                self.pending = None;
-            } else {
+            if cycles > 0 {
                 self.pending = Some((side, cycles - 1));
+            } else if self.may_go_in() {
+                self.disk_goes_in(side);
             }
         }
         let Some(side) = self.inserted else {
@@ -88,9 +92,11 @@ impl Fds {
             self.drive.delay -= 1;
             return;
         }
-        self.drive.scanning = true;
-        self.eject_in = None;
-        self.insert_in = None;
+        if !self.drive.scanning {
+            self.drive.scanning = true;
+            self.disk_starts();
+        }
+        self.searched = None;
         let mut irq = self.drive.irq_enabled;
         let at = side * self.side_len + self.drive.position;
         if self.drive.read_mode {
@@ -128,7 +134,7 @@ impl Fds {
             self.drive.motor = false;
             // The disk copier "Kosodate Gokko" expects an IRQ here (Mesen).
             self.drive.irq |= self.drive.irq_enabled;
-            self.eject_in = Some(ARM_FRAMES);
+            self.searched = Some(0);
         } else {
             self.drive.delay = BYTE_CYCLES;
         }

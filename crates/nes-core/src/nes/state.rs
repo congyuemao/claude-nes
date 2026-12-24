@@ -127,6 +127,7 @@ impl Nes {
         if let Some(r) = &mut self.resampler {
             r.restore_history(machine.region.cpu_hz(), audio);
         }
+        self.disk_trial = None;
         self.install_machine(machine);
         self.choose_ppu_sync();
         Ok(())

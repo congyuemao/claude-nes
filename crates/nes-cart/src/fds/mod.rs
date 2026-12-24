@@ -4,8 +4,8 @@
 //! Computer Disk System", "FDS disk format" and "FDS BIOS".
 //!
 //! The image decoder restores gaps and CRCs. The drive clocks one byte
-//! every 149 CPU cycles. Automatic swapping watches polls and BIOS calls
-//! independently of the RAM adapter's registers and timer below.
+//! every 149 CPU cycles. Automatic side changes (`swap`) work from drive polls,
+//! BIOS calls and the console's help, apart from the RAM adapter below.
 
 mod audio;
 mod drive;
@@ -16,6 +16,7 @@ mod tests;
 
 use audio::FdsAudio;
 use drive::Drive;
+use swap::{ASK_FRAMES, LONG_EMPTY_FRAMES, PAUSE_FRAMES};
 pub use image::{is_disk_image, load};
 
 use crate::{BatteryFit, CartBase, Mapper, Mirroring, RomInfo};
@@ -26,8 +27,9 @@ const BIOS_CHECK_DISK_HEADER: u16 = 0xe445;
 /// A disk turned over by hand is out of the drive this long (about a second).
 const SWAP_CYCLES: u32 = 1_800_000;
 const FRAME_CYCLES: u32 = 29_780;
+const MAX_EMPTY_CYCLES: u32 = (LONG_EMPTY_FRAMES + 1) * FRAME_CYCLES;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Fds {
     base: CartBase,
     /// Every side's surface, each padded to `side_len`. Games save by
@@ -39,18 +41,29 @@ pub struct Fds {
     /// Side to insert and the cycles until it is in.
     pending: Option<(usize, u32)>,
     auto_swap: bool,
-    /// Set when several sides match a header check (unlicensed disks).
+    /// Set by versions that gave up automatic changes for good when a header
+    /// check fitted several sides. Only holds its place in save states.
     auto_disabled: bool,
     frame: u32,
     frame_clock: u32,
-    /// Frames until a polling game can have its disk ejected.
-    eject_in: Option<u32>,
-    /// Frames until side A goes back into the emptied drive.
-    insert_in: Option<u32>,
-    /// Frames left for the header check after that.
-    restart_in: Option<u32>,
+    /// Set once the head has reached the end of a side, so that the game may
+    /// want another. (Older versions counted frames here.)
+    searched: Option<u32>,
+    /// The number of the attempt while the game has not gone for a disk that
+    /// was changed automatically. (In older versions, with an empty drive and
+    /// nothing pending: frames until side A goes back in.)
+    attempt: Option<u32>,
+    /// Frames until the next question whether the game waits for another
+    /// side; more than `PAUSE_FRAMES` while there is one.
+    next_question: Option<u32>,
     last_check: u32,
     checks: u32,
+    /// The side the game waits for, if the question had that answer.
+    #[serde(skip)]
+    wanted: Option<usize>,
+    /// This is the copy in which the answer is being found.
+    #[serde(skip)]
+    trial: Option<swap::Trial>,
 
     timer: Timer,
     /// `$4023`: disk and sound registers enabled.
@@ -64,7 +77,7 @@ pub struct Fds {
 }
 
 /// The CPU-cycle timer at `$4020-$4022`. (Field order is part of the save state.)
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 struct Timer {
     reload: u16,
     count: u16,
@@ -101,11 +114,13 @@ impl Fds {
             auto_disabled: false,
             frame: 0,
             frame_clock: 0,
-            eject_in: None,
-            insert_in: None,
-            restart_in: None,
+            searched: None,
+            attempt: None,
+            next_question: None,
             last_check: 0,
             checks: 0,
+            wanted: None,
+            trial: None,
             timer: Timer::default(),
             disk_io: false,
             sound_io: false,
@@ -120,7 +135,6 @@ impl Fds {
     fn power_on(&mut self) {
         self.inserted = Some(0);
         self.pending = None;
-        self.auto_disabled = false;
         self.cancel_swap();
         self.timer = Timer::default();
         self.disk_io = false;
@@ -136,7 +150,7 @@ impl Fds {
         if self.disk.len() != live.disk.len()
             || self.side_len != live.side_len || self.sides != live.sides
             || self.inserted.is_some_and(|s| s >= self.sides)
-            || self.pending.is_some_and(|(s, n)| s >= self.sides || n > SWAP_CYCLES)
+            || self.pending.is_some_and(|(s, n)| s >= self.sides || n > MAX_EMPTY_CYCLES)
             || self.inserted.is_some() && self.pending.is_some()
             || self.drive.position > self.side_len
             || self.drive.delay > drive::REWIND_CYCLES
@@ -149,6 +163,14 @@ impl Fds {
             self.drive.end_of_head = true;
             self.drive.scanning = false;
         }
+        // Older versions kept the drive empty in another way, and could give up
+        // on a disk for good.
+        if self.inserted.is_none() && self.pending.is_none() {
+            if let Some(frames) = self.attempt.take() {
+                self.pending = Some((0, frames.min(LONG_EMPTY_FRAMES) * FRAME_CYCLES));
+            }
+        }
+        self.auto_disabled = false;
         self.audio.validate()
     }
 
@@ -277,8 +299,12 @@ impl Mapper for Fds {
     }
 
     fn reset(&mut self, soft: bool) {
-        // The console's reset line does not reach the RAM adapter.
-        if !soft {
+        if soft {
+            // The console's reset line does not reach the RAM adapter, but
+            // whatever the game was waiting for is over.
+            self.next_question = None;
+            self.wanted = None;
+        } else {
             self.power_on();
         }
     }
@@ -311,6 +337,32 @@ impl Mapper for Fds {
 
     fn set_auto_disk(&mut self, on: bool) {
         self.auto_swap = on;
+        self.next_question = None;
+        self.wanted = None;
+    }
+
+    fn disk_question(&self) -> Option<u32> {
+        self.question_frames()
+    }
+
+    fn restart_disk_question(&mut self) {
+        self.next_question = Some(ASK_FRAMES + PAUSE_FRAMES);
+    }
+
+    fn copy_board(&self) -> Option<Box<dyn Mapper>> {
+        Some(Box::new(self.clone()))
+    }
+
+    fn start_disk_trial(&mut self) {
+        self.start_trial();
+    }
+
+    fn disk_wanted(&self) -> Option<usize> {
+        self.side_wanted()
+    }
+
+    fn set_disk_wanted(&mut self, side: usize) {
+        self.waits_for(side);
     }
 
     fn bios_hook_address(&self) -> Option<u16> {

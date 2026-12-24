@@ -1,6 +1,9 @@
 use super::drive::REWIND_CYCLES;
 use super::image::{disk_sides, surface, BLOCK_GAP, LEAD_IN, SIDE_BYTES};
-use super::swap::{ARM_FRAMES, EMPTY_FRAMES, SUCCESSIVE_CHECKS};
+use super::swap::{
+    ASK_FRAMES, CHECKS_TO_ASK, CONFIRM_FRAMES, EMPTY_FRAMES, LONG_EMPTY_FRAMES, MAX_ATTEMPTS, MISSED_CHECKS, PAUSE_FRAMES,
+    QUIET_FRAMES, STILL_LOOKING_FRAMES,
+};
 use super::*;
 
 /// A two-sided disk: each side has the info block, a file count of 1, a
@@ -150,8 +153,24 @@ fn frames(fds: &mut Fds, n: u32) {
     }
 }
 
+/// Read side A to its end, as the BIOS does looking for a file that is not there.
+fn search_in_vain(fds: &mut Fds) {
+    read_bytes(fds, 1);
+    while fds.drive.motor {
+        fds.cpu_clock();
+    }
+}
+
+/// Look at the drive once per frame until the disk is out.
+fn frames_until_ejected(fds: &mut Fds, most: u32) -> Option<u32> {
+    (0..most).find(|_| {
+        frames(fds, 1);
+        fds.cpu_read(0x4032, 0) & 1 != 0
+    })
+}
+
 #[test]
-fn after_a_fruitless_search_a_polling_game_gets_side_a_back_and_the_bios_check_picks_its_side() {
+fn after_a_fruitless_search_a_waiting_game_gets_the_side_it_waits_for() {
     let mut fds = drive();
     // A game checking the drive every frame during play keeps its disk.
     for _ in 0..200 {
@@ -159,39 +178,328 @@ fn after_a_fruitless_search_a_polling_game_gets_side_a_back_and_the_bios_check_p
         assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
     }
     // The BIOS searches the whole side: the head reaches its end.
-    read_bytes(&mut fds, 1);
-    while fds.drive.motor {
-        fds.cpu_clock();
+    search_in_vain(&mut fds);
+    // The board has to be told that the game waits. Until then the disk
+    // stays, however long the game looks.
+    assert_eq!(fds.disk_question(), None);
+    assert_eq!(frames_until_ejected(&mut fds, 10), None);
+    assert!(fds.disk_question().is_some());
+    fds.set_disk_wanted(1);
+    assert_eq!(fds.disk_question(), None);
+    // The next check ejects the disk...
+    assert_eq!(frames_until_ejected(&mut fds, 1), Some(0));
+    // ...and 77 frames later the side the game waits for is in.
+    assert_eq!(fds.inserted, None);
+    // (A game that looks may have to look once or twice more for that.)
+    frames(&mut fds, EMPTY_FRAMES - 1);
+    assert_eq!(fds.cpu_read(0x4032, 0) & 1, 1);
+    frames(&mut fds, 2);
+    assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
+    assert_eq!(fds.disk_inserted(), Some(1));
+    // A game that has missed the change goes on waiting and is asked again.
+    assert_eq!(frames_until_ejected(&mut fds, 10), None);
+    assert!(fds.disk_question().is_some());
+    // The side stays in without another answer. Once the game reads it there
+    // is no question any more.
+    assert_eq!(frames_until_ejected(&mut fds, 500), None);
+    read_bytes(&mut fds, 20);
+    frames(&mut fds, 1);
+    assert_eq!(fds.disk_question(), None);
+}
+
+#[test]
+fn a_game_that_misses_the_change_gets_another_one_a_few_times() {
+    let mut fds = drive();
+    let look_all_the_time = |fds: &mut Fds, frames: u32| {
+        (0..frames * 1000).find(|_| {
+            (0..30).for_each(|_| fds.cpu_clock());
+            fds.cpu_read(0x4032, 0) & 1 != 0
+        })
+    };
+    search_in_vain(&mut fds);
+    look_all_the_time(&mut fds, 10);
+    fds.set_disk_wanted(1);
+    assert!(look_all_the_time(&mut fds, 10).is_some());
+    for attempt in 2..=MAX_ATTEMPTS {
+        while fds.cpu_read(0x4032, 0) & 1 != 0 {
+            fds.cpu_clock();
+        }
+        assert_eq!(fds.disk_inserted(), Some(1));
+        let looks = look_all_the_time(&mut fds, 200).unwrap();
+        assert!((MISSED_CHECKS - 2..MISSED_CHECKS + 2).contains(&looks), "attempt {attempt}: {looks}");
+        // This time it stays out for longer.
+        frames(&mut fds, LONG_EMPTY_FRAMES - 1);
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 1);
     }
-    // 77 frames later, steady checks eject the disk...
-    frames(&mut fds, ARM_FRAMES);
-    let mut ejected_after = None;
-    for check in 0..30 {
-        frames(&mut fds, 1);
-        if fds.cpu_read(0x4032, 0) & 1 != 0 {
-            ejected_after = Some(check);
-            break;
+    // That is enough: the side stays in, and there are no more questions.
+    frames(&mut fds, 3);
+    assert_eq!(look_all_the_time(&mut fds, 200), None);
+    assert_eq!((fds.disk_inserted(), fds.disk_question()), (Some(1), None));
+
+    // A game may make sure with a 16-bit count that the disk is in.
+    let mut fds = drive();
+    search_in_vain(&mut fds);
+    look_all_the_time(&mut fds, 10);
+    fds.set_disk_wanted(1);
+    look_all_the_time(&mut fds, 10);
+    frames(&mut fds, EMPTY_FRAMES + 1);
+    for _ in 0..=0xffff {
+        fds.cpu_clock();
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
+    }
+
+    // A game that reads the disk has not missed it, however often it looks.
+    let mut fds = drive();
+    search_in_vain(&mut fds);
+    look_all_the_time(&mut fds, 10);
+    fds.set_disk_wanted(1);
+    look_all_the_time(&mut fds, 10);
+    frames(&mut fds, EMPTY_FRAMES + 1);
+    read_bytes(&mut fds, 20);
+    assert_eq!(look_all_the_time(&mut fds, 300), None);
+}
+
+#[test]
+fn the_drive_is_empty_long_enough_for_games_that_look_rarely_or_make_sure() {
+    for copy in [false, true] {
+        let mut fds = drive();
+        search_in_vain(&mut fds);
+        assert_eq!(frames_until_ejected(&mut fds, 10), None);
+        if copy {
+            fds.start_disk_trial();
+        } else {
+            fds.set_disk_wanted(1);
+        }
+        // 19 (Neunzehn) and Fairytale look every 31 frames and want to find the
+        // drive empty three times. Kineko looks in 51 frames running.
+        for look in 0..3 {
+            assert_eq!(fds.cpu_read(0x4032, 0) & 1, 1, "look {look}, copy: {copy}");
+            frames(&mut fds, 31);
+        }
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0, "copy: {copy}");
+    }
+}
+
+#[test]
+fn a_loop_that_notices_the_disk_with_every_other_read_does_not_miss_it() {
+    // Reads this many cycles apart: to the second, and back to the first.
+    for (there, back) in [(8, 9), (8, 11), (9, 10), (10, 9), (12, 14), (30, 7), (7, 30), (16, 16)] {
+        for copy in [false, true] {
+            let mut fds = drive();
+            search_in_vain(&mut fds);
+            assert_eq!(frames_until_ejected(&mut fds, 10), None);
+            if copy {
+                fds.start_disk_trial();
+            } else {
+                fds.set_disk_wanted(1);
+            }
+            let mut look = |cycles: u32| {
+                (0..cycles).for_each(|_| fds.cpu_clock());
+                fds.cpu_read(0x4032, 0) & 1 != 0
+            };
+            assert!(look(back), "out");
+            while look(there) {
+                // A disk seen here first: the game waits for it to go out again.
+                assert!(look(back), "missed with {there} and {back} cycles, copy: {copy}");
+            }
+            assert_eq!((fds.disk_inserted(), fds.attempt), (Some(1), Some(1)));
         }
     }
-    assert_eq!(ejected_after, Some(SUCCESSIVE_CHECKS + 1), "a first check, then more than 20");
-    // ...side A goes back in 77 frames later...
-    frames(&mut fds, EMPTY_FRAMES);
-    assert_eq!(fds.disk_inserted(), Some(0));
-    // ...and the BIOS header check asking for side B inserts it.
+}
+
+#[test]
+fn a_few_checks_far_apart_are_no_reason_to_ask() {
+    let mut fds = drive();
+    search_in_vain(&mut fds);
+    frames(&mut fds, 200);
+    for _ in 0..10 {
+        frames(&mut fds, 120);
+        fds.cpu_read(0x4032, 0);
+        assert_eq!(fds.disk_question(), None);
+    }
+    for check in 0..CHECKS_TO_ASK {
+        assert_eq!(fds.disk_question(), None, "check {check}");
+        fds.cpu_read(0x4032, 0);
+        frames(&mut fds, 1);
+    }
+    assert!(fds.disk_question().is_some());
+}
+
+#[test]
+fn a_game_that_always_looks_at_the_drive_keeps_its_disk() {
+    let mut fds = drive();
+    search_in_vain(&mut fds);
+    let (mut asked, mut asking) = (0, false);
+    for _ in 0..3 * (ASK_FRAMES + PAUSE_FRAMES) {
+        frames(&mut fds, 1);
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
+        // A question starts at 0 frames, counts them, and ends.
+        if let Some(age) = fds.disk_question() {
+            assert!(age <= ASK_FRAMES);
+            asked += u32::from(!asking);
+        }
+        asking = fds.disk_question().is_some();
+    }
+    assert_eq!(asked, 3);
+    // No question while the drive is reading, for a disk with one side, or
+    // with automatic changes off.
+    fds.cpu_write(0x4025, 0x2d);
+    frames(&mut fds, 1);
+    assert_eq!(fds.disk_question(), None);
+    for (sides, auto) in [(1, true), (2, false)] {
+        let mut fds = drive();
+        fds.sides = sides;
+        fds.set_auto_disk(auto);
+        search_in_vain(&mut fds);
+        for _ in 0..300 {
+            frames(&mut fds, 1);
+            assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
+            assert_eq!(fds.disk_question(), None);
+        }
+    }
+}
+
+#[test]
+fn the_answer_is_what_the_game_does_after_a_change_in_the_copy() {
+    let check = |side| [0x01, b'T', b'S', b'T', b' ', 0xff, side, 0xff, 0xff, 0xff];
+    let copy = || {
+        let mut fds = drive();
+        search_in_vain(&mut fds);
+        fds.start_disk_trial();
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 1, "out");
+        frames(&mut fds, EMPTY_FRAMES - 1);
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 1, "still out");
+        frames(&mut fds, 2);
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0, "in again");
+        assert_eq!(fds.disk_wanted(), None);
+        // The copy asks no questions of its own.
+        for _ in 0..200 {
+            frames(&mut fds, 1);
+            fds.cpu_read(0x4032, 0);
+            assert_eq!(fds.disk_question(), None);
+        }
+        fds
+    };
+    // The game has the BIOS look for side B.
+    let mut fds = copy();
+    fds.bios_hook(&check(1));
+    // The answer comes a little later, when it is clear that the game does not
+    // do the same with the disk it had.
+    assert_eq!(fds.disk_wanted(), None);
+    frames(&mut fds, CONFIRM_FRAMES);
+    assert_eq!(fds.disk_wanted(), Some(1));
+    // It looks for the side it had, for whatever reason: it was not waiting
+    // for another. That it then reads the disk changes nothing.
+    let mut fds = copy();
+    fds.bios_hook(&check(0));
+    read_bytes(&mut fds, 20);
+    assert!(fds.drive.scanning);
+    frames(&mut fds, CONFIRM_FRAMES);
+    assert_eq!(fds.disk_wanted(), None);
+    // It takes any side, and will look at the files.
+    let mut fds = copy();
+    fds.bios_hook(&check(0xff));
+    frames(&mut fds, CONFIRM_FRAMES);
+    assert_eq!(fds.disk_wanted(), Some(1));
+    // It reads the disk without the BIOS.
+    let mut fds = copy();
+    read_bytes(&mut fds, 20);
+    frames(&mut fds, CONFIRM_FRAMES);
+    assert_eq!(fds.disk_wanted(), Some(1));
+}
+
+#[test]
+fn a_game_that_goes_for_the_disk_by_itself_ends_the_question() {
+    let mut fds = drive();
+    search_in_vain(&mut fds);
+    assert_eq!(frames_until_ejected(&mut fds, 10), None);
+    fds.set_disk_wanted(1);
+    // The BIOS lets the motor stand for half a second after its header check.
+    // A game that looks at the drive in its NMI must not lose the disk then.
     fds.bios_hook(&[0x01, b'T', b'S', b'T', b' ', 0xff, 1, 0xff, 0xff, 0xff]);
-    assert_eq!(fds.disk_inserted(), Some(1));
-    // Single-sided disks are never ejected.
-    let mut one = drive();
-    one.sides = 1;
-    read_bytes(&mut one, 1);
-    while one.drive.motor {
-        one.cpu_clock();
+    assert_eq!((fds.disk_inserted(), fds.disk_question()), (Some(1), None));
+    assert_eq!(frames_until_ejected(&mut fds, 200), None);
+    assert_eq!((fds.disk_inserted(), fds.disk_question()), (Some(1), None));
+}
+
+#[test]
+fn a_copy_that_looks_no_more_answers_only_for_a_game_that_still_looks() {
+    let mut copy = drive();
+    search_in_vain(&mut copy);
+    copy.start_disk_trial();
+    assert_eq!(frames_until_ejected(&mut copy, 1), Some(0));
+    frames(&mut copy, QUIET_FRAMES - 1);
+    assert_eq!(copy.disk_wanted(), None);
+    frames(&mut copy, EMPTY_FRAMES + 2 - QUIET_FRAMES + CONFIRM_FRAMES);
+    assert_eq!(copy.disk_wanted(), Some(1));
+    // The game it was made from may have stopped looking as well.
+    for (since, wanted) in [(1, Some(1)), (STILL_LOOKING_FRAMES - 1, Some(1)), (STILL_LOOKING_FRAMES, None)] {
+        let mut fds = drive();
+        search_in_vain(&mut fds);
+        fds.cpu_read(0x4032, 0);
+        frames(&mut fds, since);
+        fds.set_disk_wanted(1);
+        assert_eq!(fds.disk_wanted(), wanted, "{since} frames");
     }
-    frames(&mut one, ARM_FRAMES);
-    for _ in 0..60 {
-        frames(&mut one, 1);
-        assert_eq!(one.cpu_read(0x4032, 0) & 1, 0);
+}
+
+/// Two disks whose sides use the same side and disk numbers.
+fn two_disks() -> Fds {
+    let one = image();
+    let mut both = one.clone();
+    both.extend_from_slice(&one[16..]);
+    for side in 2..4 {
+        both[16 + side * SIDE_BYTES + 18] = b'2';
     }
+    let (info, _) = load(&both, &[0; 0x2000]).unwrap();
+    let mut fds = Fds::new(&info, &disk_sides(&both).unwrap()).unwrap();
+    fds.cpu_write(0x4023, 0x83);
+    fds
+}
+
+#[test]
+fn a_header_check_that_fits_several_sides_does_not_end_automatic_changes() {
+    let boot = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xff, 0xff];
+    let mut fds = two_disks();
+    assert_eq!(fds.header(2)[..4], [0x01, b'T', b'S', b'2']);
+    // The BIOS starts any disk that has side A in: both disks would do.
+    fds.bios_hook(&boot);
+    assert_eq!(fds.disk_inserted(), Some(0));
+    fds.bios_hook(&[0x01, b'T', b'S', b'2', b' ', 0, 1, 0, 0, 0]);
+    assert_eq!(fds.disk_inserted(), Some(3));
+    // "Side A" of any disk: turn this one over and leave the other alone.
+    fds.bios_hook(&boot);
+    assert_eq!(fds.disk_inserted(), Some(2));
+    // A side that is not on the disks: leave it to the game to say so.
+    fds.bios_hook(&[0x01, b'X', b'Y', b'Z', b' ', 0, 1, 0, 0, 0]);
+    assert_eq!(fds.disk_inserted(), Some(2));
+    search_in_vain(&mut fds);
+    frames_until_ejected(&mut fds, 10);
+    assert!(fds.disk_question().is_some());
+}
+
+#[test]
+fn states_of_older_versions_go_on_with_automatic_changes() {
+    // Given up for good after a header check that fitted several sides.
+    let mut fds = drive();
+    search_in_vain(&mut fds);
+    fds.auto_disabled = true;
+    let saved = fds.save_state();
+    fds.load_state(&saved).unwrap();
+    assert!(!fds.auto_disabled);
+    frames_until_ejected(&mut fds, 10);
+    assert!(fds.disk_question().is_some());
+    // Taken out automatically, side A due in 5 frames.
+    let mut fds = drive();
+    fds.inserted = None;
+    fds.attempt = Some(5);
+    let saved = fds.save_state();
+    fds.load_state(&saved).unwrap();
+    assert_eq!(fds.disk_inserted(), Some(0));
+    frames(&mut fds, 4);
+    assert_eq!(fds.cpu_read(0x4032, 0) & 1, 1);
+    frames(&mut fds, 2);
+    assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
 }
 
 #[test]
@@ -212,22 +520,27 @@ fn restarting_on_the_last_transfer_rewinds_before_reading() {
 #[test]
 fn manual_swap_cancels_automatic_changes_and_polling_history() {
     let mut fds = drive();
-    fds.eject_in = Some(0);
-    fds.checks = SUCCESSIVE_CHECKS;
+    fds.searched = Some(0);
+    fds.checks = 20;
     fds.last_check = 1;
     fds.frame = 1;
+    fds.wanted = Some(0);
     fds.insert_disk(Some(1));
     assert_eq!((fds.checks, fds.last_check), (0, 0));
     for _ in 0..30 {
         fds.cpu_read(0x4032, 0);
     }
     assert_eq!(fds.disk_inserted(), Some(1));
-    fds.insert_in = Some(1);
-    fds.restart_in = Some(1);
+    fds.next_question = Some(1);
     fds.insert_disk(None);
     fds.count_frame();
     assert_eq!(fds.disk_inserted(), None);
-    assert_eq!((fds.eject_in, fds.insert_in, fds.restart_in), (None, None, None));
+    assert_eq!((fds.searched, fds.next_question, fds.wanted), (None, None, None));
+    // The side put in by hand stays while the game goes on looking.
+    fds.insert_disk(Some(1));
+    frames(&mut fds, 70);
+    assert_eq!(frames_until_ejected(&mut fds, 700), None);
+    assert_eq!((fds.disk_inserted(), fds.disk_question()), (Some(1), None));
 }
 
 #[test]

@@ -3,9 +3,11 @@
 //! - `timing`: the master clock, and what happens in every CPU cycle
 //! - `bus`: the CPU's memory map
 //! - `dma`: sprite and sample DMA
+//! - `disk`: whether a disk game waits for another side
 //! - `state`: save states
 
 mod bus;
+mod disk;
 mod dma;
 mod state;
 #[cfg(test)]
@@ -68,6 +70,8 @@ macro_rules! define_console {
             /// something to compare the shortcuts with.
             #[cfg(test)]
             in_step: bool,
+            // The copy that finds out whether a disk game waits for a side.
+            disk_trial: Option<Box<Nes>>,
         }
 
         #[derive(serde::Serialize)]
@@ -170,6 +174,7 @@ impl Nes {
 
     /// Eject the disk and insert `side` (`None`: leave it out).
     pub fn insert_disk(&mut self, side: Option<usize>) {
+        self.disk_trial = None;
         self.cart.insert_disk(side)
     }
 
@@ -186,6 +191,7 @@ impl Nes {
 
     /// Swap FDS sides automatically when a game asks for another (default on).
     pub fn set_auto_disk(&mut self, on: bool) {
+        self.disk_trial = None;
         self.cart.set_auto_disk(on)
     }
 
@@ -197,7 +203,20 @@ impl Nes {
     }
 
     pub fn new(info: &RomInfo, cart: Box<dyn Mapper>) -> Nes {
-        let region = region_for(info.timing);
+        let cabinet = match info.console_type {
+            ConsoleType::VsSystem(system) => Some(system),
+            _ => None,
+        };
+        Nes::assemble(region_for(info.timing), (info.mapper, info.submapper), info.crc32, cabinet, cart)
+    }
+
+    fn assemble(
+        region: Region,
+        (mapper_id, submapper): (u16, u8),
+        rom_crc32: u32,
+        cabinet: Option<nes_cart::VsSystem>,
+        cart: Box<dyn Mapper>,
+    ) -> Nes {
         let mut nes = Nes {
             a: 0,
             x: 0,
@@ -233,22 +252,23 @@ impl Nes {
             last_ctrl_read: [u64::MAX - 1; 2],
             last_ctrl_value: [0; 2],
             region,
-            mapper_id: info.mapper,
-            submapper: info.submapper,
+            mapper_id,
+            submapper,
             famicom_paddle: false,
             bios_hook: cart.bios_hook_address(),
             asked_hooks: cart.hooks(),
             hooks: cart.hooks(),
             ppu_due: i64::MIN,
             cart,
-            rom_crc32: info.crc32,
+            rom_crc32,
             resampler: None,
             vs: None,
             #[cfg(test)]
             in_step: false,
+            disk_trial: None,
         };
         nes.set_region(region);
-        if let ConsoleType::VsSystem(system) = info.console_type {
+        if let Some(system) = cabinet {
             nes.build_cabinet(system);
         }
         nes.power_on();
@@ -295,6 +315,7 @@ impl Nes {
     /// Press the reset button.
     pub fn reset(&mut self) {
         self.settle();
+        self.disk_trial = None;
         self.sp = self.sp.wrapping_sub(3);
         self.p |= crate::cpu::FLAG_I;
         self.jammed = false;
@@ -330,8 +351,10 @@ impl Nes {
 
     /// Execute one instruction (plus an interrupt sequence if one is pending afterwards).
     pub fn step(&mut self) {
+        let frame = self.ppu.frame_count;
         self.run_instruction();
         self.settle();
+        self.disk_question_after(frame);
     }
 
     /// `step`, leaving the PPU behind if it may be.
@@ -360,15 +383,18 @@ impl Nes {
             self.run_instruction();
         }
         self.settle();
+        self.disk_question_after(f);
     }
 
     /// Run a number of CPU cycles (at instruction granularity).
     pub fn run_cycles(&mut self, cycles: u64) {
         let start = self.cycle_count;
+        let frame = self.ppu.frame_count;
         while self.cycle_count.wrapping_sub(start) < cycles {
             self.run_instruction();
         }
         self.settle();
+        self.disk_question_after(frame);
     }
 
     /// 256x240 frame of 9-bit color indices (6-bit palette index | emphasis << 6).

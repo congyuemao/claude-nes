@@ -203,6 +203,32 @@ pub trait Mapper: Send {
     /// Let the drive swap sides when a game asks for another one.
     fn set_auto_disk(&mut self, _on: bool) {}
 
+    /// For how many frames the board has been asking whether the game is
+    /// waiting for another disk side. The console answers by changing the disk
+    /// in a copy of itself (`nes-core`, `nes/disk.rs`).
+    fn disk_question(&self) -> Option<u32> {
+        None
+    }
+
+    /// The copy starts only now: count the frames from here.
+    fn restart_disk_question(&mut self) {}
+
+    /// A copy of the board, for that.
+    fn copy_board(&self) -> Option<Box<dyn Mapper>> {
+        None
+    }
+
+    /// In the copy: change the disk and watch what the game does.
+    fn start_disk_trial(&mut self) {}
+
+    /// The side the game waits for, once that is known.
+    fn disk_wanted(&self) -> Option<usize> {
+        None
+    }
+
+    /// The answer the copy has found.
+    fn set_disk_wanted(&mut self, _side: usize) {}
+
     /// A BIOS routine the console reports through `bios_hook` just before
     /// executing it (the FDS disk header check).
     fn bios_hook_address(&self) -> Option<u16> {
