@@ -29,10 +29,14 @@ impl MachineState {
         if clocks != half_cycle_clocks(self.region) {
             return Err("CPU clock");
         }
+        // Counts from power-on, with room to go on for thousands of years.
+        if !(0..i64::MAX / 2).contains(&self.master_clock) || self.ppu.frame_count > u64::MAX / 2 {
+            return Err("time since power-on");
+        }
         // The PPU stays within a cycle of the CPU, or a little ahead after a
         // $2002 read.
         let behind = self.master_clock.checked_sub(self.ppu.master_clock);
-        if self.master_clock < 0 || !behind.is_some_and(|clocks| (-64..=64).contains(&clocks)) {
+        if !behind.is_some_and(|clocks| (-64..=64).contains(&clocks)) {
             return Err("PPU clock");
         }
         self.ppu.check(self.region)?;

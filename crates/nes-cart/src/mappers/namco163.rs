@@ -31,10 +31,11 @@ impl Namco {
         if self.chip != live.chip || self.external != live.external
             || self.voice >= self.samples.len() || self.divider >= 15
             || self.samples.iter().any(|v| !(-120..=105).contains(v))
-            || !self.gain.is_finite()
         {
             return Err("Invalid Namco RAM or sound state".into());
         }
+        // Part of the board, like the wiring.
+        self.gain = live.gain;
         Ok(())
     }
 
@@ -288,4 +289,16 @@ fn restore_rejects_invalid_voice_and_internal_ram_start() {
     rejects(&mut m, |s| s.external = usize::MAX);
     rejects(&mut m, |s| s.divider = 15);
     rejects(&mut m, |s| s.samples[3] = i16::MAX);
+}
+
+#[test]
+fn a_state_cannot_change_the_loudness_of_the_board() {
+    let mut m = Namco::new(&super::tests::info(19, 3, 2, 1));
+    let (good, gain) = (m.save_state(), m.gain);
+    m.gain = f32::MAX;
+    let loud = m.save_state();
+    m.load_state(&good).unwrap();
+    m.gain = gain;
+    m.load_state(&loud).unwrap();
+    assert_eq!(m.gain, gain);
 }

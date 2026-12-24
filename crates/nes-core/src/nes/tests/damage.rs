@@ -105,3 +105,25 @@ fn damaged_states_of_every_board_are_refused_or_run() {
     let (refused, ran) = totals.into_inner().unwrap();
     assert!(refused > ran / 10 && ran > refused / 10, "{refused} refused, {ran} ran");
 }
+
+/// Two clocks near the end of their range, which wrapping around would send
+/// into an endless loop.
+#[test]
+fn a_state_from_the_end_of_time_is_refused() {
+    let header = Header { mapper: 0, sub: 0, prg: 1, chr: 1, flags: 0, nes2: false, region: Region::Ntsc };
+    let mut nes = load(&image(&mut Random(1), header), header);
+    let mut other = load(&image(&mut Random(1), header), header);
+    let good = nes.save_state();
+    for ahead in [i64::MAX - 1000, i64::MAX / 2 + 1000] {
+        other.load_state(&good).unwrap();
+        other.master_clock += ahead / 4 * 4;
+        other.ppu.master_clock += ahead / 4 * 4;
+        let state = other.save_state();
+        assert!(nes.load_state(&state).is_err_and(|e| e.contains("time since power-on")));
+    }
+    other.load_state(&good).unwrap();
+    other.ppu.frame_count = u64::MAX;
+    let state = other.save_state();
+    assert!(nes.load_state(&state).is_err());
+    assert!(nes.save_state() == good);
+}

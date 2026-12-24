@@ -224,7 +224,8 @@ pub(super) struct Vrc7 {
 impl Vrc7 {
     fn restore_resources(&mut self, live: &mut Self) -> Result<(), String> {
         self.irq.validate()?;
-        if self.opll.divider >= 36 || !self.opll.output.is_finite()
+        // Six carriers at full level reach 0.51.
+        if self.opll.divider >= 36 || !self.opll.output.is_finite() || self.opll.output.abs() > 1.0
             || self.opll.voices.iter().any(|v| {
                 v.feedback.iter().any(|f| !f.is_finite())
                     || v.ops.iter().any(|op| !op.phase.is_finite() || !op.db.is_finite())
@@ -324,4 +325,5 @@ fn restore_rejects_invalid_opll_clock_and_samples() {
     let mut m = Vrc7::new(&super::tests::info(85, 0, 2, 1));
     rejects(&mut m, |s| s.opll.divider = 255);
     rejects(&mut m, |s| s.opll.output = f32::NAN);
+    rejects(&mut m, |s| s.opll.output = 1e30);
 }
