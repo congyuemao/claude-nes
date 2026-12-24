@@ -90,6 +90,18 @@ impl Peripheral {
         }
     }
 
+    /// What the Famicom's version of the paddle adds to a read of `port`. It plugs into the
+    /// expansion port, next to the two pads, and uses other lines than the NES version: the
+    /// button is bit 1 of $4016 and the knob bit 1 of $4017.
+    /// https://www.nesdev.org/wiki/Arkanoid_controller
+    pub(crate) fn famicom_lines(&self, port: usize, nes_lines: u8) -> u8 {
+        match self {
+            Self::Vaus { fire, .. } if port == 0 => u8::from(*fire) << 1,
+            Self::Vaus { .. } => (nes_lines >> 3) & 2,
+            _ => 0,
+        }
+    }
+
     // Only serial data waits for a new /OE edge. Fire and light sense are live.
     pub(crate) fn read(&mut self, pad: &mut Controller, ppu: &Ppu, edge: bool, last: u8) -> u8 {
         match self {
@@ -125,6 +137,16 @@ impl Peripheral {
             }
         }
     }
+}
+
+/// The knob position that puts the paddle under a pointer at `x` (0-255 in the picture).
+/// A real knob covers about 160 of the 256 positions, and the games expect only those:
+/// Arkanoid plays with 98 to 242 and sends the paddle to the other side of the field below
+/// 32, Arkanoid II plays with 78 to 226, and 255 reads as no paddle at all. In both, the
+/// middle of the paddle ends up within a tile of the pointer.
+/// https://www.nesdev.org/wiki/Arkanoid_controller
+pub fn paddle_position(x: u8) -> u8 {
+    (u16::from(x) + 61).clamp(78, 242) as u8
 }
 
 static BRIGHT: LazyLock<[bool; 512]> = LazyLock::new(|| {
@@ -213,6 +235,12 @@ mod tests {
         assert!(sees_light(aim, 56, 48, &frame));
         assert!(!sees_light(aim, 56, 49, &frame));
         assert!(!sees_light((43, 36), 36, 48, &frame));
+    }
+
+    #[test]
+    fn a_pointer_reaches_every_paddle_position_the_games_use_and_no_other() {
+        assert_eq!([0, 12, 32, 128, 176, 255].map(paddle_position), [78, 78, 93, 189, 237, 242]);
+        assert!((1..=255).all(|x| (0..=1).contains(&(paddle_position(x) - paddle_position(x - 1)))));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! left on the data bus when none does.
 
 use super::Nes;
+use crate::controller::InputDevice;
 
 impl Nes {
     /// Memory map read (no clocking).
@@ -14,11 +15,20 @@ impl Nes {
         // /OE stays asserted throughout contiguous reads of the port, including
         // a DMA get whose low five address bits select the same controller.
         let edge = self.last_ctrl_read[port] != self.cycle_count.wrapping_sub(1);
-        self.last_ctrl_value[port] = self.peripherals[port].read(
-            &mut self.controllers[port], &self.ppu, edge, self.last_ctrl_value[port],
-        );
+        let last = self.last_ctrl_value[port];
+        let mut value = self.peripherals[port].read(&mut self.controllers[port], &self.ppu, edge, last);
+        let mut lines = value;
+        if self.famicom_paddle && self.device(1) == InputDevice::Vaus {
+            if port == 1 {
+                // The second pad stays connected.
+                value |= if edge { self.controllers[1].read() } else { last & 1 };
+                lines = value & 1;
+            }
+            lines |= self.peripherals[1].famicom_lines(port, value);
+        }
+        self.last_ctrl_value[port] = value;
         self.last_ctrl_read[port] = self.cycle_count;
-        (self.open_bus & !self.peripherals[port].driven_lines()) | self.last_ctrl_value[port]
+        (self.open_bus & !self.peripherals[port].driven_lines()) | lines
     }
 
     // The external address belongs to the current bus master. The 2A03's

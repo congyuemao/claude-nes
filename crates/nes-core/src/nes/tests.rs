@@ -73,6 +73,70 @@ fn port_reads_restore_latched_vaus_and_live_zapper() {
     }
 }
 
+/// The Famicom's paddle: button on $4016 bit 1, knob on $4017 bit 1, inverted and most
+/// significant bit first, with both pads still on bit 0.
+#[test]
+fn the_famicom_paddle_uses_its_own_lines_beside_the_pads() {
+    let mut nes = test_console();
+    nes.set_device(1, InputDevice::Vaus);
+    let sample = |nes: &mut Nes, position, fire| {
+        nes.set_vaus(1, position, fire);
+        nes.set_buttons(0, crate::BUTTON_A | crate::BUTTON_START); // 1st and 4th bit
+        nes.set_buttons(1, crate::BUTTON_B); // 2nd bit
+        nes.write(0x4016, 1);
+        nes.read(0);
+        nes.write(0x4016, 0);
+        let mut bits = [0u16; 10]; // $4016 bits 0-4, then $4017 bits 0-4
+        for _ in 0..8 {
+            for port in 0..2 {
+                nes.write(0, 0); // another bus cycle between the reads
+                let value = nes.read(0x4016 + port);
+                for bit in 0..5 {
+                    let seen = &mut bits[usize::from(port * 5 + bit)];
+                    *seen = *seen << 1 | u16::from(value >> bit & 1);
+                }
+            }
+        }
+        bits
+    };
+    // The NES version, as before: nothing on $4016, button bit 3, knob bit 4 of $4017,
+    // where it takes the place of the pad.
+    assert_eq!(sample(&mut nes, 0x5A, true), [0x90, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xA5]);
+    nes.set_famicom_paddle(true);
+    assert_eq!(sample(&mut nes, 0x5A, true), [0x90, 0xFF, 0, 0, 0, 0x40, 0xA5, 0, 0, 0]);
+    assert_eq!(sample(&mut nes, 0xFF, false), [0x90, 0, 0, 0, 0, 0x40, 0, 0, 0, 0]);
+    assert_eq!(sample(&mut nes, 0, false), [0x90, 0, 0, 0, 0, 0x40, 0xFF, 0, 0, 0]);
+
+    // Which paddle it is comes with the cartridge. The state has the knob and what is
+    // left of the shift register, and a second read in a row does not shift.
+    let read = |nes: &mut Nes| {
+        nes.write(0, 0);
+        nes.read(0x4017) & 0x1F
+    };
+    nes.set_vaus(1, 0b1010_1111, false);
+    nes.write(0x4016, 1);
+    nes.read(0);
+    nes.write(0x4016, 0);
+    assert_eq!(read(&mut nes), 0);
+    let state = nes.save_state();
+    let mut other = test_console();
+    other.set_famicom_paddle(true);
+    other.load_state(&state).unwrap();
+    for nes in [&mut nes, &mut other] {
+        assert_eq!(read(nes), 0b11); // pad 2's B and the second knob bit
+        assert_eq!(nes.read(0x4017) & 0x1F, 0b11);
+        assert_eq!([read(nes), read(nes), read(nes)], [0, 0b10, 0]);
+    }
+
+    // Without the paddle, or with a Zapper, the lines are quiet again.
+    for (device, quiet) in [(InputDevice::Joypad, 0), (InputDevice::Zapper, 8)] {
+        nes.set_device(1, device);
+        nes.write(0, 0);
+        assert_eq!(nes.read(0x4016) & 0x1E, 0);
+        assert_eq!(read(&mut nes) & 0x1E, quiet);
+    }
+}
+
 /// Call every hook in every cycle, which is right for any board.
 fn step_by_step(nes: &mut Nes) {
     nes.hooks = nes_cart::Hooks::ALL;

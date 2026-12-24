@@ -51,6 +51,7 @@ pub fn load_game(data: &[u8], file_name: &str, fds_bios: Option<&[u8]>) -> Resul
         nes_cart::load_as(data, name_suggests_pal(file_name)).map_err(|e| LoadError::Invalid(e.to_string()))?;
     let mut nes = Nes::new(&info, cart);
     nes.connect_keyboard(crate::keyboard::wanted(data, info.crc32));
+    nes.set_famicom_paddle(nes_cart::db::famicom_paddle(data, &info));
     Ok(nes)
 }
 
@@ -156,6 +157,23 @@ mod tests {
             }
             assert!(game.peek(0) > 0);
             assert!(game.save_state() == arcade.save_state());
+        }
+    }
+
+    #[test]
+    fn the_header_chooses_between_the_two_arkanoid_paddles() {
+        use crate::InputDevice;
+        for (nes2, device, famicom) in [(8, 0x10, true), (8, 0x11, true), (8, 0x0F, false), (0, 0x10, false)] {
+            let mut image = cartridge();
+            (image[7], image[15]) = (nes2, device);
+            // LDA $4016, STA $00, and a jump back.
+            image[16..24].copy_from_slice(&[0xAD, 0x16, 0x40, 0x85, 0x00, 0x4C, 0x00, 0x80]);
+            image[16 + 0x3FFD] = 0x80;
+            let mut nes = load_game(&image, "a.nes", None).unwrap();
+            nes.set_device(1, InputDevice::Vaus);
+            nes.set_vaus(1, 128, true);
+            nes.run_frame();
+            assert_eq!(nes.peek(0) & 0x1E, if famicom { 2 } else { 0 }, "{nes2} {device:X}");
         }
     }
 

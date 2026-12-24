@@ -59,6 +59,25 @@ pub const FIXES: &[Fix] = &[
     },
 ];
 
+/// iNES 1.0 images made for the Arkanoid paddle of the Famicom, which is wired differently
+/// from the one sold with the NES version. Their headers cannot name a controller. Each
+/// reads the button from $4016 bit 1 and the knob from $4017 bit 1.
+const FAMICOM_PADDLE: [u32; 3] = [
+    0xD89E_5A67, // Arkanoid (J)
+    0x0F14_1525, // Arkanoid II (J)
+    0x99D3_8676, // Taito Chase H.Q. (J)
+];
+
+/// Whether the game in `image`, parsed as `info`, expects the Famicom's version of the
+/// Arkanoid paddle. A NES 2.0 header says so in byte 15.
+pub fn famicom_paddle(image: &[u8], info: &RomInfo) -> bool {
+    if info.nes2 {
+        matches!(image.get(15).map(|device| device & 0x7F), Some(0x10 | 0x11))
+    } else {
+        FAMICOM_PADDLE.contains(&info.crc32)
+    }
+}
+
 /// Apply a correction to an iNES (not NES 2.0) image if one is known.
 pub fn apply(info: &mut RomInfo) -> Option<&'static Fix> {
     if info.nes2 {
@@ -78,4 +97,35 @@ pub fn apply(info: &mut RomInfo) -> Option<&'static Fix> {
     }
     info.warnings.push(format!("header corrected from database: {}", fix.note));
     Some(fix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rom::parse;
+
+    /// An iNES image that passes for the one with checksum `crc32`.
+    fn known(flags6: u8, flags7: u8, prg: u8, chr: u8, crc32: u32) -> RomInfo {
+        let mut image = vec![b'N', b'E', b'S', 0x1A, prg, chr, flags6, flags7, 0, 0, 0, 0, 0, 0, 0, 0];
+        for page in 0..usize::from(prg) * 16 + usize::from(chr) * 8 {
+            image.extend_from_slice(&[page as u8; 0x400]);
+        }
+        let mut info = parse(&image).unwrap();
+        info.crc32 = crc32;
+        apply(&mut info);
+        info
+    }
+
+    #[test]
+    fn famicom_paddle_follows_the_game() {
+        let info = |flags7, crc32| known(0x30, flags7, 2, 2, crc32);
+        assert!(famicom_paddle(&[0; 16], &info(0, 0xD89E_5A67)));
+        assert!(!famicom_paddle(&[0; 16], &info(0, 0x32FB_0583))); // Arkanoid (U)
+        let mut header = [0; 16];
+        for (device, famicom) in [(0x0F, false), (0x10, true), (0x11, true), (0x90, true)] {
+            header[15] = device;
+            assert_eq!(famicom_paddle(&header, &info(8, 0)), famicom);
+            assert!(!famicom_paddle(&header, &info(0, 0)));
+        }
+    }
 }

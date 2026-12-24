@@ -51,6 +51,8 @@ macro_rules! define_console {
             $( $(#[$attr])* $vis $field: $ty, )*
             pub cart: Box<dyn Mapper>,
             rom_crc32: u32,
+            // The Famicom's version of the Arkanoid paddle, see `set_famicom_paddle`.
+            famicom_paddle: bool,
             // The cart's BIOS hook address (FDS disk header check).
             bios_hook: Option<u16>,
             // What the board asked for, and what of it is left to do in every
@@ -229,6 +231,7 @@ impl Nes {
             region,
             mapper_id: info.mapper,
             submapper: info.submapper,
+            famicom_paddle: false,
             bios_hook: cart.bios_hook_address(),
             asked_hooks: cart.hooks(),
             hooks: cart.hooks(),
@@ -391,6 +394,14 @@ impl Nes {
     /// Position increases to the right. The NES paddle sends its complement, MSB first.
     pub fn set_vaus(&mut self, port: usize, position: u8, fire: bool) {
         self.peripherals[port & 1].turn_vaus(position, fire);
+    }
+
+    /// Whether `InputDevice::Vaus` on port 1 is the paddle sold with the Famicom games. It
+    /// connects to other data lines than the NES version, so each reads as nothing in a
+    /// game made for the other. `load_game` sets this for the games it knows; it belongs to
+    /// the cartridge and is not part of save states.
+    pub fn set_famicom_paddle(&mut self, famicom: bool) {
+        self.famicom_paddle = famicom;
     }
 
     // ================================================================== audio
