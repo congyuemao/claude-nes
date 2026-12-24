@@ -385,6 +385,31 @@ fn onebus_forcing_a_nonzero_counter_to_reload_zero_does_not_interrupt() {
     assert!(!m.irq());
 }
 
+/// A quick save on a black screen: the TC0690 has shown itself, but neither
+/// its counter nor A12 is in use.
+#[test]
+fn a_tc0690_at_rest_is_still_one_after_loading() {
+    let mut ines = info(33, 0, 8, 8);
+    ines.nes2 = false;
+    let make = || create(&ines).unwrap();
+    let mut m = make();
+    tick(&mut *m, 300);
+    let plain = m.save_state();
+    m.cpu_write(0xe000, 0x40); // the TC0690's mirroring register
+    let state = m.save_state();
+    let mut moved = make();
+    moved.load_state(&state).unwrap();
+    assert_eq!(moved.name(), "Taito TC0690");
+    moved.cpu_write(0x8000, 3); // no mirroring bit here on this chip
+    assert_eq!(moved.base().mirroring, Mirroring::Horizontal);
+    // And a TC0190 stays one, from the first cycle on.
+    for state in [plain, make().save_state()] {
+        let mut moved = make();
+        moved.load_state(&state).unwrap();
+        assert_eq!(moved.name(), "Taito TC0190");
+    }
+}
+
 #[test]
 fn restored_mapper_33_recognises_tc0690_from_either_board() {
     let mut i = info(33, 0, 2, 1);

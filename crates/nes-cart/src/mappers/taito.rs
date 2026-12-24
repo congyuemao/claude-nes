@@ -1,5 +1,5 @@
 use super::{a12::A12, hv_mirroring};
-use crate::{CartBase, Mapper, NtSource, RomInfo};
+use crate::{CartBase, Mapper, Mirroring, NtSource, RomInfo};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Tc0190 {
@@ -7,8 +7,10 @@ pub(super) struct Tc0190 {
     /// A mapper 33 image that writes the IRQ or mirroring registers at
     /// `$C000-$FFFF` is a TC0690 (mapper 48) with a mislabeled iNES 1.0
     /// header: the TC0190 has nothing there. NES 2.0 headers are taken at
-    /// their word. Not in save states, but a TC0690 leaves traces there: only
-    /// it follows A12 and has IRQ registers.
+    /// their word. Save states had no room for this, so they tell it by
+    /// `UPGRADED` in place of the header's mirroring, which this board does
+    /// not use. Players up to v0.4.0 went by the traces of a TC0690: only it
+    /// follows A12 and has IRQ registers. But it need not have used them yet.
     #[serde(skip)]
     upgraded: bool,
     #[serde(skip)]
@@ -21,6 +23,9 @@ pub(super) struct Tc0190 {
     delay: u8,
     pending: bool,
 }
+/// No header can ask for this one.
+const UPGRADED: Mirroring = Mirroring::SingleScreenB;
+
 impl Tc0190 {
     pub fn new(i: &RomInfo) -> Self {
         let mut base = CartBase::new(i);
@@ -30,7 +35,7 @@ impl Tc0190 {
             base,
             upgraded: false,
             ines1: !i.nes2,
-            edge: Default::default(),
+            edge: A12::idle(),
             latch: 0,
             count: 0,
             reload: false,
@@ -39,8 +44,7 @@ impl Tc0190 {
             pending: false,
         }
     }
-}
-impl Tc0190 {
+
     fn tc0690(&self) -> bool {
         self.base.mapper_id == 48 || self.upgraded
     }
@@ -49,8 +53,11 @@ impl Tc0190 {
         self.ines1 = live.ines1;
         let irq_used = self.latch != 0 || self.count != 0 || self.reload
             || self.enabled || self.delay != 0 || self.pending;
-        let traces = irq_used || self.edge.in_use();
+        let traces = irq_used || self.edge.in_use() || self.base.header_mirroring == UPGRADED;
         self.upgraded = live.upgraded || (self.ines1 && self.base.mapper_id == 33 && traces);
+        if self.upgraded {
+            self.base.header_mirroring = UPGRADED;
+        }
         Ok(())
     }
 }
@@ -81,8 +88,9 @@ impl Mapper for Tc0190 {
             }
             return;
         }
-        if a >= 0xc000 && self.ines1 {
+        if a >= 0xc000 && self.ines1 && self.base.mapper_id == 33 {
             self.upgraded = true;
+            self.base.header_mirroring = UPGRADED;
         }
         match a & 0xe003 {
             0x8000 | 0x8001 => {

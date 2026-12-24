@@ -14,6 +14,11 @@ pub(super) struct A12 {
 }
 
 impl A12 {
+    /// A line that has been low for long.
+    pub fn idle() -> Self {
+        Self { high: false, low_clocks: u8::MAX }
+    }
+
     /// Somebody has been passing PPU addresses to `address`: otherwise only
     /// `clock` runs, and the count soon stays at its limit.
     pub fn in_use(&self) -> bool {
