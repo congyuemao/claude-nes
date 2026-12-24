@@ -266,6 +266,11 @@ impl FdsAudio {
             self.level = (level * MASTER_VOLUME[usize::from(self.master_volume)] / 1152) as u8;
         }
         self.filtered += (f32::from(self.level) - self.filtered) * LOW_PASS;
+        // Fading out, this would end among the denormal numbers and stay there,
+        // where each operation takes a hundred cycles.
+        if self.filtered < 1e-35 {
+            self.filtered = 0.0;
+        }
     }
 
     /// On the APU's scale (see `Mapper::audio_output`).
@@ -335,6 +340,28 @@ mod tests {
             let ratio = a.output() / pulse;
             assert!((ratio / expected - 1.0).abs() < 0.05, "gain {gain}, $4089={master_volume}: {ratio}");
         }
+    }
+
+    #[test]
+    fn a_fading_sound_ends_at_zero_without_denormal_numbers() {
+        use crate::Mapper;
+        let mut a = FdsAudio::default();
+        a.filtered = 63.0;
+        // Every step divides the rest by 1.007.
+        for cycle in 0..20_000 {
+            a.clock();
+            assert!(!a.filtered.is_subnormal() && !a.output().is_subnormal(), "cycle {cycle}: {:e}", a.filtered);
+        }
+        assert_eq!((a.level, a.filtered), (0, 0.0));
+
+        // States of older versions hold what was left over, and still load.
+        let mut fds = crate::fds::tests::drive();
+        fds.audio.filtered = f32::from_bits(71);
+        let state = fds.save_state();
+        fds.load_state(&state).unwrap();
+        assert!(fds.audio.filtered.is_subnormal());
+        fds.audio.clock();
+        assert_eq!(fds.audio.filtered, 0.0);
     }
 
     #[test]
