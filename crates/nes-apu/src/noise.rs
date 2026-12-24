@@ -59,7 +59,11 @@ impl Noise {
     }
 
     pub(crate) fn plausible(&self) -> bool {
-        self.rate <= 15 && matches!(self.tap, 1 | 6) && self.envelope.plausible()
+        // An empty shift register would stay empty.
+        self.rate <= 15
+            && matches!(self.tap, 1 | 6)
+            && (1..=0x7fff).contains(&self.shift)
+            && self.envelope.plausible()
     }
 
     fn reload(&self, region: Region) -> u16 {
@@ -100,4 +104,17 @@ impl Noise {
             0
         }
     }
+}
+
+#[test]
+fn an_empty_shift_register_is_not_plausible() {
+    let mut noise = Noise::new();
+    assert!(noise.plausible());
+    for _ in 0..0x7fff {
+        noise.step();
+        assert!(noise.plausible());
+    }
+    assert_eq!(noise.shift, 1);
+    noise.shift = 0;
+    assert!(!noise.plausible());
 }
