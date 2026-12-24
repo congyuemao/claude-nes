@@ -385,9 +385,8 @@ test("copies from loading states leave room for the others", async () => {
     await a.press(i, 0);
     await a.battery.swap(() => a.set(4, 0), "state");
   }
-  const why = Object.groupBy(browser.copies(1), copy => copy.why);
-  const sorted = copies => copies.map(copy => copy.bytes[0]).sort((x, y) => x - y);
-  assert.deepEqual([sorted(why.import), sorted(why.state)], [[1, 2, 3], [115, 116, 117, 118, 119]]);
+  const left = why => browser.copies(1).filter(copy => copy.why === why).map(copy => copy.bytes[0]).sort((x, y) => x - y);
+  assert.deepEqual([left("import"), left("state")], [[1, 2, 3], [115, 116, 117, 118, 119]]);
 });
 
 test("a copy that another open page still changes does not stand in for a kept one", async () => {

@@ -1,0 +1,149 @@
+// The built players start, play, save and load, from a server and from a file.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { startServer, launch, profile, ready, press, answer, says, dist, list, button } from "./setup.js";
+import { makeGame, makeSave } from "./game.js";
+
+let browser, host;
+before(async () => { [browser, host] = await Promise.all([launch(), startServer()]); });
+after(async () => { await browser?.close(); host?.server.close(); });
+
+const file = pathToFileURL(path.join(dist, "web-single", "index.html")).href;
+for (const [name, site] of [["the hosted player", "web"], ["the single file, hosted", "single"], ["the single file from disk", file]]) {
+  test(name + " plays the built-in game, pauses, and saves over a reload", async () => {
+    const { open, close } = await profile(browser, host.origin);
+    const page = await open(site, null);
+    const start = async () => {
+      await ready(page);
+      await page.locator("#builtin").click();
+      await page.waitForFunction(() => document.querySelector("#state").dataset.mode === "playing");
+      await page.waitForFunction(() => parseFloat(document.querySelector("#fps").textContent) > 5);
+    };
+    await start();
+    assert.equal(await page.locator("#rom-name").textContent(), "Star Basket (接星星)");
+    assert.equal(await page.locator("#earlier").isVisible(), false);
+    await page.keyboard.press("p");
+    await page.waitForFunction(() => document.querySelector("#state").dataset.mode === "paused");
+    const picture = () => page.evaluate(() => document.querySelector("#screen").toDataURL());
+    const paused = await picture();
+    await page.keyboard.press("F5");
+    await says(page, "state-note", "State saved");
+    await page.reload();
+    await start();
+    await page.keyboard.press("p");
+    await page.waitForFunction(() => document.querySelector("#state").dataset.mode === "paused");
+    await page.keyboard.press("F8");
+    await says(page, "state-note", "State loaded");
+    assert.equal(await picture(), paused, "the very moment of F5");
+    assert.equal(await page.locator("#error").isVisible(), false);
+    await close();
+  });
+}
+
+test("a phone gets everything within its width, and choices big enough to touch", async () => {
+  const { open, saved, close } = await profile(browser, host.origin,
+    { viewport: { width: 375, height: 812 }, hasTouch: true });
+  const a = await open(), b = await open();
+  await a.setInputFiles("#save-file", makeSave(5));
+  await answer(a, true);
+  await saved(5, 0);
+  await b.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const notice = b.locator("#conflict");
+  await notice.waitFor({ state: "visible" });
+  const fits = () => b.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  assert.ok(await fits());
+  const box = await notice.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 375 && box.y >= 0 && box.y + box.height <= 812, JSON.stringify(box));
+  for (const id of ["keep-other", "keep-mine", "keep-later"]) {
+    const { width, height } = await b.locator("#" + id).boundingBox();
+    assert.ok(width >= 44 && height >= 34, id + " is " + width + "×" + height);
+  }
+  await b.locator("#keep-other").tap();
+  await says(b, "state-note", "other page’s save");
+  // Import once more, so that the list has something in it here as well.
+  await b.setInputFiles("#save-file", makeSave(6));
+  await answer(b, true);
+  await says(b, "transfer-note", "In-game save imported");
+  const row = list(b).filter({ hasText: "replaced by an import" });
+  await row.waitFor();
+  await row.scrollIntoViewIfNeeded();
+  assert.ok(await fits());
+  const restore = await button(row, /Restore/).boundingBox();
+  assert.ok(restore.height >= 34 && restore.x + restore.width <= 375);
+  await close();
+});
+
+test("a frame that fails stops the game with a word, not the page", async () => {
+  const { open, close } = await profile(browser, host.origin);
+  const page = await open();
+  await page.evaluate(() => {
+    const { putImageData } = CanvasRenderingContext2D.prototype;
+    CanvasRenderingContext2D.prototype.putImageData = function () {
+      CanvasRenderingContext2D.prototype.putImageData = putImageData;
+      throw Error("Lost picture");
+    };
+  });
+  await page.locator("#error-text", { hasText: "Lost picture" }).waitFor();
+  assert.equal(await page.locator("#state").getAttribute("data-mode"), "paused");
+  await page.locator("#pause").click();
+  await press(page, "A");
+  await close();
+});
+
+test("the game is heard, and pausing ends the sound", async t => {
+  const { context, open, close } = await profile(browser, host.origin);
+  // Listen in between the player and the loudspeaker.
+  await context.addInitScript(() => {
+    if (!window.AudioNode) return;
+    const { connect } = AudioNode.prototype;
+    AudioNode.prototype.connect = function (to, ...rest) {
+      if (to instanceof AudioDestinationNode) {
+        window.ear = new AnalyserNode(this.context, { fftSize: 2048 });
+        connect.call(this, window.ear);
+      }
+      return connect.call(this, to, ...rest);
+    };
+  });
+  const page = await open("web", null);
+  await ready(page);
+  await page.locator("#builtin").click();
+  const loudest = () => page.evaluate(() => {
+    if (window.ear?.context.state !== "running" || !window.ear.context.currentTime) return -1;
+    const heard = new Float32Array(2048);
+    window.ear.getFloatTimeDomainData(heard);
+    return heard.reduce((most, x) => Math.max(most, Math.abs(x)), 0);
+  });
+  const wait = async good => {
+    let now;
+    for (let i = 0; i < 100 && !good(now = await loudest()); i++) await page.waitForTimeout(50);
+    return now;
+  };
+  if (await wait(level => level >= 0) < 0) t.skip("this browser has no sound here");
+  else {
+    await page.locator("#screen").focus();
+    await page.keyboard.press("Enter", { delay: 100 });
+    assert.ok(await wait(level => level > .01) > .01, "nothing to hear");
+    await page.keyboard.press("p");
+    assert.ok(await wait(level => level < 1e-4) < 1e-4, "still sounding while paused");
+    await page.keyboard.press("p");
+    assert.ok(await wait(level => level > .01) > .01, "no sound after the pause");
+  }
+  await close();
+});
+
+test("the games of a page don't mix", async () => {
+  const { open, close } = await profile(browser, host.origin);
+  const page = await open("web", makeGame(1));
+  await page.keyboard.press("F5");
+  await says(page, "state-note", "State saved");
+  // Asked for together: the state of game 1 must not turn up in game 2.
+  await page.setInputFiles("#file", makeGame(2));
+  await page.keyboard.press("F8");
+  await page.waitForFunction(() => document.querySelector("#rom-name").textContent === "Game 2.nes" &&
+    document.querySelector("#state").dataset.mode === "playing");
+  await page.keyboard.press("F8");
+  await says(page, "state-note", "No state saved for this ROM");
+  await close();
+});

@@ -1,0 +1,8 @@
+{
+  "name": "claude-nes-web-e2e",
+  "description": "Browser tests of the built web player. The player itself needs no packages.",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test --test-concurrency=1" },
+  "devDependencies": { "playwright": "1.66.1" }
+}

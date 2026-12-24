@@ -55,6 +55,18 @@ node --test web/tests/*.test.js
 
 `web/tests/browser.js` stands in for IndexedDB, localStorage and pages that are closed in the middle of a write.
 
+The tests in `web/e2e/` play the two built players in a real browser: starting, saving, two pages with one game, a page of v0.4.0 next to this one, leaving the page right after a change, imports, failing storage, a phone-size screen and the single file from disk. They need [Playwright](https://playwright.dev), the only package here, and only for these tests. They bring their own tiny game.
+
+```sh
+node scripts/build-web.mjs
+cd web/e2e
+npm ci
+npx playwright install chromium
+npm test
+```
+
+`BROWSER=firefox` or `BROWSER=webkit` runs them in those browsers (install them the same way), `BROWSER=msedge` or `chrome` in the installed one. `web/e2e/v0.4.0/` is the page and script of that release as built from its tag; the other files it needs come from today’s build.
+
 After building, run the Wasm smoke test in the workspace with the test ROMs present.
 
 ```sh

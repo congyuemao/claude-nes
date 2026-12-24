@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101211">
+  <title>claude-nes player</title>
+  <meta name="claude:search" content="A browser NES (Famicom) emulator: open or drop a .nes, .fds or .zip game file and play it with the keyboard, a gamepad or on-screen touch buttons. Dark console-style page with a large pixel-perfect game screen, pause, reset, fullscreen and volume controls. Cycle-accurate emulator core written in Rust and compiled to WebAssembly; also known as a red-and-white machine or 红白机 emulator.">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="mast"><div class="wrap mast-inner">
+    <a class="brand" href="#player" aria-label="claude-nes player"><i class="mark" aria-hidden="true"></i>claude<span>-nes</span></a>
+    <nav aria-label="Player navigation"><a href="#player">Player <span lang="zh">播放器</span></a><a href="#controls">Controls <span lang="zh">按键</span></a></nav>
+  </div></header>
+
+  <main class="wrap" id="player">
+    <div class="headline"><h1>Cartridge player<span lang="zh">卡带播放器</span></h1>
+      <span class="state" id="state" role="status">Starting (启动中)</span>
+    </div>
+    <div class="console">
+      <section class="monitor" aria-label="NES display (游戏画面)" id="monitor">
+        <div class="monitor-top"><span><i class="display-icon" aria-hidden="true"></i> DISPLAY <span lang="zh">显示</span></span><span id="resolution">256 × 240</span></div>
+        <div class="glass" id="glass">
+          <canvas id="screen" width="256" height="240" tabindex="0" aria-label="Game screen (游戏画面)"></canvas>
+          <div class="idle" id="idle">
+            <canvas width="64" height="54" id="cartridge-art" aria-hidden="true"></canvas>
+            <h2>Insert a cartridge</h2><p lang="zh">载入游戏卡带</p>
+            <button id="builtin" class="builtin" disabled>▶ Play <b>Star Basket</b><span lang="zh">试玩原创游戏《接星星》</span></button>
+            <button id="drop-hint" disabled>Drop a .nes, .fds or .zip here <span lang="zh">(拖入文件)</span></button>
+          </div>
+        </div>
+        <div class="statusline"><span id="rom-name" title="Cartridge (卡带)">No cartridge (无卡带)</span>
+          <span id="mapper">Mapper —</span><span id="fps">— FPS</span></div>
+        <section class="touch" id="touch" aria-label="Touch controller (触屏手柄)" hidden>
+          <div class="dpad" id="dpad" role="group" aria-label="D-pad: slide to change direction, corners for diagonals (方向键：可滑动，四角为斜方向)"><i class="arm up" data-bit="16">▲</i><i class="arm left" data-bit="64">◀</i><i class="hub"></i><i class="arm right" data-bit="128">▶</i><i class="arm down" data-bit="32">▼</i></div>
+          <div class="touch-system"><button data-bit="4">Select <small>选择</small></button><button data-bit="8">Start <small>开始</small></button></div>
+          <div class="ab" id="ab" role="group" aria-label="B and A: press between them for both (B 和 A：按中间同时按下)"><i class="face" data-bit="2">B</i><i class="face" data-bit="1">A</i></div>
+        </section>
+      </section>
+      <aside class="panel" aria-label="Player settings (设置)">
+        <section><h2>Console <small lang="zh">控制台</small></h2>
+          <input id="file" type="file" accept=".nes,.fds,.zip" hidden>
+          <input id="bios-file" type="file" accept=".rom,.bin" hidden>
+          <button id="open" class="primary" disabled><i class="open-icon" aria-hidden="true">↥</i>Open ROM <span lang="zh">(打开游戏)</span></button>
+          <button id="builtin-side" class="wide" disabled>★ Star Basket <span lang="zh">(接星星)</span></button>
+          <div class="transport"><button id="pause" disabled><b aria-hidden="true">Ⅱ</b><span>Pause (暂停)</span></button>
+            <button id="reset" disabled><b aria-hidden="true">↺</b>Reset (重置)</button></div>
+          <div class="transport"><button id="save-state" title="F5" disabled>Save state (存档)</button>
+            <button id="load-state" title="F8" disabled>Load state (读档)</button></div>
+          <button id="disk" class="wide" hidden title="Famicom Disk System: turn the disk over (sides also change automatically)">Disk <span id="disk-side">1A</span> · Flip <span lang="zh">(换面)</span></button>
+          <p id="state-note" class="note" role="status" aria-atomic="true"></p>
+          <p id="save-note" class="note" role="status" aria-atomic="true"></p>
+        </section>
+        <section class="input-panel"><h2>Input <small lang="zh">输入</small></h2>
+          <label for="port2">Port 2 <small lang="zh">(端口 2)</small></label>
+          <select id="port2">
+            <option value="0">Controller (手柄)</option>
+            <option value="1">Zapper (光枪)</option>
+            <option value="2">Arkanoid paddle (旋钮)</option>
+          </select>
+        </section>
+        <section><h2>Display <small lang="zh">显示</small></h2>
+          <label class="row" for="ntsc"><span>NTSC filter <small lang="zh">(CRT 滤镜)</small></span><input type="checkbox" class="switch" id="ntsc"></label>
+          <label class="row" for="aspect"><span>8:7 pixels <small lang="zh">(像素比)</small></span><input type="checkbox" class="switch" id="aspect"></label>
+          <button id="full" class="row flat"><span>Fullscreen <small lang="zh">(全屏)</small></span><b aria-hidden="true">⛶</b></button>
+        </section>
+        <section><h2>Audio <small lang="zh">声音</small></h2>
+          <div class="row"><label for="volume">Volume <small lang="zh">(音量)</small></label><output id="level" for="volume">70%</output></div>
+          <input id="volume" type="range" min="0" max="100" value="70" aria-label="Volume (音量)">
+          <label class="row mute" for="mute"><span>Mute <small lang="zh">(静音)</small></span><input type="checkbox" class="switch" id="mute"></label>
+          <p id="audio-note" class="note" role="status" hidden></p>
+        </section>
+      </aside>
+    </div>
+
+    <div id="bios-prompt" class="notice" role="alert" hidden><div><strong>Famicom Disk System game <span lang="zh">(磁碟机游戏)</span></strong>
+      <p>It needs the disk system's BIOS, a file usually named <code>disksys.rom</code> (8 KB). Choose it once; it stays in this browser and is never uploaded.
+      <span lang="zh">需要磁碟机的 BIOS 文件（通常叫 disksys.rom，8 KB）。选择一次即可，只保存在本浏览器里，不会上传。</span></p></div>
+      <button id="bios-pick" class="wide">Choose BIOS <span lang="zh">(选择 BIOS)</span></button></div>
+    <div id="error" class="notice" role="alert" hidden><div><strong id="error-title"></strong><p id="error-text"></p></div><button id="dismiss" aria-label="Dismiss (关闭)">×</button></div>
+
+    <section id="saves" class="guide transfer" aria-labelledby="saves-title"><h2 id="saves-title">Take your save with you <small lang="zh">存档带着走</small></h2>
+      <input id="save-file" type="file" accept=".sav,.srm,.state,.state1,.state2,.state3,.state4" hidden>
+      <div class="transfer-buttons">
+        <button id="export-state" disabled title="This very moment, as a .state1 file">Export this moment <span lang="zh">(导出当前进度)</span></button>
+        <button id="export-battery" title="What the game itself saved, as a .sav file" hidden>Export in-game save <span lang="zh">(导出游戏内存档)</span></button>
+        <button id="import-save" aria-describedby="save-help">Import a save <span lang="zh">(导入存档)</span></button>
+      </div>
+      <p id="transfer-note" class="note" role="status" aria-atomic="true"></p>
+      <p id="save-help">Put the exported file next to the game file, and the <a href="https://github.com/congyuemao/claude-nes/releases" target="_blank" rel="noopener noreferrer">desktop player</a> carries on from there (F8 loads a .state1). Drop a save from the desktop player on this page to bring it back.</p>
+      <p lang="zh">把导出的文件放到游戏文件旁边，<a href="https://github.com/congyuemao/claude-nes/releases" target="_blank" rel="noopener noreferrer">桌面版</a>就能接着玩（.state1 按 F8 读取）。把桌面版的存档拖进本页，就能带回来。</p>
+    </section>
+
+    <section id="controls" class="guide"><h2>Input guide <small lang="zh">按键指南</small></h2>
+      <dl><div><dt>Move <small>(移动)</small></dt><dd><kbd>↑↓←→</kbd> / <kbd>WASD</kbd></dd></div>
+        <div><dt>A / B</dt><dd><kbd>X</kbd> <kbd>Z</kbd> / <kbd>K</kbd> <kbd>J</kbd></dd></div>
+        <div><dt>Start / Select <small>(开始 / 选择)</small></dt><dd><kbd>Enter</kbd> / <kbd>Shift</kbd></dd></div>
+        <div><dt>Pause / Reset <small>(暂停 / 重置)</small></dt><dd><kbd>P</kbd> / <kbd>Ctrl</kbd> + <kbd>R</kbd></dd></div>
+        <div><dt>Save / Load <small>(存档 / 读档)</small></dt><dd><kbd>F5</kbd> / <kbd>F8</kbd></dd></div>
+        <div><dt>Fast-forward <small>(快进)</small></dt><dd>Hold <kbd>Tab</kbd></dd></div></dl>
+      <p>Standard gamepads <span lang="zh">(标准手柄)</span><span class="guide-rule"></span>1–2 players <span lang="zh">(玩家)</span></p>
+    </section>
+  </main>
+  <footer class="wrap"><a href="https://github.com/congyuemao/claude-nes" target="_blank" rel="noopener noreferrer">claude-nes — cycle-accurate NES emulator written by Claude (AI)<span aria-hidden="true"> ↗</span></a> · <a href="https://github.com/congyuemao/claude-nes/releases/tag/v0.4.0" target="_blank" rel="noopener noreferrer" id="version">v0.4.0</a></footer>
+  <dialog id="question" class="question" aria-labelledby="question-text"><form method="dialog">
+    <p id="question-text"></p><p id="question-text-zh" lang="zh"></p>
+    <div><button id="question-no" value="no">Cancel <span lang="zh">(取消)</span></button><button id="question-yes" value="yes"></button></div></form></dialog>
+  <div class="drop-cover" id="drop-cover" hidden>Drop game or save <small lang="zh">(拖入游戏或存档)</small></div>
+  <script type="text/plain" id="speaker-worklet">
+// AudioWorklet ring-buffer speaker for claude-nes. The worklet owns its ring:
+// prime about 55 ms before playback, keep at most 75 ms, and discard the oldest
+// samples if a catch-up burst overfills it. scripts/build-web.mjs also embeds
+// this file in the page, for players that cannot load it by URL.
+class Speaker extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ring = new Float32Array(Math.ceil(sampleRate * .075));
+    this.prime = Math.ceil(sampleRate * .055);
+    this.clear();
+    this.port.onmessage = ({ data }) => {
+      if (data === "flush") { this.clear(); return; }
+      const src = data.subarray(Math.max(0, data.length - this.ring.length));
+      const tail = Math.min(src.length, this.ring.length - this.write);
+      this.ring.set(src.subarray(0, tail), this.write);
+      this.ring.set(src.subarray(tail), 0);
+      this.write = (this.write + src.length) % this.ring.length;
+      this.count = Math.min(this.ring.length, this.count + src.length);
+    };
+  }
+  clear() { this.write = 0; this.count = 0; this.primed = false; }
+  process(_, outputs) {
+    const out = outputs[0][0];
+    if (!out) return true;
+    out.fill(0);
+    if (this.count >= this.prime) this.primed = true;
+    if (!this.primed) return true;
+    const n = Math.min(this.count, out.length);
+    const start = (this.write - this.count + this.ring.length) % this.ring.length;
+    const tail = Math.min(n, this.ring.length - start);
+    out.set(this.ring.subarray(start, start + tail));
+    out.set(this.ring.subarray(0, n - tail), tail);
+    this.count -= n;
+    if (n < out.length) this.primed = false;
+    return true;
+  }
+}
+registerProcessor("nes-speaker", Speaker);
+</script>
+<script src="app.js" defer></script>
+</body>
+</html>
