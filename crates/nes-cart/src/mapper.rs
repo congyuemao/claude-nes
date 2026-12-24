@@ -184,17 +184,7 @@ pub trait Mapper: Send {
 
     /// Accepts either just the battery-backed bank or a legacy save of all PRG RAM.
     fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
-        let b = self.base_mut();
-        if !b.battery || b.prg_ram.is_empty() || data.is_empty() {
-            return BatteryFit::Refused;
-        }
-        let fits = b.battery_offset + b.battery_len <= b.prg_ram.len();
-        let ram = if b.battery_len > 0 && fits && data.len() != b.prg_ram.len() {
-            &mut b.prg_ram[b.battery_offset..b.battery_offset + b.battery_len]
-        } else {
-            &mut b.prg_ram[..]
-        };
-        copy_battery(ram, data)
+        copy_battery_range(self.base_mut(), data)
     }
 
     /// Famicom Disk System sides in the drive's disk (0 for cartridges).
@@ -227,6 +217,20 @@ pub trait Mapper: Send {
     fn save_state(&self) -> Vec<u8>;
     /// Restore atomically, retaining the cartridge's ROM and board wiring.
     fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
+}
+
+/// `Mapper::load_battery_ram` for boards without special cases.
+pub(crate) fn copy_battery_range(b: &mut CartBase, data: &[u8]) -> BatteryFit {
+    if !b.battery || b.prg_ram.is_empty() || data.is_empty() {
+        return BatteryFit::Refused;
+    }
+    let fits = b.battery_offset + b.battery_len <= b.prg_ram.len();
+    let ram = if b.battery_len > 0 && fits && data.len() != b.prg_ram.len() {
+        &mut b.prg_ram[b.battery_offset..b.battery_offset + b.battery_len]
+    } else {
+        &mut b.prg_ram[..]
+    };
+    copy_battery(ram, data)
 }
 
 /// Copy the common part of a battery file into `ram`.

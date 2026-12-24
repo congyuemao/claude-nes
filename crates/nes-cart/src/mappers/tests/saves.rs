@@ -1,0 +1,132 @@
+//! What a game saves must reach the save file, whatever its header says.
+use super::*;
+use crate::BatteryFit;
+
+/// An iNES 1.0 image, which has nothing but the battery bit to say about saves.
+fn ines1(mapper: u16, prg: u8, chr: u8, battery: bool) -> Vec<u8> {
+    let mut bytes = image(mapper, 0, prg, chr);
+    bytes[6] |= u8::from(battery) << 1;
+    bytes[7] &= 0xf0;
+    bytes[8..16].fill(0);
+    bytes
+}
+
+/// The board for `bytes` as if it were the game with this checksum.
+fn known(bytes: &[u8], crc32: u32) -> Box<dyn Mapper> {
+    let mut info = parse(bytes).unwrap();
+    info.crc32 = crc32;
+    crate::db::apply(&mut info, crc32);
+    create(&info).unwrap()
+}
+
+fn saved_len(m: &dyn Mapper) -> Option<usize> {
+    m.battery_ram().map(<[u8]>::len)
+}
+
+#[test]
+fn games_whose_dump_lacks_the_battery_bit_are_known() {
+    let m = known(&ines1(1, 32, 0, false), 0x2dd7_1acb); // Dragon Quest IV
+    assert_eq!(saved_len(&*m), Some(0x2000));
+    let m = known(&ines1(4, 16, 16, false), 0x6755_5417); // Gachapon Senshi 4
+    assert_eq!(saved_len(&*m), Some(0x2000));
+    let m = known(&ines1(80, 8, 16, false), 0x10b0_f8b0); // Taito Grand Prix
+    assert_eq!(saved_len(&*m), Some(128));
+    let mut m = known(&ines1(19, 8, 16, false), 0x0c17_92da); // Famista '90
+    m.cpu_write(0xf800, 0x05);
+    m.cpu_write(0x4800, 0x77);
+    assert_eq!(m.battery_ram().unwrap().iter().filter(|&&b| b == 0x77).count(), 1);
+    // Anything else keeps what its header says.
+    let m = known(&ines1(1, 32, 0, false), 0x2dd7_1acc);
+    assert_eq!(saved_len(&*m), None);
+}
+
+/// Some MMC1A games write the bit that switches the MMC1B's RAM off. A
+/// battery we only know from the list says nothing about the chip.
+#[test]
+fn a_battery_from_the_list_does_not_bring_the_mmc1b_ram_switch() {
+    let mut m = known(&ines1(1, 8, 1, false), 0x9e35_6267); // Morita Kazuro no Shougi, first MMC1
+    write_mmc1(&mut *m, 0xe000, 0x10);
+    m.cpu_write(0x6000, 0x5a);
+    assert_eq!(m.cpu_read(0x6000, 0), 0x5a);
+    let mut m = known(&ines1(1, 8, 1, true), 0);
+    write_mmc1(&mut *m, 0xe000, 0x10);
+    assert_eq!(m.cpu_read(0x6000, 0xee), 0xee);
+}
+
+/// Koei's strategy games on SOROM work in one RAM chip and save in the other.
+#[test]
+fn sorom_games_with_an_old_header_keep_work_and_save_ram_apart() {
+    let bytes = ines1(1, 16, 0, true);
+    let mut m = known(&bytes, 0x2225_c20f); // Genghis Khan
+    write_mmc1(&mut *m, 0xa000, 8);
+    m.cpu_write(0x6000, 0x11); // the save
+    write_mmc1(&mut *m, 0xa000, 0);
+    m.cpu_write(0x6000, 0x22); // the game goes on
+    assert_eq!((saved_len(&*m), m.battery_ram().unwrap()[0]), (Some(0x2000), 0x11));
+    write_mmc1(&mut *m, 0xa000, 8);
+    assert_eq!(m.cpu_read(0x6000, 0), 0x11);
+}
+
+/// SZROM has CHR ROM on the lower CHR lines and its RAM bank on the highest.
+#[test]
+fn szrom_selects_its_ram_with_bit_four() {
+    let mut nes2 = image(1, 0, 8, 2);
+    nes2[6] |= 2;
+    nes2[10] = 0x77;
+    for mut m in [known(&ines1(1, 8, 2, true), 0x6377_cb75), create(&parse(&nes2).unwrap()).unwrap()] {
+        write_mmc1(&mut *m, 0xa000, 0x10);
+        m.cpu_write(0x6000, 0x11);
+        write_mmc1(&mut *m, 0xa000, 0x02);
+        m.cpu_write(0x6000, 0x22);
+        write_mmc1(&mut *m, 0xa000, 0x08); // CHR ROM only
+        assert_eq!(m.cpu_read(0x6000, 0), 0x22);
+        assert_eq!(m.battery_ram().unwrap()[0], 0x11);
+    }
+}
+
+/// Up to v0.4.0 these games had one bank, seen through every bank number.
+#[test]
+fn games_with_more_ram_than_before_accept_old_saves_and_states() {
+    for (crc32, prg, chr, banks) in
+        [(0x2225_c20f, 16, 0, 2), (0x6377_cb75, 8, 2, 2), (0xc955_6b36, 32, 0, 4), (0xc3de_7c69, 16, 0, 4)]
+    {
+        let bytes = ines1(1, prg, chr, true);
+        let mut old = create(&parse(&bytes).unwrap()).unwrap();
+        write_mmc1(&mut *old, 0xe000, 3);
+        old.cpu_write(0x6000, 0x42);
+        old.cpu_write(0x7fff, 0x43);
+        let (file, state) = (old.battery_ram().unwrap().to_vec(), old.save_state());
+        assert_eq!(file.len(), 0x2000);
+
+        let bank_bits = if chr != 0 { 0x10 } else { 0x08 };
+        let seen = |m: &mut dyn Mapper| {
+            let first = [m.cpu_read(0x6000, 0), m.cpu_read(0x7fff, 0)];
+            write_mmc1(m, 0xa000, bank_bits);
+            assert_eq!([m.cpu_read(0x6000, 0), m.cpu_read(0x7fff, 0)], first, "{crc32:08x}");
+            write_mmc1(m, 0xa000, 0);
+            first
+        };
+        let mut m = known(&bytes, crc32);
+        m.load_state(&state).unwrap();
+        assert_eq!(m.base().prg_ram.len(), banks * 0x2000);
+        assert_eq!(m.cpu_read(0x8000, 0), old.cpu_read(0x8000, 0));
+        assert_eq!(seen(&mut *m), [0x42, 0x43]);
+
+        // The battery file: mirrored if it stands for all banks, and just the
+        // battery's chip on the boards with two.
+        let mut m = known(&bytes, crc32);
+        let fit = m.load_battery_ram(&file);
+        assert_eq!(fit, if banks == 4 { BatteryFit::Partial } else { BatteryFit::Exact });
+        assert_eq!(m.battery_ram().unwrap()[..0x2000], file);
+        if banks == 4 {
+            assert_eq!(seen(&mut *m), [0x42, 0x43]);
+        }
+        // Its own files fit exactly.
+        let file = m.battery_ram().unwrap().to_vec();
+        assert_eq!(m.load_battery_ram(&file), BatteryFit::Exact);
+        let state = m.save_state();
+        m.load_state(&state).unwrap();
+        assert!(m.save_state() == state);
+    }
+}
+

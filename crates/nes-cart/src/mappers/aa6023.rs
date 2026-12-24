@@ -556,7 +556,7 @@ mod tests {
                     let mut line = expected.get(&(register, bit)).copied().unwrap_or(0);
                     if submapper / 2 == 3 {
                         // 16 MiB per chip: A24 does not exist, D is the chip.
-                        line = line % 0x800 | if (register, bit) == (0, 3) { 0x800 } else { 0 };
+                        line = (line % 0x800) | if (register, bit) == (0, 3) { 0x800 } else { 0 };
                     }
                     let banks = [line, line | 1, line | 0x0E, line | 0x0F];
                     assert_eq!(m.prg_banks(), banks, "submapper {submapper} $xxx{register} bit {bit}");

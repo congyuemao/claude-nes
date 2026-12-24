@@ -85,6 +85,7 @@ pub struct RomInfo {
 }
 
 const ASSUMED_PRG_NVRAM: &str = "battery flag set but no PRG NVRAM size; assuming 8 KiB";
+pub(crate) const BATTERY_NOT_IN_HEADER: &str = "the header does not mention the battery";
 
 impl RomInfo {
     /// Total PRG RAM (volatile + battery) a mapper should allocate.
@@ -99,6 +100,10 @@ impl RomInfo {
         } else {
             self.total_prg_ram()
         }
+    }
+    /// The file itself says that there is a battery, not only our database.
+    pub(crate) fn header_names_battery(&self) -> bool {
+        self.battery && !self.warnings.iter().any(|warning| warning == BATTERY_NOT_IN_HEADER)
     }
     pub fn total_chr_ram(&self) -> usize {
         self.chr_ram_size + self.chr_nvram_size

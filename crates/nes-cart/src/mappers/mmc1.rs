@@ -53,8 +53,8 @@ pub(super) struct Mmc1 {
     /// The MMC1B's `$E000` bit 4 switches PRG RAM off, to protect battery
     /// saves; the earlier MMC1A has no such switch, and some of its games
     /// write the bit set. iNES 1.0 cannot name the revision, so there the
-    /// switch is honoured only on boards with a battery, unless they are known
-    /// to have an MMC1A.
+    /// switch is honoured only if the header mentions a battery, unless the
+    /// board is known to have an MMC1A.
     #[serde(skip)]
     ram_switch: bool,
 }
@@ -84,7 +84,7 @@ impl Mmc1 {
             chr_controls_cpu,
             snrom,
             event: event.then(EventTimer::default),
-            ram_switch: (info.nes2 || info.battery) && !crate::db::is_mmc1a(info),
+            ram_switch: (info.nes2 || info.header_names_battery()) && !crate::db::is_mmc1a(info),
         };
         board.sync();
         board
@@ -121,6 +121,8 @@ impl Mmc1 {
         }
         let ram_bank = if self.base.prg_ram.len() > 0x4000 {
             (pins >> 2) & 3 // SXROM
+        } else if !self.base.chr_is_ram && self.base.chr.len() > 0x2000 {
+            (pins >> 4) & 1 // SZROM: the lines below select CHR ROM
         } else {
             (pins >> 3) & 1 // SOROM
         };
@@ -137,8 +139,13 @@ impl Mmc1 {
         self.chr_controls_cpu && (self.event.is_some() || self.control & 0x10 != 0 && upper_lines_differ)
     }
 
-    fn keep_wiring(&mut self, live: &mut Self) -> Result<(), String> {
+    fn keep_wiring(&mut self, live: &Self) -> Result<(), String> {
+        if self.event.is_some() != live.event.is_some() {
+            return Err("NES-EVENT timer configuration differs".into());
+        }
         self.ram_switch = live.ram_switch;
+        self.chr_controls_cpu = live.chr_controls_cpu;
+        self.snrom = live.snrom;
         Ok(())
     }
 
@@ -173,7 +180,38 @@ impl Mmc1 {
 }
 
 impl Mapper for Mmc1 {
-    crate::mapper::impl_mapper_state!(keep_wiring);
+    fn save_state(&self) -> Vec<u8> {
+        crate::mapper::encode(self, &self.base)
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        let (mut saved, chr_ram): (Self, _) = crate::mapper::decode(data)?;
+        // Players up to v0.4.0 gave SOROM, SZROM and SXROM games one bank of
+        // RAM, which then answered in place of every other.
+        let one_bank = saved.base.prg_ram.len() == 0x2000 && self.base.prg_ram.len() > 0x2000;
+        if one_bank {
+            saved.base.prg_ram = saved.base.prg_ram.repeat(self.base.prg_ram.len() / 0x2000);
+        }
+        saved.base.check_memory(&self.base, &chr_ram)?;
+        saved.keep_wiring(self)?;
+        saved.base.attach_memory(&mut self.base, chr_ram);
+        *self = saved;
+        if one_bank {
+            self.sync_cpu();
+        }
+        Ok(())
+    }
+
+    /// A save of 8 KiB for SXROM's 32 comes from a player that mirrored one
+    /// bank (see `load_state`). It must look the same through all of them.
+    fn load_battery_ram(&mut self, data: &[u8]) -> crate::BatteryFit {
+        let base = &mut self.base;
+        if base.battery && base.battery_len == 0x8000 && base.prg_ram.len() == 0x8000 && data.len() == 0x2000 {
+            base.prg_ram.copy_from_slice(&data.repeat(4));
+            return crate::BatteryFit::Partial;
+        }
+        crate::mapper::copy_battery_range(base, data)
+    }
 
     fn base(&self) -> &CartBase {
         &self.base

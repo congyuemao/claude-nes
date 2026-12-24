@@ -18,9 +18,14 @@ pub struct Fix {
     /// The console it was made for. iNES 1.0 cannot name the PAL Famicom clones ("Dendy")
     /// at all, and its PAL bit is hardly ever set.
     pub timing: Option<Timing>,
-    /// Battery-backed PRG RAM size in bytes, which iNES 1.0 cannot express below 8 KiB.
-    pub prg_nvram: Option<usize>,
+    /// Plain and battery-backed PRG RAM in bytes. iNES 1.0 has one size for both, in units
+    /// of 8 KiB, and hardly any dump fills it in.
+    pub prg_ram: Option<(usize, usize)>,
     pub note: &'static str,
+}
+
+const fn mmc1_ram(crc32: u32, plain: usize, battery: usize, note: &'static str) -> Fix {
+    Fix { crc32, mapper: None, submapper: None, timing: None, prg_ram: Some((plain, battery)), note }
 }
 
 pub const FIXES: &[Fix] = &[
@@ -31,7 +36,7 @@ pub const FIXES: &[Fix] = &[
         mapper: None,
         submapper: Some(4),
         timing: None,
-        prg_nvram: None,
+        prg_ram: None,
         note: "mmc3_irq_tests/5.MMC3_rev_A.nes: MMC3A (old IRQ behaviour)",
     },
     Fix {
@@ -39,7 +44,7 @@ pub const FIXES: &[Fix] = &[
         mapper: None,
         submapper: Some(4),
         timing: None,
-        prg_nvram: None,
+        prg_ram: None,
         note: "mmc3_test_2/6-MMC3_alt.nes: MMC3A (old IRQ behaviour)",
     },
     Fix {
@@ -47,7 +52,7 @@ pub const FIXES: &[Fix] = &[
         mapper: None,
         submapper: Some(1),
         timing: None,
-        prg_nvram: None,
+        prg_ram: None,
         note: "mmc3_test/6-MMC6.nes: MMC6",
     },
     // Family Circuit '91 (J) [!]: dumps carry an iNES header for mapper 19 (Namco 163), but
@@ -61,9 +66,27 @@ pub const FIXES: &[Fix] = &[
         mapper: Some(210),
         submapper: Some(1),
         timing: None,
-        prg_nvram: Some(0x800),
+        prg_ram: Some((0, 0x800)),
         note: "Family Circuit '91: Namco 175 with 2 KiB battery WRAM",
     },
+    // MMC1 boards with more than 8 KiB of RAM: SOROM and SZROM have a plain and a
+    // battery-backed chip, SXROM 32 KiB with a battery. The games work in one bank and keep
+    // their saves in another. With a single 8 KiB bank both are the same memory, so playing on
+    // after saving spoils the save. Sizes: MesenNesDB.txt and FCEUX's mmc1.cpp, which agree.
+    mmc1_ram(0x2225_C20F, 0x2000, 0x2000, "Genghis Khan (U): SOROM"),
+    mmc1_ram(0xFB69_743A, 0x2000, 0x2000, "Aoki Ookami to Shiroki Mejika - Genghis Khan (J): SOROM"),
+    mmc1_ram(0x4642_DDA6, 0x2000, 0x2000, "Nobunaga's Ambition (U): SOROM"),
+    mmc1_ram(0x3F7A_D415, 0x2000, 0x2000, "Nobunaga no Yabou - Zenkokuban (J) (PRG0): SOROM"),
+    mmc1_ram(0x2B11_E0B0, 0x2000, 0x2000, "Nobunaga no Yabou - Zenkokuban (J) (PRG1): SOROM"),
+    mmc1_ram(0xC618_2024, 0x2000, 0x2000, "Romance of the Three Kingdoms (U): SOROM"),
+    mmc1_ram(0xABBF_7217, 0x2000, 0x2000, "Sangokushi (J) (PRG0): SOROM"),
+    mmc1_ram(0xCCF3_5C02, 0x2000, 0x2000, "Sangokushi (J) (PRG1): SOROM"),
+    mmc1_ram(0xB874_7ABF, 0, 0x8000, "Best Play Pro Yakyuu Special (J) (PRG0): SXROM"),
+    mmc1_ram(0xC3DE_7C69, 0, 0x8000, "Best Play Pro Yakyuu Special (J) (PRG1): SXROM"),
+    mmc1_ram(0xC955_6B36, 0, 0x8000, "Final Fantasy I & II (J): SXROM"),
+    // Only in MesenNesDB.txt. The first is the one known SZROM game (NESdev wiki "SxROM").
+    mmc1_ram(0x6377_CB75, 0x2000, 0x2000, "A Ressha de Ikou (J): SZROM"),
+    mmc1_ram(0xD1E5_0064, 0, 0x8000, "Dezaemon (J): 32 KiB battery RAM"),
     // Two Chinese translations sold on cartridges for PAL Famicom clones, which break on an
     // NTSC console. The NES 2.0 header database (as Mesen's UI/Dependencies/MesenNesDB.txt
     // has it) lists the first for the UA6538 PPU, "Dendy", like most games of its publisher
@@ -77,7 +100,7 @@ pub const FIXES: &[Fix] = &[
         mapper: None,
         submapper: None,
         timing: Some(Timing::Dendy),
-        prg_nvram: None,
+        prg_ram: None,
         note: "Dragon Ball translation by Waixing: made for PAL Famicom clones",
     },
     // The second draws up to nine new characters in one NMI, with rendering on. That takes
@@ -88,7 +111,7 @@ pub const FIXES: &[Fix] = &[
         mapper: None,
         submapper: None,
         timing: Some(Timing::Pal),
-        prg_nvram: None,
+        prg_ram: None,
         note: "Tenchi wo Kurau II translation (mapper 198 board): made for PAL timing",
     },
 ];
@@ -138,6 +161,22 @@ const BATTERY: [u32; 305] = [
     0xF053_AC5F, 0xF19A_11AF, 0xF4B7_0BFE, 0xF540_677B, 0xF5B2_AFCA, 0xF6B9_799C, 0xF714_FAE3, 0xF71E_7EDD,
     0xF760_6810, 0xF79A_75D7, 0xF7E0_7B83, 0xF885_D931, 0xFA2A_8A8B, 0xFB1C_0551, 0xFB69_743A, 0xFE34_88D1,
     0xFE36_4BE5,
+];
+
+/// Further games with a battery whose usual dump does not say so. Source: the battery column of
+/// the NES 2.0 header database, as Mesen's UI/Dependencies/MesenNesDB.txt has it. (Bandai's
+/// EEPROMs need no battery and no entry.)
+const MORE_BATTERIES: [u32; 10] = [
+    0x0973_F714, // Jangou (J)
+    0x2470_402B, // Famicom Igo Nyuumon (J)
+    0x2DD7_1ACB, // Dragon Quest IV (J) (PRG0)
+    0x7172_F3D4, // Kabushiki Doujou (J)
+    0x07D9_2C31, // RPG Jinsei Game (J)
+    0x20D5_BA91, // Guangming zhi Shen (Shining Force)
+    0x3EFF_62E4, // Dark Lord (J)
+    0x8260_5520, // Zhengjiu Shiji
+    0xA58A_8DA1, // Ushio to Tora (J)
+    0xBF7F_54B4, // Baseball Fighter (J)
 ];
 
 /// CRC32 of the cartridges with a battery and the first revision of the MMC1, the MMC1A, in
@@ -218,15 +257,15 @@ pub fn needs_ram_pattern(info: &RomInfo) -> bool {
 
 /// Apply a correction to an iNES (not NES 2.0) image if one is known. `crc32` is the
 /// checksum of the data in the file, which `info.crc32` is not if the header claims more.
-pub fn apply(info: &mut RomInfo, crc32: u32) -> Option<&'static Fix> {
+pub fn apply(info: &mut RomInfo, crc32: u32) {
     if info.nes2 {
-        return None;
+        return;
     }
-    if !info.battery && BATTERY.binary_search(&crc32).is_ok() {
+    let had_battery = info.battery;
+    if !info.battery && (BATTERY.binary_search(&crc32).is_ok() || MORE_BATTERIES.contains(&crc32)) {
         // The same RAM as before, so quick saves still fit.
         info.battery = true;
         info.prg_nvram_size = std::mem::take(&mut info.prg_ram_size);
-        info.warnings.push("battery flag missing in header; this cartridge has one".into());
     }
     if let Some(&(_, pads)) = MIRRORING.iter().find(|&&(known, _)| known == crc32) {
         if info.mirroring != pads {
@@ -234,23 +273,20 @@ pub fn apply(info: &mut RomInfo, crc32: u32) -> Option<&'static Fix> {
             info.warnings.push(format!("wrong mirroring in header; the board has it {pads:?}"));
         }
     }
-    let fix = FIXES.iter().find(|f| f.crc32 == crc32)?;
-    if let Some(m) = fix.mapper {
-        info.mapper = m;
+    if let Some(fix) = FIXES.iter().find(|f| f.crc32 == crc32) {
+        info.mapper = fix.mapper.unwrap_or(info.mapper);
+        info.submapper = fix.submapper.unwrap_or(info.submapper);
+        info.timing = fix.timing.unwrap_or(info.timing);
+        if let Some((plain, battery)) = fix.prg_ram {
+            info.battery = true;
+            info.prg_ram_size = plain;
+            info.prg_nvram_size = battery;
+        }
+        info.warnings.push(format!("header corrected from database: {}", fix.note));
     }
-    if let Some(s) = fix.submapper {
-        info.submapper = s;
+    if info.battery && !had_battery {
+        info.warnings.push(crate::rom::BATTERY_NOT_IN_HEADER.into());
     }
-    if let Some(timing) = fix.timing {
-        info.timing = timing;
-    }
-    if let Some(size) = fix.prg_nvram {
-        info.battery = true;
-        info.prg_ram_size = 0;
-        info.prg_nvram_size = size;
-    }
-    info.warnings.push(format!("header corrected from database: {}", fix.note));
-    Some(fix)
 }
 
 #[cfg(test)]

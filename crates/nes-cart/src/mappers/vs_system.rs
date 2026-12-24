@@ -306,7 +306,7 @@ mod tests {
         let mut value = 0x35u8;
         for step in 0..200u16 {
             value = value.wrapping_mul(29).wrapping_add(17);
-            let addr = 0x8000 | step * 0x137;
+            let addr = 0x8000 | (step * 0x137);
             m.cpu_write(addr, value);
             plain.cpu_write(addr, value);
             for a in [0x8000, 0xA000, 0xC000, 0xE000] {
