@@ -24,7 +24,7 @@ fn run(rom: &[u8], frames: u32, audio: bool) -> f64 {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let rom = std::fs::read(&args[1]).expect("read rom");
-    let frames = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3600);
+    let frames = args.get(2).map_or(3600, |s| s.parse().expect("number of frames"));
     let quiet = run(&rom, frames, false);
     let loud = run(&rom, frames, true);
     println!("{frames} frames: {quiet:.0} fps without audio, {loud:.0} fps with audio ({:.1}x / {:.1}x real time)", quiet / 60.0988, loud / 60.0988);

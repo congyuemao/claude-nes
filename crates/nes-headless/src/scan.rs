@@ -1,14 +1,16 @@
 //! `scan`: run every game in a folder, several at a time, and report which
 //! ones start and draw a picture. With `--shots`, also save each game's last
 //! frame for checking by eye or comparing two builds.
+//!
+//! This is a survey, not a test: the exit code says whether every game was
+//! tried, the table what happened to it.
 
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use crate::json;
 use crate::script::Script;
+use crate::{json, report};
 
 pub struct ScanOptions<'a> {
     pub frames: u32,
@@ -26,6 +28,8 @@ enum Verdict {
     CpuJam,
     Unsupported,
     BadRom,
+    /// The file itself could not be read, so nothing is known about the game.
+    Unreadable,
 }
 
 impl Verdict {
@@ -36,6 +40,7 @@ impl Verdict {
             Verdict::CpuJam => "cpu-jam",
             Verdict::Unsupported => "unsupported",
             Verdict::BadRom => "bad-rom",
+            Verdict::Unreadable => "unreadable",
         }
     }
 }
@@ -48,32 +53,47 @@ struct ScanRow {
     detail: String,
 }
 
-pub fn run(dir: &Path, opts: &ScanOptions) -> ExitCode {
+pub fn run(dir: &Path, opts: &ScanOptions) -> Result<(), String> {
+    let [json_out] = report::prepare([opts.json], &[])?;
     let mut files = Vec::new();
-    collect_games(dir, &mut files);
+    let mut problems = Vec::new();
+    collect_games(dir, &mut files, &mut problems);
     files.sort();
-    if let Some(d) = opts.shots {
-        let _ = std::fs::create_dir_all(d);
+    if files.is_empty() {
+        problems.push(format!("{}: no game found", dir.display()));
+        return Err(problems.join("\n"));
     }
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len().max(1));
+    if let Some(d) = opts.shots {
+        empty_shots_folder(Path::new(d))?;
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len());
     let next = AtomicUsize::new(0);
+    let failed_shots = Mutex::new(Vec::new());
     let rows: Vec<Mutex<Option<ScanRow>>> = files.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(file) = files.get(i) else { break };
-                *rows[i].lock().unwrap() = Some(scan_one(dir, file, i, opts));
+                let (row, nes) = scan_one(dir, file, opts);
+                if let (Some(d), Some(nes)) = (opts.shots, &nes) {
+                    let path = Path::new(d).join(format!("{i:03}.png"));
+                    if let Err(e) = std::fs::write(&path, crate::png::picture(nes, false)) {
+                        failed_shots.lock().unwrap().push(format!("{}: can't be written: {e}", path.display()));
+                    }
+                }
+                *rows[i].lock().unwrap() = Some(row);
             });
         }
     });
+    let rows: Vec<ScanRow> = rows.into_iter().filter_map(|row| row.into_inner().unwrap()).collect();
     let mut lines = Vec::new();
-    let mut tally = [0usize; 5];
-    for (i, row) in rows.into_iter().enumerate() {
-        let Some(r) = row.into_inner().unwrap() else { continue };
-        tally[r.verdict as usize] += 1;
+    for (i, r) in rows.iter().enumerate() {
         let verdict = r.verdict.as_str();
         println!("{i:03} {verdict:<12} mapper={:<4} {}  {}", r.mapper, r.name, r.detail);
+        if r.verdict == Verdict::Unreadable {
+            problems.push(format!("{}: {}", r.name, r.detail));
+        }
         lines.push(format!(
             "    {{\"index\": {i}, \"rom\": \"{}\", \"mapper\": {}, \"verdict\": \"{verdict}\", \"detail\": \"{}\"}}",
             json::escape(&r.name),
@@ -81,24 +101,65 @@ pub fn run(dir: &Path, opts: &ScanOptions) -> ExitCode {
             json::escape(&r.detail)
         ));
     }
-    let (ok, unsupported, bad) =
-        (tally[Verdict::Runs as usize], tally[Verdict::Unsupported as usize], tally[Verdict::BadRom as usize]);
+    let count = |v: Verdict| rows.iter().filter(|r| r.verdict == v).count();
+    let (ok, unsupported, bad) = (count(Verdict::Runs), count(Verdict::Unsupported), count(Verdict::BadRom));
     println!(
         "\n{} ROMs: {ok} run, {unsupported} unsupported mapper, {bad} bad image, {} other problems",
         files.len(),
         files.len() - ok - unsupported - bad
     );
-    if let Some(j) = opts.json {
-        let _ = std::fs::write(j, format!("{{\n  \"roms\": [\n{}\n  ]\n}}\n", lines.join(",\n")));
+    problems.append(&mut failed_shots.into_inner().unwrap());
+    let problem_list: Vec<String> = problems.iter().map(|p| format!("\"{}\"", json::escape(p))).collect();
+    report::write(json_out, || {
+        format!(
+            "{{\n  \"tool\": \"nes-headless\",\n  \"version\": \"{}\",\n  \"frames\": {},\n  \"problems\": [{}],\n  \"roms\": [\n{}\n  ]\n}}\n",
+            env!("CARGO_PKG_VERSION"),
+            opts.frames,
+            problem_list.join(", "),
+            lines.join(",\n")
+        )
+        .into_bytes()
+    })?;
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
     }
-    ExitCode::SUCCESS
 }
 
-fn scan_one(dir: &Path, file: &Path, index: usize, opts: &ScanOptions) -> ScanRow {
+/// Written into a `--shots` folder, so that a later scan knows the numbered
+/// pictures in it are its own to remove.
+const SHOTS_NOTE: &str = "scan.txt";
+
+/// Make the folder ready: pictures of an earlier scan would pass for those of
+/// this one, but numbered pictures from anywhere else are not ours to delete.
+fn empty_shots_folder(dir: &Path) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: can't be used for pictures: {e}", dir.display());
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let mut old = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let numbered = stem.len() >= 3 && stem.bytes().all(|b| b.is_ascii_digit());
+        if numbered && path.extension().is_some_and(|x| x == "png") {
+            old.push(path);
+        }
+    }
+    let note = dir.join(SHOTS_NOTE);
+    if !old.is_empty() && !note.exists() {
+        return Err(format!("{}: has numbered pictures that are not from a scan; use another folder", dir.display()));
+    }
+    for path in old {
+        std::fs::remove_file(&path).map_err(|e| format!("{}: can't be removed: {e}", path.display()))?;
+    }
+    std::fs::write(note, "nes-headless scan writes its pictures here and removes them on the next scan.\n").map_err(failed)
+}
+
+fn scan_one(dir: &Path, file: &Path, opts: &ScanOptions) -> (ScanRow, Option<nes_core::Nes>) {
     let name = file.strip_prefix(dir).unwrap_or(file).to_string_lossy().replace('\\', "/");
     let data = match std::fs::read(file) {
         Ok(d) => d,
-        Err(e) => return ScanRow { name, mapper: -1, verdict: Verdict::BadRom, detail: e.to_string() },
+        Err(e) => return (ScanRow { name, mapper: -1, verdict: Verdict::Unreadable, detail: e.to_string() }, None),
     };
     let mapper = if nes_core::is_disk_image(&data) {
         20
@@ -110,12 +171,14 @@ fn scan_one(dir: &Path, file: &Path, index: usize, opts: &ScanOptions) -> ScanRo
         Err(e) => {
             let detail = e.to_string();
             let verdict = if detail.contains("unsupported mapper") { Verdict::Unsupported } else { Verdict::BadRom };
-            return ScanRow { name, mapper, verdict, detail };
+            return (ScanRow { name, mapper, verdict, detail }, None);
         }
     };
     opts.input.connect_devices(&mut nes);
-    // Count how often the picture changes, sampled every half second.
+    // Count how often the picture changes, sampled every half second, and
+    // when it last did: a game that stopped long before the end may hang.
     let mut changes = 0;
+    let mut last_change = 0;
     let mut prev: Vec<u16> = Vec::new();
     for frame in 0..opts.frames {
         opts.input.apply(&mut nes, frame);
@@ -126,6 +189,7 @@ fn scan_one(dir: &Path, file: &Path, index: usize, opts: &ScanOptions) -> ScanRo
         if frame % 30 == 0
             && nes.frame_buffer() != prev.as_slice() {
                 changes += 1;
+                last_change = frame;
                 prev = nes.frame_buffer().to_vec();
             }
     }
@@ -141,22 +205,23 @@ fn scan_one(dir: &Path, file: &Path, index: usize, opts: &ScanOptions) -> ScanRo
     } else {
         Verdict::Runs
     };
-    if let Some(d) = opts.shots {
-        let _ = crate::png::save(&nes, &format!("{d}/{index:03}.png"), false);
-    }
-    ScanRow { name, mapper, verdict, detail: format!("colors={colors} screen_changes={changes} pc={:04X}", nes.pc) }
+    let detail = format!("colors={colors} screen_changes={changes} last_change={last_change} pc={:04X}", nes.pc);
+    (ScanRow { name, mapper, verdict, detail }, Some(nes))
 }
 
 /// Every file under `dir` (skipping hidden ones) with a .nes extension, an
-/// iNES header or a Famicom Disk System image.
-fn collect_games(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for p in entries.flatten().map(|e| e.path()) {
+/// iNES header or a Famicom Disk System image. What can't be read is a problem.
+fn collect_games(dir: &Path, out: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
+        Ok(entries) => entries,
+        Err(e) => return problems.push(format!("{}: {e}", dir.display())),
+    };
+    for p in entries.into_iter().map(|e| e.path()) {
         if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
             continue;
         }
         if p.is_dir() {
-            collect_games(&p, out);
+            collect_games(&p, out, problems);
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("nes")) || has_game_header(&p) {
             out.push(p);
         }

@@ -2,11 +2,10 @@
 //! `<path relative to the file> [frames] [tags...]`, and `# group` headings.
 
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use crate::script::Script;
 use crate::testrom::{self, TestResult};
-use crate::{audio, json};
+use crate::{audio, json, report};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Category {
@@ -87,7 +86,7 @@ pub fn parse(path: &Path) -> Result<Vec<SuiteEntry>, String> {
         let mut dmc = None;
         for tag in parts {
             match tag.split_once('=') {
-                Some(("input", script)) => entry.input = Script::parse(script),
+                Some(("input", script)) => entry.input = Script::parse(script).map_err(|e| e.join("\n"))?,
                 Some(("dmc", case)) => dmc = Some(case.to_owned()),
                 Some(("volume", file)) => volume = Some(base.join(file)),
                 Some(("accept", list)) => accept = Some(list.split(',').map(String::from).collect()),
@@ -137,14 +136,9 @@ fn grade(e: &SuiteEntry) -> TestResult {
 
 /// Run every entry whose path or group contains `filter`; exit with failure
 /// unless all scored tests pass. A list without any test is a mistake.
-pub fn run(suite: &Path, json_out: Option<&str>, md: Option<&str>, filter: Option<&str>) -> ExitCode {
-    let entries = match parse(suite) {
-        Ok(entries) => entries,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::FAILURE;
-        }
-    };
+pub fn run(suite: &Path, json_out: Option<&str>, md: Option<&str>, filter: Option<&str>) -> Result<(), String> {
+    let [json_out, md_out] = report::prepare([json_out, md], &[suite])?;
+    let entries = parse(suite)?;
     let base = suite.parent().unwrap_or(Path::new("."));
     let mut results = Vec::new();
     for e in &entries {
@@ -183,9 +177,9 @@ pub fn run(suite: &Path, json_out: Option<&str>, md: Option<&str>, filter: Optio
             rows.join(",\n"),
             results.len()
         );
-        let _ = std::fs::write(j, s);
+        j.write(s.as_bytes())?;
     }
-    if let Some(m) = md {
+    if let Some(m) = md_out {
         let mut s = format!("# Test ROM results\n\n**{pass} / {scored} scored tests passed**\n\n");
         let mut group = "";
         for (e, r) in &results {
@@ -201,11 +195,11 @@ pub fn run(suite: &Path, json_out: Option<&str>, md: Option<&str>, filter: Optio
             };
             s.push_str(&format!("| `{}` | {verdict}{note} |\n", rel(r)));
         }
-        let _ = std::fs::write(m, s);
+        m.write(s.as_bytes())?;
     }
     if pass == scored && !results.is_empty() {
-        ExitCode::SUCCESS
+        Ok(())
     } else {
-        ExitCode::from(1)
+        Err(format!("{}: only {pass} of {scored} scored tests passed", suite.display()))
     }
 }

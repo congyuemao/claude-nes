@@ -5,9 +5,8 @@
 //! error code.
 
 use std::path::Path;
-use std::process::ExitCode;
 
-use crate::json;
+use crate::{json, report};
 
 /// Zero-page flags the ROM keeps while running everything.
 const RUNNING_ALL: u16 = 0x35;
@@ -37,14 +36,9 @@ fn read_table(table: &Path) -> Result<Vec<Test>, String> {
         .collect())
 }
 
-pub fn run(rom: &Path, table: &Path, json_out: Option<&str>, md: Option<&str>, png: Option<&str>) -> ExitCode {
-    let (mut nes, tests) = match crate::open(rom).and_then(|nes| Ok((nes, read_table(table)?))) {
-        Ok(loaded) => loaded,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::FAILURE;
-        }
-    };
+pub fn run(rom: &Path, table: &Path, json_out: Option<&str>, md: Option<&str>, png: Option<&str>) -> Result<(), String> {
+    let [json_out, md_out, png_out] = report::prepare([json_out, md, png], &[rom, table])?;
+    let (mut nes, tests) = (crate::open(rom)?, read_table(table)?);
     let mut started = false;
     let mut done_frames = 0;
     for f in 0..20_000u32 {
@@ -80,9 +74,7 @@ pub fn run(rom: &Path, table: &Path, json_out: Option<&str>, md: Option<&str>, p
     let total = rows.len();
     let (rom_pass, rom_total) = (nes.peek(PASS_TALLY), nes.peek(TEST_TALLY));
     println!("\nAccuracyCoin: {pass}/{total} passed (ROM's own tally: {rom_pass}/{rom_total})");
-    if let Some(p) = png {
-        let _ = crate::png::save(&nes, p, false);
-    }
+    report::write(png_out, || crate::png::picture(&nes, false))?;
     if let Some(j) = json_out {
         let items: Vec<String> = rows
             .iter()
@@ -100,18 +92,18 @@ pub fn run(rom: &Path, table: &Path, json_out: Option<&str>, md: Option<&str>, p
             "{{\n  \"passed\": {pass},\n  \"total\": {total},\n  \"rom_tally_passed\": {rom_pass},\n  \"rom_tally_total\": {rom_total},\n  \"tests\": [\n{}\n  ]\n}}\n",
             items.join(",\n")
         );
-        let _ = std::fs::write(j, s);
+        j.write(s.as_bytes())?;
     }
-    if let Some(m) = md {
+    if let Some(m) = md_out {
         let mut s = format!("# AccuracyCoin results\n\n**{pass} / {total} passed**\n\n| Suite | Test | Result |\n|---|---|---|\n");
         for (t, st) in &rows {
             s.push_str(&format!("| {} | {} | {st} |\n", t.suite, t.name));
         }
-        let _ = std::fs::write(m, s);
+        m.write(s.as_bytes())?;
     }
     if pass == total && total > 0 {
-        ExitCode::SUCCESS
+        Ok(())
     } else {
-        ExitCode::FAILURE
+        Err(format!("{}: only {pass} of {total} tests passed", rom.display()))
     }
 }

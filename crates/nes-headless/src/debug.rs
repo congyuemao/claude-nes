@@ -2,44 +2,56 @@
 //! (`info`) and the instructions leading up to a CPU jam (`trace`).
 
 use std::collections::VecDeque;
-use std::process::ExitCode;
 
 use nes_core::{CpuState, Nes};
 
 use crate::script::Script;
 
 /// Run nestest from $C000 ("automation mode") and compare registers and
-/// cycle counts against the reference log line by line.
-pub fn nestest(mut nes: Nes, log: &str) -> ExitCode {
+/// cycle counts against the reference log line by line. The log has to cover
+/// the whole run. nestest ends with an RTS that has no JSR; it takes two zeros
+/// from the untouched stack, so after the last line the CPU is at $0001.
+pub fn nestest(mut nes: Nes, log: &str) -> Result<(), String> {
     nes.pc = 0xC000;
-    let mut line_no = 0;
     let mut compared = 0;
-    for line in log.lines() {
-        line_no += 1;
-        let Some(want) = parse_nestest_line(line) else { continue };
+    for (line_no, line) in log.lines().enumerate().map(|(i, line)| (i + 1, line)) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let want = parse_nestest_line(line).ok_or_else(|| format!("log line {line_no} can't be read: {line}"))?;
         let got = nes.cpu_state();
         if got != want {
-            println!(
+            return Err(format!(
                 "MISMATCH at log line {line_no}:\n  expected {}\n  got      {}\n  line: {line}",
                 nestest_regs(&want),
                 nestest_regs(&got)
-            );
-            return ExitCode::from(1);
+            ));
         }
         nes.step();
         compared += 1;
     }
     if compared == 0 {
-        eprintln!("The log has no line to compare with.");
-        return ExitCode::FAILURE;
+        return Err("The log has no line to compare with.".into());
+    }
+    if nes.pc != NESTEST_END {
+        return Err(format!(
+            "The log stops after {compared} instructions at ${:04X}, before nestest has finished: it is incomplete.",
+            nes.pc
+        ));
+    }
+    // Error codes of the official and the unofficial opcodes.
+    let codes = (nes.peek(2), nes.peek(3));
+    if codes != (0, 0) {
+        return Err(format!("nestest itself reports errors: $0002={:02X} $0003={:02X}", codes.0, codes.1));
     }
     println!(
-        "nestest: all {line_no} lines match (official+unofficial). $0002={:02X} $0003={:02X}",
-        nes.peek(2),
-        nes.peek(3)
+        "nestest: registers and cycle count match in all {compared} lines (official+unofficial). $0002=00 $0003=00"
     );
-    ExitCode::SUCCESS
+    Ok(())
 }
+
+/// Where the RTS that ends nestest goes.
+const NESTEST_END: u16 = 0x0001;
 
 fn nestest_regs(s: &CpuState) -> String {
     format!("PC:{:04X} A:{:02X} X:{:02X} Y:{:02X} P:{:02X} SP:{:02X} CYC:{}", s.pc, s.a, s.x, s.y, s.p, s.sp, s.cycles)
@@ -64,7 +76,7 @@ fn parse_nestest_line(line: &str) -> Option<CpuState> {
 }
 
 /// Print CPU and PPU registers ten times over `frames` frames.
-pub fn info(mut nes: Nes, frames: u32) -> ExitCode {
+pub fn info(mut nes: Nes, frames: u32) {
     for f in 0..frames {
         nes.run_frame();
         if f % (frames / 10).max(1) == 0 || f + 1 == frames {
@@ -76,12 +88,11 @@ pub fn info(mut nes: Nes, frames: u32) -> ExitCode {
             );
         }
     }
-    ExitCode::SUCCESS
 }
 
 /// Step up to `steps` instructions and print the last 60, stopping early at
 /// `until_pc` (or, without it, at a BRK opcode).
-pub fn info_trace(mut nes: Nes, steps: u32, until_pc: Option<u16>) -> ExitCode {
+pub fn info_trace(mut nes: Nes, steps: u32, until_pc: Option<u16>) {
     let mut last = VecDeque::with_capacity(60);
     for _ in 0..steps {
         let s = nes.cpu_state();
@@ -116,12 +127,11 @@ pub fn info_trace(mut nes: Nes, steps: u32, until_pc: Option<u16>) -> ExitCode {
     for line in &last {
         println!("{line}");
     }
-    ExitCode::SUCCESS
 }
 
 /// Run `frames` frames and print the last `keep` instructions before a CPU
 /// jam or the end of the run, with opcode bytes, registers and IRQ lines.
-pub fn trace(mut nes: Nes, frames: u64, keep: usize, script: &Script) -> ExitCode {
+pub fn trace(mut nes: Nes, frames: u64, keep: usize, script: &Script) {
     script.connect_devices(&mut nes);
     let mut ring = VecDeque::with_capacity(keep);
     let start = nes.ppu.frame_count;
@@ -160,5 +170,4 @@ pub fn trace(mut nes: Nes, frames: u64, keep: usize, script: &Script) -> ExitCod
         );
     }
     println!("jammed={} frames={}", nes.jammed, nes.ppu.frame_count - start);
-    ExitCode::SUCCESS
 }

@@ -2,10 +2,14 @@
 
 use nes_core::{ntsc, palette, Nes, HEIGHT, WIDTH};
 
-/// Save the current frame: palette colours at 256x240, or with `ntsc` the
-/// NTSC filter's output.
-pub fn save(nes: &Nes, path: &str, ntsc: bool) -> std::io::Result<()> {
-    std::fs::write(path, if ntsc { encode_ntsc(nes) } else { encode_palette(nes) })
+/// The current frame as a PNG file: palette colours at 256x240, or with
+/// `ntsc` the NTSC filter's output.
+pub fn picture(nes: &Nes, ntsc: bool) -> Vec<u8> {
+    if ntsc {
+        encode_ntsc(nes)
+    } else {
+        encode_palette(nes)
+    }
 }
 
 fn encode_palette(nes: &Nes) -> Vec<u8> {

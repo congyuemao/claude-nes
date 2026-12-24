@@ -53,7 +53,11 @@ pub fn run_volume_test(path: &Path, frames: u32, reference: &Path) -> TestResult
         }
     };
     const RATE: usize = 44_100;
-    let d = record(&mut nes, RATE as u32, frames, &Script::parse("60=A;66="));
+    let d = record(&mut nes, RATE as u32, frames, &Script::parse("60=A;66=").unwrap());
+    if nes.jammed {
+        res.status = Status::Jammed;
+        return res;
+    }
     let win = RATE / 100;
     let env = rms_envelope(&d, win);
     let thr = (env.iter().cloned().fold(0.0, f64::max) * 0.03).max(1e-4);
@@ -122,6 +126,10 @@ pub fn run_apu_mixer(path: &Path, frames: u32) -> TestResult {
         }
     };
     let rms = rms_envelope(&record(&mut nes, 48_000, frames, &Script::default()), 4800);
+    if nes.jammed {
+        res.status = Status::Jammed;
+        return res;
+    }
     // Ignore the first 0.5 s: program start-up writes (e.g. the DMC DAC) cause a DC step
     // that the output high-pass turns into a short transient.
     let loud: Vec<usize> = (5..rms.len()).filter(|&i| rms[i] > 0.02).collect();
