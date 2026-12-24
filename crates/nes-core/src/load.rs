@@ -52,6 +52,9 @@ pub fn load_game(data: &[u8], file_name: &str, fds_bios: Option<&[u8]>) -> Resul
     let mut nes = Nes::new(&info, cart);
     nes.connect_keyboard(crate::keyboard::wanted(data, info.crc32));
     nes.set_famicom_paddle(nes_cart::db::famicom_paddle(data, &info));
+    if nes_cart::db::needs_ram_pattern(&info) {
+        nes.fill_ram_like_a_famicom();
+    }
     Ok(nes)
 }
 

@@ -137,6 +137,15 @@ fn the_famicom_paddle_uses_its_own_lines_beside_the_pads() {
     }
 }
 
+#[test]
+fn ram_is_zero_at_power_on_unless_a_game_needs_a_real_consoles() {
+    let mut nes = test_console();
+    assert!(nes.ram.iter().all(|&byte| byte == 0));
+    nes.fill_ram_like_a_famicom();
+    let line = [0, 255, 0, 255, 0, 255, 0, 255, 255, 0, 255, 0, 255, 0, 255, 0];
+    assert!(nes.ram.chunks(16).all(|chunk| chunk == line));
+}
+
 /// Call every hook in every cycle, which is right for any board.
 fn step_by_step(nes: &mut Nes) {
     nes.hooks = nes_cart::Hooks::ALL;

@@ -205,6 +205,17 @@ const MIRRORING: [(u32, Mirroring); 14] = [
     (0x2061_772A, Mirroring::Vertical),   // Jinguuji Saburou: Toki no Sugiyuku Mama ni (J)
 ];
 
+/// Games that do not start when all of the console's RAM is zero, as it is here at power-on
+/// but on no real console. Minna no Taabou no Nakayoshi Daisakusen (J) (PRG0): the first
+/// NMI comes before the program has cleared its RAM, and draws the list it finds at $11
+/// until an $FF ends it. Zeros never do. PRG1 corrected that.
+const NEEDS_RAM_PATTERN: [u32; 1] = [0x5550_42B3];
+
+/// Whether the game needs the RAM contents of a real console, see `Nes::fill_ram_like_a_famicom`.
+pub fn needs_ram_pattern(info: &RomInfo) -> bool {
+    !info.nes2 && NEEDS_RAM_PATTERN.contains(&info.crc32)
+}
+
 /// Apply a correction to an iNES (not NES 2.0) image if one is known. `crc32` is the
 /// checksum of the data in the file, which `info.crc32` is not if the header claims more.
 pub fn apply(info: &mut RomInfo, crc32: u32) -> Option<&'static Fix> {

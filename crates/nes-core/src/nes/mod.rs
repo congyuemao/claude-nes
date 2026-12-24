@@ -275,6 +275,17 @@ impl Nes {
         self.reset_sequence();
     }
 
+    /// Replace the RAM contents, all zero at power-on, by the pattern a Famicom was seen to
+    /// power on with most of the time: 00 FF four times, then FF 00 four times, and again.
+    /// https://www.nesdev.org/wiki/Talk:CPU_power_up_state
+    /// Zeros stay the rule: they start every other known game, while with this pattern
+    /// Nobunaga's Ambition (U) crashes and F-1 Race hangs if Start is held.
+    pub fn fill_ram_like_a_famicom(&mut self) {
+        for (addr, byte) in self.ram.iter_mut().enumerate() {
+            *byte = if (addr ^ addr >> 3) & 1 != 0 { 0xFF } else { 0 };
+        }
+    }
+
     /// Press the reset button.
     pub fn reset(&mut self) {
         self.settle();
