@@ -144,6 +144,8 @@ fn run() -> Result<(), String> {
 }
 
 fn desktop(path: Option<&Path>, limit: Option<u64>) -> Result<(), String> {
+    // Closing the window asks once, not a second time by quitting.
+    sdl3::hint::set("SDL_QUIT_ON_LAST_WINDOW_CLOSE", "0");
     let sdl = sdl3::init().map_err(|e| e.to_string())?;
     let canvas = video::canvas(&sdl)?;
     let textures = canvas.texture_creator();
@@ -387,6 +389,8 @@ fn handle_event(
             match key {
                 Scancode::Escape => return Ok(Flow::Quit),
                 Scancode::F1 => {
+                    // The computer can be shut down while the box is open.
+                    session.autosave();
                     screen.message_box(MessageBoxFlag::INFORMATION, "Controls (按键说明)", input::HELP);
                     session.restart_clock();
                 }
@@ -442,8 +446,10 @@ fn greet(screen: &mut Screen, session: &Session, state: &mut Loop) -> Result<(),
 }
 
 fn switch_typing(session: &Session, state: &mut Loop) -> &'static str {
-    if !session.game.as_ref().is_some_and(|game| game.nes.keyboard_connected()) {
-        return "This game has no keyboard. F6 connects one (这个游戏没有接键盘，按 F6 可以接上)";
+    match &session.game {
+        Some(game) if game.nes.keyboard_connected() => {}
+        Some(game) if game.nes.vs_system().is_some() => return "An arcade cabinet has no keyboard (街机没有键盘)",
+        _ => return "This game has no keyboard. F6 connects one (这个游戏没有接键盘，按 F6 可以接上)",
     }
     state.typing = !state.typing;
     if state.typing {

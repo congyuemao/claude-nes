@@ -64,7 +64,7 @@ impl Drop for Guard {
 
 /// The contents of `path`, or `None` if there is no such file.
 pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
+    match patiently(|| fs::read(path), |code| matches!(code, 32 | 33)) {
         Ok(bytes) => Ok(Some(bytes)),
         // A name that is too long cannot exist either.
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidFilename) => Ok(None),
@@ -124,19 +124,44 @@ pub fn create(names: impl Iterator<Item = PathBuf>, bytes: &[u8], _turn: &Guard)
 
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     step(Step::Rename)?;
-    // On Windows a virus scanner or a sync tool may hold a file for a moment.
+    let in_the_way = || fs::metadata(to).is_ok_and(|m| m.is_dir() || m.permissions().readonly());
+    patiently(|| fs::rename(from, to), |code| matches!(code, 32 | 33) || code == 5 && !in_the_way())
+}
+
+/// On Windows a virus scanner or a sync tool may hold a file for a moment.
+/// `held` tells its error codes from those that will not go away.
+fn patiently<T>(attempt: impl Fn() -> io::Result<T>, held: impl Fn(i32) -> bool) -> io::Result<T> {
     for _ in 0..10 {
-        match fs::rename(from, to) {
-            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
-                if fs::metadata(to).is_ok_and(|m| m.is_dir() || m.permissions().readonly()) {
-                    return Err(e);
-                }
+        match attempt() {
+            Err(e) if cfg!(windows) && e.raw_os_error().is_some_and(&held) => {
+                step(Step::Busy)?;
                 std::thread::sleep(Duration::from_millis(20));
             }
             result => return result,
         }
     }
-    fs::rename(from, to)
+    attempt()
+}
+
+/// Have the contents on the disk before the file gets its name.
+fn sync(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        // macOS asks the disk itself to finish, which network shares refuse
+        // (ENOTSUP). The usual way has to do there.
+        #[cfg(target_vendor = "apple")]
+        Err(e) if e.raw_os_error() == Some(45) => {
+            use std::os::fd::AsRawFd;
+            extern "C" {
+                fn fsync(file: i32) -> i32;
+            }
+            // SAFETY: the descriptor is open as long as `file` is.
+            match unsafe { fsync(file.as_raw_fd()) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+        result => result,
+    }
 }
 
 /// Delete the temporary files of players that ended in the middle of writing.
@@ -193,7 +218,7 @@ impl Temporary {
         let _ = file.try_lock();
         file.write_all(bytes)?;
         step(Step::Written(&file))?;
-        file.sync_all()?;
+        sync(&file)?;
         Ok(temporary)
     }
 
@@ -215,6 +240,8 @@ impl Drop for Temporary {
 pub enum Step<'a> {
     Written(&'a File),
     Rename,
+    /// Another program holds the file. The next try is in a moment.
+    Busy,
 }
 
 #[cfg(not(test))]

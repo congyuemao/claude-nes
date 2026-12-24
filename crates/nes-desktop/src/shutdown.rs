@@ -226,7 +226,11 @@ mod tests {
     fn a_closed_terminal_asks_the_main_loop_to_leave() {
         extern "C" {
             fn raise(number: i32) -> i32;
+            fn signal(number: i32, handler: usize) -> usize;
         }
+        // Started with nohup, as some build servers do, `listen` leaves it alone.
+        // SAFETY: 0 is the default handler.
+        unsafe { signal(1, 0) };
         listen();
         assert!(!requested());
         // SAFETY: the handler is in place, so this does not end the process.

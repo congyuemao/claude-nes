@@ -525,6 +525,9 @@ fn check_everything_is_there(rom: &Path, progress: &[u64], what: &str) {
 fn fail_at(at: usize, fault: impl Fn(Step) -> io::Result<()> + 'static) -> impl FnMut(Step) -> io::Result<()> {
     let mut count = 0;
     move |step| {
+        if matches!(step, Step::Busy) {
+            return Ok(());
+        }
         count += 1;
         if count == at {
             fault(step)
@@ -543,6 +546,7 @@ fn break_step(step: Step) -> io::Result<()> {
             Err(ErrorKind::StorageFull.into())
         }
         Step::Rename => Err(ErrorKind::PermissionDenied.into()),
+        Step::Busy => Ok(()),
     }
 }
 
@@ -552,8 +556,8 @@ fn steps_in(test: &str) -> usize {
     let rom = eventful_game(test);
     let steps = std::rc::Rc::new(std::cell::Cell::new(0));
     let counter = steps.clone();
-    let count = move |_: Step| {
-        counter.set(counter.get() + 1);
+    let count = move |step: Step| {
+        counter.set(counter.get() + usize::from(!matches!(step, Step::Busy)));
         Ok(())
     };
     let progress = with_faults(count, || {
@@ -1153,5 +1157,87 @@ fn a_conflict_is_an_error_once() {
     play(&mut a, 4);
     a.save().unwrap();
     assert_eq!(saves(&rom), listed(&[(".sav", 4), (" (copy 1).sav", 3)]));
+    remove(&rom);
+}
+
+/// A player up to v0.4.0 writes what it has when it is closed, whatever is in
+/// the file by then.
+#[test]
+fn progress_that_somebody_else_has_replaced_is_kept_on_leaving() {
+    let rom = battery_game("written-over");
+    existing_save(&rom, 100);
+    let mut session = open(&rom);
+    play(game(&mut session), 1);
+    session.autosave();
+    existing_save(&rom, 2);
+    // Not at every autosave: the other one may still be at it.
+    session.autosave();
+    assert!(session.messages.is_empty());
+    session.put_away().unwrap();
+    assert_eq!(session.messages.pop().unwrap().title, MOVED);
+    assert_eq!(saves(&rom), listed(&[(".sav", 2), (" (copy 1).sav", 1)]));
+    session.put_away().unwrap();
+    assert!(session.messages.is_empty());
+    // The same before an import, which also keeps what it replaces itself.
+    let mut session = open(&rom);
+    play(game(&mut session), 3);
+    session.autosave();
+    existing_save(&rom, 4);
+    let import = elsewhere(&rom);
+    fs::write(&import, 9u64.to_le_bytes().repeat(0x400)).unwrap();
+    session.import(&import, SaveKind::Battery).unwrap();
+    assert_eq!(session.messages.pop().unwrap().title, MOVED);
+    let all = [(".sav", 9), (".sav.bak", 4), (" (copy 1).sav", 1), (" (copy 2).sav", 3)];
+    assert_eq!(saves(&rom), listed(&all));
+    // A window that never wrote anything has nothing to lose.
+    let mut idle = open(&rom);
+    existing_save(&rom, 10);
+    idle.put_away().unwrap();
+    assert!(idle.messages.is_empty());
+    remove(&rom);
+}
+
+#[test]
+fn replaced_progress_in_a_copy_is_safe_from_later_saves() {
+    let rom = battery_game("half-a-copy");
+    write_state(&rom, 1, 50);
+    let mut session = open(&rom);
+    play(game(&mut session), 1);
+    game(&mut session).load_state(1).unwrap();
+    // `(replaced 1)` cannot be written. The replaced progress gets into a copy,
+    // but the progress since then doesn't.
+    let mut count = 0;
+    let fault = move |_: Step| {
+        count += 1;
+        if count == 1 || count > 3 { Err(ErrorKind::StorageFull.into()) } else { Ok(()) }
+    };
+    with_faults(fault, || session.put_away()).unwrap_err();
+    fs::remove_file(file(&rom, ".state1")).unwrap();
+    session.autosave();
+    session.put_away().unwrap();
+    assert_eq!(saves(&rom), listed(&[(".sav", 50), (" (copy 1).sav", 1)]));
+    remove(&rom);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_save_that_another_program_holds_for_a_moment_is_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let rom = battery_game("held");
+    existing_save(&rom, 100);
+    let mut session = open(&rom);
+    play(game(&mut session), 1);
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(file(&rom, ".sav")).unwrap();
+    // It lets go before the third try.
+    let mut tries = vec![Some(held), None];
+    let let_go = move |step: Step| {
+        if matches!(step, Step::Busy) {
+            drop(tries.pop());
+        }
+        Ok(())
+    };
+    with_faults(let_go, || session.put_away()).unwrap();
+    assert!(session.messages.is_empty(), "{:?}", session.messages);
+    assert_eq!(saves(&rom), listed(&[(".sav", 1)]));
     remove(&rom);
 }

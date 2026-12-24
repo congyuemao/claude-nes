@@ -165,11 +165,15 @@ impl Game {
         Ok((notice, moved))
     }
 
+    /// Save before the game goes away.
     pub fn save(&mut self) -> Result<(), SaveError> {
-        self.save_within(files::PATIENT)
+        match (&mut self.battery, self.nes.battery_ram()) {
+            (Some(battery), Some(ram)) => battery.leave(ram, files::PATIENT),
+            _ => Ok(()),
+        }
     }
 
-    /// [`save`](Self::save), waiting at most `wait` for another window.
+    /// Save while the game goes on, waiting at most `wait` for another window.
     pub fn save_within(&mut self, wait: Duration) -> Result<(), SaveError> {
         match (&mut self.battery, self.nes.battery_ram()) {
             (Some(battery), Some(ram)) => battery.save(ram, wait),

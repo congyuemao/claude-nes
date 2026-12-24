@@ -61,6 +61,8 @@ pub struct Battery {
     replaced: Option<Replaced>,
     /// The last one written after only a short time of play.
     retry: Option<Vec<u8>>,
+    /// This window wrote `known`, and has not left the game since.
+    written: bool,
     /// Where to put a copy if the game's own folder cannot be written.
     pub spare_folder: Option<PathBuf>,
 }
@@ -86,6 +88,7 @@ impl Battery {
             misfit,
             replaced: None,
             retry: None,
+            written: false,
             spare_folder: None,
         }
     }
@@ -99,6 +102,33 @@ impl Battery {
         self.save_in_turn(ram, &turn)
     }
 
+    /// Save for the last time before the game goes away. The file can have been
+    /// replaced after this window saved to it, by a player that writes without
+    /// looking (up to v0.4.0) or by a sync tool. Then the progress exists only
+    /// here, although nothing has changed since it was saved.
+    pub fn leave(&mut self, ram: &[u8], wait: Duration) -> Result<(), SaveError> {
+        if self.written {
+            let turn = files::lock(wait).map_err(SaveError::Failed)?;
+            self.leave_in_turn(ram, &turn)?;
+        } else {
+            self.save(ram, wait)?;
+        }
+        // From here on somebody else may go on from this save.
+        self.written = false;
+        Ok(())
+    }
+
+    fn leave_in_turn(&mut self, ram: &[u8], turn: &Guard) -> Result<(), SaveError> {
+        self.save_in_turn(ram, turn)?;
+        if self.written {
+            let found = files::read(&self.path).map_err(failed(&self.path))?;
+            if found.is_some() && found != self.known {
+                return Err(self.move_to_copy(ram, turn)?);
+            }
+        }
+        Ok(())
+    }
+
     fn save_in_turn(&mut self, ram: &[u8], turn: &Guard) -> Result<(), SaveError> {
         self.keep_replaced(ram, turn)?;
         if self.clean == ram {
@@ -107,9 +137,7 @@ impl Battery {
         let found = files::read(&self.path).map_err(failed(&self.path))?;
         if found.as_deref() != Some(ram) {
             if found.is_some() && found != self.known {
-                let file = self.path.clone();
-                let copy = self.save_copy_in_turn(ram, turn)?;
-                return Err(SaveError::Moved { file, copy });
+                return Err(self.move_to_copy(ram, turn)?);
             }
             if let (true, Some(old)) = (self.misfit, &found) {
                 self.back_up(old, turn)?;
@@ -124,6 +152,14 @@ impl Battery {
         self.known = Some(ram.to_vec());
         self.clean = ram.to_vec();
         self.misfit = false;
+        self.written = true;
+    }
+
+    /// The usual file has something else in it. Leave it and stay in a copy.
+    fn move_to_copy(&mut self, ram: &[u8], turn: &Guard) -> Result<SaveError, SaveError> {
+        let file = self.path.clone();
+        let copy = self.save_copy_in_turn(ram, turn)?;
+        Ok(SaveError::Moved { file, copy })
     }
 
     /// Save to a new file and stay there. The last resort when the usual file
@@ -132,7 +168,9 @@ impl Battery {
         let turn = files::lock(files::QUICK).unwrap_or(Guard::none());
         if let Some(replaced) = self.replaced.as_ref().map(|replaced| replaced.ram.clone()) {
             if self.known.as_ref() != Some(&replaced) {
-                self.save_copy_in_turn(&replaced, &turn)?;
+                // Not where this window saves from now on: if the next copy
+                // fails, an autosave would write over this one.
+                self.create_copy(&replaced, &turn)?;
             }
             self.replaced = None;
         }
@@ -140,17 +178,21 @@ impl Battery {
     }
 
     fn save_copy_in_turn(&mut self, ram: &[u8], turn: &Guard) -> Result<PathBuf, SaveError> {
+        let copy = self.create_copy(ram, turn)?;
+        self.path = copy.clone();
+        self.wrote(ram);
+        Ok(copy)
+    }
+
+    fn create_copy(&self, ram: &[u8], turn: &Guard) -> Result<PathBuf, SaveError> {
         let create = |game: &Path| {
             files::create((1..).map(|n| beside(game, &format!(" (copy {n}).sav"))), ram, turn)
                 .map_err(failed(&beside(game, " (copy 1).sav")))
         };
-        let copy = create(&self.rom).or_else(|e| match (&self.spare_folder, self.rom.file_name()) {
+        create(&self.rom).or_else(|e| match (&self.spare_folder, self.rom.file_name()) {
             (Some(folder), Some(name)) => create(&folder.join(name)),
             _ => Err(e),
-        })?;
-        self.path = copy.clone();
-        self.wrote(ram);
-        Ok(copy)
+        })
     }
 
     /// Make `imported` the game's save. Both the file it replaces and `ram`,
@@ -158,7 +200,7 @@ impl Battery {
     /// had to move to one.
     pub fn import(&mut self, ram: &[u8], imported: &[u8]) -> Result<Option<SaveError>, SaveError> {
         let turn = files::lock(files::PATIENT).map_err(SaveError::Failed)?;
-        let moved = match self.save_in_turn(ram, &turn) {
+        let moved = match self.leave_in_turn(ram, &turn) {
             Ok(()) => None,
             Err(e @ SaveError::Moved { .. }) => Some(e),
             Err(e) => return Err(e),
