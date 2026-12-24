@@ -45,7 +45,8 @@ fn vrc_wiring_nibbles_and_irq_modes() {
 #[test]
 fn vrc_irq_acknowledge_copies_the_enable_bit() {
     // Mapper, submapper, writes that set the latch to $F0, control, acknowledge.
-    let boards: [(u16, u8, &[(u16, u8)], u16, u16); 4] = [
+    type Writes = &'static [(u16, u8)];
+    let boards: [(u16, u8, Writes, u16, u16); 4] = [
         (23, 1, &[(0xf000, 0), (0xf001, 15)], 0xf002, 0xf003),
         (24, 0, &[(0xf000, 0xf0)], 0xf001, 0xf002),
         (26, 0, &[(0xf000, 0xf0)], 0xf002, 0xf001),
