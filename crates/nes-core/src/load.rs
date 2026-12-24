@@ -5,6 +5,8 @@
 use std::fmt;
 use std::path::Path;
 
+use nes_cart::Refusal;
+
 use crate::Nes;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,7 +14,8 @@ pub enum LoadError {
     /// A Famicom Disk System image, and no BIOS to run it with.
     NeedsFdsBios,
     /// Not a game this emulator can run: a damaged header, an unsupported
-    /// board, a BIOS of the wrong size, ...
+    /// board, a BIOS of the wrong size, ... The text is for the player;
+    /// [`refusal`] has the same reason to match on.
     Invalid(String),
 }
 
@@ -21,7 +24,8 @@ impl fmt::Display for LoadError {
         match self {
             LoadError::NeedsFdsBios => f.write_str(
                 "This Famicom Disk System game needs the FDS BIOS. Put disksys.rom next to the game \
-                 (or in a folder above it) or next to claude-nes, or set NES_FDS_BIOS.",
+                 (or in a folder above it) or next to claude-nes, or set NES_FDS_BIOS. \
+                 这个磁碟机游戏需要磁碟机的 BIOS：请把 disksys.rom 放在游戏旁边（或上级文件夹里），或放在 claude-nes 旁边。",
             ),
             LoadError::Invalid(e) => f.write_str(e),
         }
@@ -43,8 +47,16 @@ pub fn load_game(data: &[u8], file_name: &str, fds_bios: Option<&[u8]>) -> Resul
     if crate::is_disk_image(data) {
         return Nes::from_disk(data, fds_bios.ok_or(LoadError::NeedsFdsBios)?).map_err(LoadError::Invalid);
     }
-    let (info, cart) = nes_cart::load_as(data, name_suggests_pal(file_name)).map_err(LoadError::Invalid)?;
+    let (info, cart) =
+        nes_cart::load_as(data, name_suggests_pal(file_name)).map_err(|e| LoadError::Invalid(e.to_string()))?;
     Ok(Nes::new(&info, cart))
+}
+
+/// Why the cartridge image `data` does not run, or `None` if it does: the
+/// reason behind the text of [`LoadError::Invalid`]. A disk image always
+/// answers [`Refusal::NeedsFdsBios`].
+pub fn refusal(data: &[u8]) -> Option<Refusal> {
+    nes_cart::load(data).err()
 }
 
 /// [`load_game`] for `data` read from `path`, with the BIOS from
@@ -103,6 +115,46 @@ mod tests {
         assert!(load_game(&disk, "a.fds", Some(&[0; 0x2000])).is_ok());
         assert!(matches!(load_game(&disk, "a.fds", Some(&[0; 100])), Err(LoadError::Invalid(_))));
         assert!(load_game(&cartridge(), "a.nes", None).is_ok());
+    }
+
+    #[test]
+    fn a_refused_cartridge_has_a_text_and_a_reason() {
+        let mut unknown = cartridge();
+        (unknown[6], unknown[7]) = (0x30, 0xA0);
+        let Err(LoadError::Invalid(text)) = load_game(&unknown, "a.nes", None) else { panic!("not refused") };
+        let reason = refusal(&unknown).unwrap();
+        assert_eq!(text, reason.to_string());
+        assert!(matches!(reason, Refusal::UnsupportedBoard { mapper: 163, .. }), "{reason:?}");
+        assert_eq!(refusal(&cartridge()), None);
+    }
+
+    /// A PlayChoice-10 dump is the ordinary game followed by the cabinet's
+    /// instructions (8 KiB INST ROM and two 16-byte PROMs).
+    #[test]
+    fn a_playchoice_10_dump_plays_as_the_game_inside() {
+        let mut plain = cartridge();
+        plain[5] = 1;
+        plain.resize(16 + 0x6000, 0x3C);
+        // LDA #$1E, STA $2001, INC $00, JMP $8005 at $8000, which is $C000 too.
+        plain[16..16 + 10].copy_from_slice(&[0xA9, 0x1E, 0x8D, 0x01, 0x20, 0xE6, 0x00, 0x4C, 0x05, 0x80]);
+        plain[16 + 0x3FFD] = 0x80;
+        for nes2 in [false, true] {
+            let mut game = plain.clone();
+            game[7] = if nes2 { 8 } else { 0 };
+            let mut arcade = game.clone();
+            arcade[7] |= 2;
+            if nes2 {
+                arcade[14] = 3;
+            }
+            arcade.extend(std::iter::repeat_n(0xA5, 0x2000 + 32));
+            let [mut game, mut arcade] = [game, arcade].map(|data| load_game(&data, "a.nes", None).unwrap());
+            for _ in 0..3 {
+                game.run_frame();
+                arcade.run_frame();
+            }
+            assert!(game.peek(0) > 0);
+            assert!(game.save_state() == arcade.save_state());
+        }
     }
 
     #[test]

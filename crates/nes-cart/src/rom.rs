@@ -33,8 +33,12 @@ pub enum ConsoleType {
 pub enum RomError {
     TooShort,
     BadMagic,
+    /// The file ends inside the program. Sizes of the whole file.
     Truncated { expected: usize, actual: usize },
-    Unsupported(String),
+    /// The header declares more than `MAX_ROM_BYTES`.
+    ImpossibleSize,
+    /// The header declares no PRG ROM.
+    NoProgram,
 }
 
 impl fmt::Display for RomError {
@@ -45,7 +49,8 @@ impl fmt::Display for RomError {
             RomError::Truncated { expected, actual } => {
                 write!(f, "ROM data truncated: header declares {expected} bytes, file has {actual}")
             }
-            RomError::Unsupported(s) => write!(f, "unsupported: {s}"),
+            RomError::ImpossibleSize => write!(f, "absurd ROM size in header"),
+            RomError::NoProgram => write!(f, "no PRG ROM"),
         }
     }
 }
@@ -122,6 +127,24 @@ fn nes2_rom_size(lsb: u8, msb_nibble: u8, unit: usize) -> usize {
     }
 }
 
+fn is_nes2(header: &[u8]) -> bool {
+    header[7] & 0x0C == 0x08
+}
+
+/// The PRG and CHR ROM sizes in the header (`usize::MAX`: impossible).
+fn declared_sizes(header: &[u8]) -> (usize, usize) {
+    // iNES 1.0 is the case without the high bits.
+    let high = if is_nes2(header) { header[9] } else { 0 };
+    (nes2_rom_size(header[4], high & 0x0F, 0x4000), nes2_rom_size(header[5], high >> 4, 0x2000))
+}
+
+/// How long the header (the first 16 bytes) says the file has to be.
+pub(crate) fn declared_file_size(header: &[u8]) -> usize {
+    let (prg_size, chr_size) = declared_sizes(header);
+    let trainer = if header[6] & 0x04 != 0 { 512 } else { 0 };
+    16usize.saturating_add(trainer).saturating_add(prg_size).saturating_add(chr_size)
+}
+
 fn shift_size(shift: u8) -> usize {
     if shift == 0 {
         0
@@ -157,7 +180,7 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     }
     let h = &data[0..16];
     let mut warnings = Vec::new();
-    let nes2 = (h[7] & 0x0C) == 0x08;
+    let nes2 = is_nes2(h);
 
     let flags6 = h[6];
     let flags7 = h[7];
@@ -174,8 +197,7 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
 
     let mut mapper: u16;
     let mut submapper = 0u8;
-    let mut prg_size;
-    let mut chr_size;
+    let (mut prg_size, mut chr_size) = declared_sizes(h);
     let mut prg_ram_size;
     let mut prg_nvram_size = 0;
     let mut chr_ram_size;
@@ -186,8 +208,6 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
     if nes2 {
         mapper = ((flags6 >> 4) as u16) | ((flags7 & 0xF0) as u16) | (((h[8] & 0x0F) as u16) << 8);
         submapper = h[8] >> 4;
-        prg_size = nes2_rom_size(h[4], h[9] & 0x0F, 0x4000);
-        chr_size = nes2_rom_size(h[5], h[9] >> 4, 0x2000);
         prg_ram_size = shift_size(h[10] & 0x0F);
         prg_nvram_size = shift_size(h[10] >> 4);
         chr_ram_size = shift_size(h[11] & 0x0F);
@@ -202,7 +222,13 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
             0 => ConsoleType::Nes,
             1 => ConsoleType::VsSystem,
             2 => ConsoleType::Playchoice10,
-            _ => ConsoleType::Extended(h[13] & 0x0F),
+            // The extended types start with the same three.
+            _ => match h[13] & 0x0F {
+                0 => ConsoleType::Nes,
+                1 => ConsoleType::VsSystem,
+                2 => ConsoleType::Playchoice10,
+                other => ConsoleType::Extended(other),
+            },
         };
     } else {
         // Archaic / iNES 1.0. Many old dumps have garbage ("DiskDude!") in bytes 7-15;
@@ -214,8 +240,6 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         } else {
             mapper |= (flags7 & 0xF0) as u16;
         }
-        prg_size = h[4] as usize * 0x4000;
-        chr_size = h[5] as usize * 0x2000;
         // iNES 1.0: byte 8 gives PRG RAM in 8 KiB units on clean headers (0 means 8 KiB,
         // the de-facto default; dirty headers can't be trusted).
         prg_ram_size = if !dirty && h[8] != 0 { h[8] as usize * 0x2000 } else { 0x2000 };
@@ -238,14 +262,18 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         || chr_size == usize::MAX
         || (prg_size as u64 + chr_size as u64) > MAX_ROM_BYTES
     {
-        return Err(RomError::Unsupported("absurd ROM size in header".into()));
+        return Err(RomError::ImpossibleSize);
     }
 
+    if prg_size == 0 {
+        return Err(RomError::NoProgram);
+    }
+    let expected = declared_file_size(h);
     let mut offset = 16usize;
     let trainer = if has_trainer {
         let t = data.get(offset..offset + 512).map(|s| s.to_vec());
         if t.is_none() {
-            return Err(RomError::Truncated { expected: 512, actual: data.len().saturating_sub(offset) });
+            return Err(RomError::Truncated { expected, actual: data.len() });
         }
         offset += 512;
         t
@@ -269,8 +297,8 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         offset += chr_size;
     } else {
         // Truncated dump. Tolerate it if at least some PRG is present: pad with $FF.
-        if available < 0x2000.min(prg_size) || prg_size == 0 {
-            return Err(RomError::Truncated { expected: prg_size + chr_size, actual: available });
+        if available < 0x2000.min(prg_size) {
+            return Err(RomError::Truncated { expected, actual: data.len() });
         }
         warnings.push(format!(
             "file truncated: header declares {} bytes of PRG+CHR, only {} present",
@@ -285,10 +313,6 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         chr_rom = data[offset..offset + c].to_vec();
         chr_rom.resize(chr_size, 0xFF);
         offset += c;
-    }
-
-    if prg_rom.is_empty() {
-        return Err(RomError::Unsupported("no PRG ROM".into()));
     }
 
     // Released saves use the CRC of whole pages padded with $FF.

@@ -33,6 +33,7 @@ mod mmc5;
 mod mmc5_audio;
 mod multicarts;
 mod namco163;
+mod names;
 mod nina;
 mod onebus;
 pub mod nrom;
@@ -55,6 +56,7 @@ mod vrc7;
 mod tests;
 
 pub use mmc1::NWC_DIP_SWITCHES;
+pub(crate) use names::board_name;
 
 fn single_screen(upper: bool) -> Mirroring {
     if upper {
