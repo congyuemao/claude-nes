@@ -104,5 +104,5 @@ runner=./target/release/nes-headless
 
 Inspect the four `audio-dmc` rows and their `text` fields. Check that the
 filtered run actually selected four scored ROMs. The generic `run` command
-does not parse suite tags. The regular suite retains `apu_mixer/noise` as
-informational. Its entry in the TASVideos list uses the ROM result protocol.
+does not parse suite tags. `apu_mixer/noise` has a measurement of its own in both lists, see
+[Scoring blargg's noise test](noise-test.md).

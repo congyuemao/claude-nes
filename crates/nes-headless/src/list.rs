@@ -48,6 +48,8 @@ pub enum Grader {
     HolyMapperel,
     /// blargg apu_mixer: the tone and its DMC inverse cancel (tag "mixer").
     ApuMixer,
+    /// blargg apu_mixer: fading noise, heard through its DMC inverse (tag "noise").
+    Noise,
     /// blargg DMC waveform test (tag "dmc=<case>").
     Dmc(String),
     /// volume_tests: relative channel levels against a hardware reference
@@ -100,6 +102,7 @@ impl Grader {
             Grader::FrameCrc { .. } => "crc",
             Grader::HolyMapperel => "holy",
             Grader::ApuMixer => "mixer",
+            Grader::Noise => "noise",
             Grader::Dmc(_) => "dmc",
             Grader::Volume(_) => "volume",
         }
@@ -109,7 +112,7 @@ impl Grader {
         match self {
             Grader::Text | Grader::HolyMapperel => Evidence::Rom,
             Grader::Accept(_) => Evidence::Documented,
-            Grader::ApuMixer | Grader::Dmc(_) | Grader::Volume(_) => Evidence::Measured,
+            Grader::ApuMixer | Grader::Noise | Grader::Dmc(_) | Grader::Volume(_) => Evidence::Measured,
             Grader::FrameCrc { .. } => Evidence::Recorded,
         }
     }
@@ -290,6 +293,7 @@ fn parse_entry(text: &str, base: &Path, mistakes: &mut Vec<(String, String)>) ->
                 None => Err("the file name must start with M and the mapper number".into()),
             },
             "mixer" => Ok(Grader::ApuMixer),
+            "noise" => Ok(Grader::Noise),
             "dmc" if DMC_CASES.contains(&value) => Ok(Grader::Dmc(value.into())),
             "dmc" => Err(format!("unknown DMC test (known: {})", DMC_CASES.join(", "))),
             "volume" => Ok(Grader::Volume(base.join(value))),
@@ -346,12 +350,13 @@ const TAGS: &[(&str, bool)] = &[
     ("crc", true),
     ("holy", false),
     ("mixer", false),
+    ("noise", false),
     ("dmc", true),
     ("volume", true),
 ];
 
 /// The tags that choose a grader; without one the ROM's own verdict counts.
-const GRADERS: &[&str] = &["accept", "crc", "holy", "mixer", "dmc", "volume"];
+const GRADERS: &[&str] = &["accept", "crc", "holy", "mixer", "noise", "dmc", "volume"];
 
 /// The programs `audio::dmc` can judge.
 const DMC_CASES: &[&str] = &["buffer_retained", "latency", "status", "status_irq"];

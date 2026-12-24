@@ -183,6 +183,12 @@ pub fn run_apu_mixer(path: &Path, frames: u32) -> TestResult {
         res.status = Status::Jammed;
         return res;
     }
+    // Input identity only, as for the DMC tests: much else is quiet between two loud moments.
+    let crc = nes.rom_crc32();
+    if !matches!(crc, 0xb924_6cb7 | 0xf462_d558 | 0x7097_d6f6) {
+        res.status = Status::Error(format!("not square, triangle or dmc of apu_mixer; input CRC {crc:08X}"));
+        return res;
+    }
     // Ignore the first 0.5 s: program start-up writes (e.g. the DMC DAC) cause a DC step
     // that the output high-pass turns into a short transient.
     let loud: Vec<usize> = (5..rms.len()).filter(|&i| rms[i] > 0.02).collect();

@@ -2,9 +2,10 @@
 ## The format is explained in suite.txt.
 # TASVideos: APU tests
 ## The four mixer ROMs can't hear themselves: they report "finished" at $6000, and their text says what a
-## person should hear. So the sound is measured. Fading noise needs another measurement than the three tones.
+## person should hear. So the sound is measured. Fading noise needs another measurement than the three tones
+## (docs/noise-test.md).
 ../test-roms/ntr/apu_mixer/dmc.nes 900 mixer
-../test-roms/ntr/apu_mixer/noise.nes 1800 mixer info
+../test-roms/ntr/apu_mixer/noise.nes 1800 noise
 ../test-roms/ntr/apu_mixer/square.nes 1800 mixer
 ../test-roms/ntr/apu_mixer/triangle.nes 900 mixer
 ../test-roms/ntr/apu_reset/4015_cleared.nes 3600

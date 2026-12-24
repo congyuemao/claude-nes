@@ -3,7 +3,7 @@
 ##   accept=A,B      a word on the final screen is one of the values the ROM's source gives as correct
 ##   crc=HHHHHHHH    checksum of the last frame, or of several: crc=120:HHHHHHHH,240:HHHHHHHH (see FRAMES.md)
 ##   holy            Holy Mapperel's report, for the mapper number in the file name
-##   mixer, dmc=CASE, volume=FILE    measurements of the sound
+##   mixer, noise, dmc=CASE, volume=FILE    measurements of the sound
 ## Others: input=SCRIPT (controller), pal, ntsc (checksum the NTSC filter's output), info (not scored).
 ## A mistake in any line stops the whole run. crates/nes-headless/src/list.rs has the details.
 # CPU instructions
@@ -127,7 +127,7 @@
 ../test-roms/ntr/apu_mixer/square.nes 1800 mixer
 ../test-roms/ntr/apu_mixer/triangle.nes 900 mixer
 ../test-roms/ntr/apu_mixer/dmc.nes 900 mixer
-../test-roms/ntr/apu_mixer/noise.nes 1800 mixer info
+../test-roms/ntr/apu_mixer/noise.nes 1800 noise
 # APU channel balance vs. hardware recording
 ../test-roms/ntr/volume_tests/volumes.nes 2700 volume=volume_reference_nes001.txt
 # Controller (scripted button presses)

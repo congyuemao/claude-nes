@@ -62,6 +62,7 @@ fn grade(e: &SuiteEntry) -> TestResult {
         Grader::HolyMapperel => testrom::run_holy_mapperel(&e.path, e.frames),
         Grader::Dmc(case) => audio::dmc::run(&e.path, e.frames, case, e.pal),
         Grader::ApuMixer => audio::run_apu_mixer(&e.path, e.frames),
+        Grader::Noise => audio::noise::run(&e.path, e.frames),
         Grader::Volume(reference) => audio::run_volume_test(&e.path, e.frames, reference),
     }
 }

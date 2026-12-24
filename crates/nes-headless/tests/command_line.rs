@@ -276,6 +276,16 @@ fn a_locked_up_console_never_passes() {
 }
 
 #[test]
+fn sound_measurements_know_their_programs() {
+    // Star Basket is loud, quiet and loud again, which is all that the mixer test listens for.
+    let dir = Folder::new("sound");
+    for tag in ["mixer", "noise", "dmc=latency"] {
+        let status = dir.status("star.nes", &format!("600 {tag}"));
+        assert!(status.starts_with("ERROR(") && status.contains("input CRC"), "{tag}: {status}");
+    }
+}
+
+#[test]
 fn accepted_results_are_whole_words_of_a_rom_that_did_not_fail() {
     let dir = Folder::new("accept");
     dir.write("sum.nes", printing(&["11 22", "159A7A8F"], &STAY));
