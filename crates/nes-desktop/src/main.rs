@@ -20,6 +20,7 @@ mod files;
 mod game;
 mod input;
 mod session;
+mod shutdown;
 mod video;
 #[cfg(test)]
 mod window_tests;
@@ -157,6 +158,7 @@ fn desktop(path: Option<&Path>, limit: Option<u64>) -> Result<(), String> {
     let mut input = Input::new(&sdl);
     let mut events = sdl.event_pump().map_err(|e| e.to_string())?;
 
+    shutdown::listen();
     if let Some(path) = path {
         open_game(path, &screen, &mut session)?;
     }
@@ -166,6 +168,11 @@ fn desktop(path: Option<&Path>, limit: Option<u64>) -> Result<(), String> {
     let result = catch_unwind(AssertUnwindSafe(looping))
         .unwrap_or_else(|_| Err("The player stopped because of an error of its own. (播放器内部出错，已停止运行。)".into()));
     let unsaved = session.put_away();
+    shutdown::saved();
+    if shutdown::requested() {
+        // Nobody is there to read messages, and Windows is waiting.
+        screen.unattended = true;
+    }
     show_messages(&screen, &mut session);
     unsaved.map_err(|e| format!("Not saved (没能存档): {e}"))?;
     result
@@ -242,6 +249,9 @@ fn event_loop(
     screen.set_title(&session.title(0.0))?;
 
     loop {
+        if shutdown::requested() {
+            return Ok(());
+        }
         // Waiting wakes on input as well as timeout, including on the drop screen.
         let first = if wait_ms > 0 {
             events.wait_event_timeout_ms(wait_ms)
@@ -250,7 +260,7 @@ fn event_loop(
         };
         for event in first.into_iter().chain(events.poll_iter()) {
             if handle_event(event, screen, session, input, &mut state)? == Flow::Quit {
-                if let (Err(e), false) = (session.put_away(), screen.unattended) {
+                if let (Err(e), false) = (session.put_away(), screen.unattended || shutdown::requested()) {
                     if !screen.may_lose_progress(&e) {
                         session.restart_clock();
                         continue;
@@ -324,6 +334,7 @@ fn handle_event(
 ) -> Result<Flow, String> {
     match event {
         Event::Quit { .. }
+        | Event::AppTerminating { .. }
         | Event::Window {
             win_event: WindowEvent::CloseRequested,
             ..
