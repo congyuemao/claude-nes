@@ -8,6 +8,7 @@ use crate::mapper::Mapper;
 use crate::rom::{Mirroring, RomInfo};
 
 mod a12;
+mod aa6023;
 mod action53;
 mod axrom;
 mod bandai;
@@ -88,8 +89,8 @@ pub const SUPPORTED: &[u16] = &[
     37, 38, 41, 47, 48, 57, 58, 61, 62, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 75, 76, 77, 78, 79,
     80, 82, 85, 86, 87, 88, 89, 92, 93, 94, 95, 96, 97, 101, 105, 107, 113, 118, 119, 133, 140,
     141, 144, 145, 146, 147, 148, 149, 150, 152, 153, 154, 156, 157, 158, 159, 168, 177, 179, 180,
-    184, 185, 188, 189, 193, 200, 201, 202, 203, 206, 207, 210, 212, 213, 225, 226, 227, 228, 229, 231,
-    232, 233, 234, 235, 240, 241, 242, 243, 246, 256,
+    184, 185, 188, 189, 193, 200, 201, 202, 203, 206, 207, 210, 212, 213, 224, 225, 226, 227, 228, 229,
+    231, 232, 233, 234, 235, 240, 241, 242, 243, 246, 256, 268,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +118,7 @@ pub fn create(info: &RomInfo) -> Result<Box<dyn Mapper>, CartError> {
 }
 
 pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn Mapper>, CartError> {
+    let unsupported = CartError::UnsupportedMapper { mapper: info.mapper, submapper: info.submapper };
     let m: Box<dyn Mapper> = match info.mapper {
         0 => Box::new(nrom::Nrom::new(info)),
         1 | 105 => Box::new(mmc1::Mmc1::new(info)),
@@ -168,15 +170,11 @@ pub(crate) fn create_with_header(info: &RomInfo, flags6: u8) -> Result<Box<dyn M
         185 => Box::new(cnrom::Protected::new(info)),
         188 => Box::new(karaoke::Karaoke::new(info)),
         193 => Box::new(tc112::new(info)),
+        224 | 268 => Box::new(aa6023::Aa6023::new(info).ok_or(unsupported)?),
         234 => Box::new(maxi15::Maxi15::new(info)),
         246 => Box::new(cne::Cne::new(info)),
         256 if info.submapper == 0 => Box::new(onebus::OneBus::new(info)),
-        _ => {
-            return Err(CartError::UnsupportedMapper {
-                mapper: info.mapper,
-                submapper: info.submapper,
-            })
-        }
+        _ => return Err(unsupported),
     };
     Ok(m)
 }

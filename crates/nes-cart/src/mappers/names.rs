@@ -73,7 +73,6 @@ const NAMES: &[(u16, &str, &str)] = &[
     (219, "Kasheng A9461", "卡圣 A9461"),
     (221, "NTDEC N625092 multicart", "NTDEC N625092 合卡"),
     (222, "CTC-31", "CTC-31"),
-    (224, "Jncota KT-008", "晶科泰 KT-008"),
     (236, "Realtec 8031 / 8155 multicart", "Realtec 8031 / 8155 合卡"),
     (237, "Teletubbies 420-in-1", "Teletubbies 420 合 1"),
     (245, "Waixing F003", "外星 F003"),

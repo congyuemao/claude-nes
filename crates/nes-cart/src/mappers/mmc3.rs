@@ -17,18 +17,31 @@ enum Board {
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
-struct ScanlineIrq {
+pub(super) struct ScanlineIrq {
     latch: u8,
     counter: u8,
     reload: bool,
     just_reloaded: bool,
     enabled: bool,
-    pending: bool,
-    a12: A12,
+    pub(super) pending: bool,
+    pub(super) a12: A12,
     nec: bool,
 }
 
 impl ScanlineIrq {
+    /// A write to `$C000-$FFFF`.
+    pub(super) fn write(&mut self, addr: u16, value: u8) {
+        match addr & 0xe001 {
+            0xc000 => self.latch = value,
+            0xc001 => self.request_reload(),
+            0xe000 => {
+                self.enabled = false;
+                self.pending = false;
+            }
+            _ => self.enabled = true,
+        }
+    }
+
     fn request_reload(&mut self) {
         // $C001 raises counter bits immediately. The reload flip-flop cannot
         // re-arm in the interval immediately following a forced reload.
@@ -53,7 +66,7 @@ impl ScanlineIrq {
     }
 
     /// Clocks until `pending` can be set, if it can.
-    fn clocks_left(&self) -> Option<u32> {
+    pub(super) fn clocks_left(&self) -> Option<u32> {
         if !self.enabled || self.pending {
             None
         } else if self.reload || self.counter == 0 {
@@ -63,7 +76,7 @@ impl ScanlineIrq {
         }
     }
 
-    fn address(&mut self, addr: u16) {
+    pub(super) fn address(&mut self, addr: u16) {
         if self.a12.address(addr, MMC3_MIN_LOW_CLOCKS) {
             self.clock();
         }
@@ -440,14 +453,7 @@ impl Mapper for Mmc3 {
                     }
                 }
                 0xa001 => self.protect(value),
-                0xc000 => self.irq.latch = value,
-                0xc001 => self.irq.request_reload(),
-                0xe000 => {
-                    self.irq.enabled = false;
-                    self.irq.pending = false;
-                }
-                0xe001 => self.irq.enabled = true,
-                _ => unreachable!(),
+                _ => self.irq.write(addr, value),
             },
             _ => {}
         }
