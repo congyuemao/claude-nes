@@ -141,6 +141,16 @@ function main() {
     } catch (e) { error("Fullscreen unavailable (无法全屏)", e); }
   };
   function tick(now) {
+    requestAnimationFrame(tick);
+    try { play(now); }
+    catch (e) {
+      // Not a frozen picture without a word.
+      error("The game stopped. If it doesn’t resume, reload the page to go on from the last save " +
+        "(游戏中断，如果无法继续，请刷新页面，从上次存档接着玩)", e);
+      setPaused(true);
+    }
+  }
+  function play(now) {
     const { game, paused, busy, held, wasm } = player;
     if (game && !paused && !busy && !held && !document.hidden) {
       if (previous !== null) credit = Math.min(credit + Math.max(0, now - previous), 3 * frameMs);
@@ -165,7 +175,6 @@ function main() {
         frames = 0;
       }
     }
-    requestAnimationFrame(tick);
   }
   function lookAround() {
     if (!player.game) return;
