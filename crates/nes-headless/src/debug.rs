@@ -91,6 +91,9 @@ impl DiskWatch {
 
 /// Print CPU and PPU registers ten times over `frames` frames.
 pub fn info(mut nes: Nes, frames: u32) {
+    if let Some(damage) = nes.damage() {
+        println!("{damage}");
+    }
     let mut disk = DiskWatch(None);
     disk.look(&nes, 0);
     for f in 0..frames {
