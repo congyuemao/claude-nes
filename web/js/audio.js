@@ -10,6 +10,7 @@ export function createAudio(player) {
   }
   $("volume").oninput = volume;
   $("mute").onchange = volume;
+  volume(); // Firefox keeps the slider where it was over a reload.
   // Gives `context` its loudspeaker.
   async function setupAudio(context) {
     // The speaker lives in speaker-worklet.js; the build also embeds its text in

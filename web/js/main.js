@@ -98,9 +98,9 @@ function main() {
   function status() {
     const { game, busy, paused, statePending, wasm } = player;
     const { stopped } = player;
-    const mode = stopped ? "stopped" : busy ? "loading" : !game ? "idle" : paused ? "paused" : "playing";
+    const mode = stopped ? "stopped" : !wasm ? "starting" : busy ? "loading" : !game ? "idle" : paused ? "paused" : "playing";
     const labels = {
-      loading: "Loading (载入中)", idle: "Standby (待机)", paused: "Paused (暂停)", playing: "Playing (运行中)", stopped: "Stopped (已停止)"
+      starting: "Starting (启动中)", loading: "Loading (载入中)", idle: "Standby (待机)", paused: "Paused (暂停)", playing: "Playing (运行中)", stopped: "Stopped (已停止)"
     };
     if ($("state").dataset.mode !== mode) {
       $("state").textContent = labels[mode];
@@ -367,6 +367,9 @@ function main() {
     else handleFile(e.dataTransfer.files[0]);
   });
 
+  // Firefox keeps buttons enabled over a reload, before there is anything to
+  // do what they say.
+  status();
   async function boot() {
     const { instance } = await WebAssembly.instantiate(await asset("nes-wasm", "nes_web.wasm"), {});
     const wasm = guard(instance.exports, stopped);

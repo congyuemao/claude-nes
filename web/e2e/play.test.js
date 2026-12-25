@@ -42,6 +42,27 @@ for (const [name, site] of [["the hosted player", "web"], ["the single file, hos
   });
 }
 
+test("after a reload the buttons wait for the core", async () => {
+  const { context, open, close } = await profile(browser, host.origin);
+  const page = await open("web", null);
+  await ready(page);
+  await page.locator("#volume").fill("30");
+  let load;
+  const asked = new Promise(resolve => { load = resolve; });
+  await context.route("**/nes_web.wasm", async route => { await asked; await route.continue(); });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  assert.equal(await page.locator("#state").textContent(), "Starting (启动中)");
+  for (const id of ["open", "drop-hint", "builtin", "builtin-side", "pause", "reset", "save-state", "load-state", "export-state"]) {
+    assert.equal(await page.locator("#" + id).isDisabled(), true, id);
+  }
+  assert.equal(await page.locator("#level").textContent(), await page.locator("#volume").inputValue() + "%");
+  load();
+  await ready(page);
+  await page.locator("#builtin").click();
+  await page.waitForFunction(() => document.querySelector("#state").dataset.mode === "playing");
+  await close();
+});
+
 test("a phone gets everything within its width, and choices big enough to touch", async () => {
   const { open, saved, close } = await profile(browser, host.origin,
     { viewport: { width: 375, height: 812 }, hasTouch: true });
