@@ -267,7 +267,7 @@ pub mod tests {
     fn the_disk_of_another_game_is_not_imported() {
         let folder = battery_game("disk-import").parent().unwrap().to_owned();
         fs::write(folder.join("disksys.rom"), [0xea; 0x2000]).unwrap();
-        let [one, other] = [b'1', b'2'].map(|name| {
+        let [one, other] = (*b"12").map(|name| {
             let mut side = b"\x01*NINTENDO-HVC*\x01".to_vec();
             side.extend([name; 3]);
             side.resize(65500, 0);

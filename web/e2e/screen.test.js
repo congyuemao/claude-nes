@@ -17,7 +17,9 @@ const measure = page => page.evaluate(() => {
   };
 });
 const apart = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
-const pause = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+const frames = (page, count) => page.evaluate(async count => {
+  while (count--) await new Promise(done => requestAnimationFrame(done));
+}, count);
 
 // On both sides of the page's 760 pixels, a small and a large phone, a tablet.
 // Fullscreen in Firefox is as large as the computer's screen, whatever the test
@@ -63,7 +65,7 @@ for (const [width, height] of sizes) {
             if (box.checked !== on) box.click();
           }
         }, [aspect, ntsc]);
-        await pause(page);
+        await frames(page, 2);
         const now = await measure(page), { screen, glass, buttons } = now, about = JSON.stringify({ aspect, ntsc, ...now });
         for (const box of [screen, glass, ...touch ? buttons : []]) {
           assert.ok(box.left >= -.5 && box.top >= -.5 && box.right <= w + .5 && box.bottom <= h + .5, about);
@@ -104,7 +106,7 @@ test("a tap on the touch buttons that is over between two frames reaches the gam
       }
     }, [id, at]);
     for (let wait = 0; wait < 200 && await colour() === before; wait++) await page.waitForTimeout(20);
-    await page.waitForTimeout(150); // The game has to see the button up again.
+    await frames(page, 8); // The game has to see the button up again, however slow this is.
   };
   for (let times = 1; times <= 5; times++) await tap("ab", .9);
   await tap("ab", .1);

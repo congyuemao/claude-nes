@@ -1,6 +1,6 @@
 import { $, focusScreen } from "./ui.js";
 import { createTouch } from "./touch.js";
-import { createPresses } from "./presses.js";
+import { createPresses, isOver } from "./presses.js";
 import { withBytes } from "./wasm.js";
 
 // The devices of port 2, as the player's core numbers them.
@@ -34,15 +34,16 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
   const held = createPresses();
   const { touches, clear } = createTouch();
   // Keys of the game's own keyboard that it has not looked at since they went
-  // down, and those that are up again but wait for that look.
-  const unseen = new Set(), letGo = new Set();
+  // down, with the frames they have been shown, and those that are up again but
+  // wait for that look.
+  const unseen = new Map(), letGo = new Set();
   let fast = false; // Hold Tab on the game screen: 4x speed, muted (as on desktop).
   function setFast(value) {
     if (fast !== value) flush();
     fast = value;
   }
   const port2 = $("port2");
-  let pointer = null, pendingPress = null, paddle = 128;
+  let pointer = null, pendingPress = null, shots = 0, paddle = 128;
   // Shows what is connected: an arcade cabinet takes no other device, and a
   // loaded state can bring one.
   function showDevice() {
@@ -99,7 +100,8 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     focusScreen();
     screen.setPointerCapture(e.pointerId);
     trackPointer(e);
-    pendingPress = pointer; // A quick tap can begin and end between emulated frames.
+    pendingPress = pointer; // A quick tap can begin and end between two looks of the game.
+    shots = 0;
   });
   screen.addEventListener("pointerup", e => {
     if (e.pointerType === "mouse") trackPointer(e);
@@ -134,11 +136,17 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     if (y > .5) bits |= 32;
     return bits;
   }
+  // Whether the game has looked at a port since it last got its input here (or
+  // the core, an older one from the browser's cache, can't tell).
+  const seen = port => !!(player.wasm.port_read?.(port) ?? true);
   function pollInput() {
     let pads = [];
-    const bits = held.look() | touches.look();
+    const looked = seen(0), bits = held.look(looked) | touches.look(looked);
+    for (const [code, shown] of unseen) {
+      if (isOver(shown, seen(1))) unseen.delete(code);
+      else unseen.set(code, shown + 1);
+    }
     for (const code of letGo) if (!unseen.has(code)) { typed(code, false); letGo.delete(code); }
-    unseen.clear();
     if (padsAllowed && navigator.getGamepads) {
       try {
         pads = assignPads(ports, navigator.getGamepads());
@@ -159,7 +167,7 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     if (port2.value === KEYBOARD && document.activeElement === screen && !player.busy && !player.held && !player.paused &&
         e.code !== "Tab" && e.code !== "Escape" && typed(e.code, true)) {
       e.preventDefault();
-      unseen.add(e.code);
+      unseen.set(e.code, 0);
       letGo.delete(e.code);
       return;
     }
@@ -194,9 +202,11 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
   screen.addEventListener("blur", clearInput);
   window.addEventListener("blur", clearInput);
 
+  // Before every frame.
   function aim() {
+    if (isOver(shots, seen(1))) pendingPress = null;
+    shots++;
     pointerInput(pointer?.fire ? pointer : pendingPress ?? pointer);
-    pendingPress = null;
   }
   return { aim, clearInput, forgetTaps, pollInput, gameOpened, showDevice, get fast() { return fast; } };
 }

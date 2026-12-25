@@ -652,7 +652,7 @@ fn open(image: &[u8]) -> (crate::RomInfo, Box<dyn Mapper>) {
 fn a_side_that_cannot_be_read_is_reported_and_the_others_keep_their_places() {
     let sides = [b"AAA", b"BBB", b"CCC", b"DDD"].map(side_of);
     let [a, b, c, d] = sides.each_ref().map(Vec::as_slice);
-    let (empty, junk) = (vec![0; SIDE_BYTES], vec![0x55, 0xaa].repeat(SIDE_BYTES / 2));
+    let (empty, junk) = (vec![0; SIDE_BYTES], [0x55, 0xaa].repeat(SIDE_BYTES / 2));
     let named = |image: &[u8]| -> (Vec<Option<u8>>, Option<String>) {
         let (sides, problem) = disk_sides(image).unwrap();
         (sides.iter().map(|side| side.get(16).copied()).collect(), problem)

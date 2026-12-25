@@ -18,6 +18,8 @@ struct Player {
     sample_rate: u32,
     error: String,
     fds_bios: Vec<u8>,
+    /// The CPU cycle at which each port last got its input.
+    input_at: [u64; 2],
 }
 
 impl Player {
@@ -48,6 +50,7 @@ thread_local! {
         sample_rate: 0,
         error: String::new(),
         fds_bios: Vec::new(),
+        input_at: [0; 2],
     });
 }
 
@@ -222,8 +225,23 @@ pub extern "C" fn frame_ptr() -> *const u8 {
 
 fn update_port(port: usize, update: impl FnOnce(&mut Nes)) {
     if port < 2 {
-        with_game(update);
+        PLAYER.with_borrow_mut(|p| {
+            if let Some(nes) = &mut p.game {
+                update(nes);
+                p.input_at[port] = nes.cycle_count;
+            }
+        });
     }
+}
+
+/// Whether the game has looked at this port since it last got its input. A
+/// busy game leaves out a frame now and then.
+#[no_mangle]
+pub extern "C" fn port_read(port: usize) -> bool {
+    PLAYER.with_borrow(|p| match (&p.game, p.input_at.get(port)) {
+        (Some(nes), Some(&cycle)) => nes.port_read_after(port, cycle),
+        _ => false,
+    })
 }
 
 #[no_mangle]
@@ -509,6 +527,7 @@ mod tests {
                 set_vaus(port, 200, true);
                 get_device(port);
             }
+            port_read(port);
         }
         for rate in [0, 1, 48_000, u32::MAX] {
             audio_init(rate);
@@ -636,6 +655,43 @@ mod tests {
             set_device(1, kind);
             assert_eq!(get_device(1), 0);
         }
+    }
+
+    #[test]
+    fn the_page_hears_whether_the_game_has_looked_at_a_port() {
+        assert!(!port_read(0), "no game");
+        // Waits for the picture to end four times, then reads controller 1.
+        let mut rom = cartridge(1);
+        let code = [
+            0xa2, 4, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0xca, 0xd0, 0xf8, // LDX #4; wait: BIT $2002; BPL wait; DEX; BNE wait
+            0xad, 0x16, 0x40, 0x4c, 0x00, 0x80, // LDA $4016; JMP $8000
+        ];
+        let end = rom.len();
+        for bank in [16, end - 0x4000] {
+            rom[bank..bank + code.len()].copy_from_slice(&code);
+            rom[bank + 13 + 1..bank + 13 + 3].copy_from_slice(&[0x00, 0x80]);
+        }
+        rom[end - 4..end - 2].copy_from_slice(&[0x00, 0x80]);
+        assert_eq!(load(&rom), 0);
+        let mut looks = Vec::new();
+        for _ in 0..24 {
+            set_buttons(0, 1);
+            set_buttons(1, 1);
+            assert!(!port_read(0), "not before the frame");
+            run_frame();
+            looks.push(port_read(0));
+            assert!(!port_read(1) && !port_read(2));
+        }
+        let looks: Vec<usize> = (0..24).filter(|&i| looks[i]).collect();
+        assert!((5..=6).contains(&looks.len()) && looks.windows(2).all(|two| two[1] - two[0] >= 4), "{looks:?}");
+        // One look counts until there is new input.
+        set_buttons(0, 0);
+        for _ in 0..6 {
+            run_frame();
+        }
+        assert!(port_read(0));
+        set_zapper(1, 0, 0, true);
+        assert!(port_read(0) && !port_read(1));
     }
 
     #[test]

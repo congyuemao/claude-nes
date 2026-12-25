@@ -7,7 +7,10 @@ import { createInput, possible } from "../js/input.js";
 const A = 1, B = 2, up = 16, down = 32, left = 64, right = 128;
 function start() {
   const get = createPage(), seen = [], shots = [], typed = [], memory = new Uint8Array(64);
+  // Whether the game looks at its ports in every frame.
+  const game = { looks: true };
   const wasm = {
+    port_read: () => game.looks,
     memory: { buffer: memory.buffer }, alloc: () => 8, dealloc() {}, get_device: () => 0, set_device() {},
     keyboard_release() { typed.push("release"); },
     keyboard_key(ptr, len, pressed) {
@@ -23,7 +26,7 @@ function start() {
   const finger = (id, type, x = 90, pointerId = 1) => get(id).dispatchEvent(Object.assign(new Event(type, { cancelable: true }),
     { isPrimary: true, pointerId, pointerType: "touch", clientX: x, clientY: 50, button: 0, buttons: type === "pointerdown" ? 1 : 0 }));
   return {
-    get, input, seen, shots, typed, finger,
+    get, input, seen, shots, typed, finger, game, wasm,
     // A finger that goes up: the page loses its capture as well.
     lift: (id, pointerId = 1) => { finger(id, "pointerup", 90, pointerId); finger(id, "lostpointercapture", 90, pointerId); },
     key: (type, code, more) => document.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { code, ...more })),
@@ -62,6 +65,50 @@ test("a tap between two looks is seen once, by finger and by key", () => {
   key("keydown", "KeyX", { repeat: true });
   key("keyup", "KeyX");
   assert.deepEqual(looks(1), [0]);
+});
+
+test("a tap waits for a game that is too busy to look, but not for long", () => {
+  const { get, input, finger, lift, looks, key, game, shots, typed } = start();
+  const tap = () => { finger("ab", "pointerdown"); lift("ab"); };
+  game.looks = false;
+  tap();
+  assert.deepEqual(looks(3), [A, A, A]);
+  game.looks = true;
+  assert.deepEqual(looks(2), [0, 0]);
+  game.looks = false;
+  tap();
+  assert.deepEqual(looks(9), [A, A, A, A, A, A, 0, 0, 0]);
+  // What is held needs no such help, and ends at once.
+  finger("ab", "pointerdown");
+  assert.equal(looks(9).at(-1), A);
+  lift("ab");
+  assert.deepEqual(looks(1), [0]);
+  // The same for the Zapper and the game's own keyboard.
+  get("port2").value = "1";
+  finger("screen", "pointerdown");
+  finger("screen", "pointerup");
+  for (let i = 0; i < 3; i++) input.aim();
+  game.looks = true;
+  input.aim();
+  assert.deepEqual(shots, [true, true, true, false]);
+  get("port2").value = "3";
+  game.looks = false;
+  typed.length = 0;
+  key("keydown", "KeyQ");
+  key("keyup", "KeyQ");
+  looks(4);
+  assert.deepEqual(typed, ["KeyQ down"]);
+  game.looks = true;
+  looks(1);
+  assert.deepEqual(typed, ["KeyQ down", "KeyQ up"]);
+});
+
+test("a core that can't tell whether the game has looked gets one frame", () => {
+  const { finger, lift, looks, wasm } = start();
+  delete wasm.port_read;
+  finger("ab", "pointerdown");
+  lift("ab");
+  assert.deepEqual(looks(2), [A, 0]);
 });
 
 test("taps of several fingers come together, on top of what is held", () => {

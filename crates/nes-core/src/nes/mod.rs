@@ -430,6 +430,14 @@ impl Nes {
 
     /// The buttons held on a controller. On a Vs. cabinet, Select is a coin
     /// and Start begins the game (see `vs::VsControls`).
+    /// Whether the game has read this controller port after CPU cycle `cycle`.
+    /// It need not do so in every frame. The ports of an arcade cabinet are
+    /// wired in ways of their own, so there either will do.
+    pub fn port_read_after(&self, port: usize, cycle: u64) -> bool {
+        let read = |port: usize| (cycle.wrapping_add(1)..=self.cycle_count).contains(&self.last_ctrl_read[port & 1]);
+        read(port) || self.vs.is_some() && read(port ^ 1)
+    }
+
     pub fn set_buttons(&mut self, port: usize, buttons: u8) {
         if self.vs.is_some() {
             return self.set_vs_buttons(port & 1, buttons);
