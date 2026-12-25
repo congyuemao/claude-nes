@@ -124,7 +124,7 @@ jobs:
           if [ -z "$AGAIN" ]; then npm test; exit; fi
           failed=0
           for round in $(seq 40); do
-            npm test -- --test-name-pattern="$AGAIN" > round.txt || { failed=$((failed + 1)); echo "== round $round"; grep -A 20 'not ok' round.txt; }
+            npm test -- --test-force-exit --test-name-pattern="$AGAIN" > round.txt || { failed=$((failed + 1)); echo "== round $round"; grep -A 20 'not ok' round.txt; }
           done
           grep -E '^# (pass|skipped)' round.txt
           echo "$failed of 40 rounds failed"
