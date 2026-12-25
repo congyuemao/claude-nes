@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      again:
+        description: Only the browser tests whose name matches this, 40 times, to catch what fails now and then
+        type: string
   # release.yml runs exactly these checks before it publishes anything.
   workflow_call:
 
@@ -14,6 +18,7 @@ permissions:
 jobs:
   unit:
     name: unit tests (${{ matrix.os }})
+    if: ${{ !inputs.again }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +39,7 @@ jobs:
 
   accuracy:
     name: test ROMs
+    if: ${{ !inputs.again }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -111,7 +117,15 @@ jobs:
         working-directory: web/e2e
         env:
           BROWSER: ${{ matrix.browser }}
+          AGAIN: ${{ inputs.again }}
         run: |
           npm ci
           npx playwright install --with-deps ${{ matrix.browser }}
-          npm test
+          if [ -z "$AGAIN" ]; then npm test; exit; fi
+          failed=0
+          for round in $(seq 40); do
+            npm test -- --test-name-pattern="$AGAIN" > round.txt || { failed=$((failed + 1)); echo "== round $round"; grep -A 20 'not ok' round.txt; }
+          done
+          grep -E '^# (pass|skipped)' round.txt
+          echo "$failed of 40 rounds failed"
+          [ "$failed" = 0 ]
