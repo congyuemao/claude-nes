@@ -41,9 +41,10 @@ pub struct Fds {
     #[serde(skip)]
     labels: Vec<Option<[u8; 4]>>,
     /// Versions up to v0.4.0 only saw the sides before the first one that
-    /// can't be read. If there is one: how many, and their `side_len`.
+    /// can't be read. If there is one: how many, their `side_len`, and the
+    /// disk as it is in the image.
     #[serde(skip)]
-    old_layout: Option<(usize, usize)>,
+    old_layout: Option<(usize, usize, Vec<u8>)>,
     inserted: Option<usize>,
     /// Side to insert and the cycles until it is in.
     pending: Option<(usize, u32)>,
@@ -61,10 +62,13 @@ pub struct Fds {
     /// nothing pending: frames until side A goes back in.)
     attempt: Option<u32>,
     /// Frames until the next question whether the game waits for another
-    /// side; more than `PAUSE_FRAMES` while there is one.
+    /// side; more than `PAUSE_FRAMES` while there is one. With the drive empty:
+    /// frames until the time in `pending` begins.
     next_question: Option<u32>,
     last_check: u32,
     checks: u32,
+    #[serde(skip)]
+    reads: swap::Reads,
     /// The side the game waits for, if the question had that answer.
     #[serde(skip)]
     wanted: Option<usize>,
@@ -111,7 +115,7 @@ impl Fds {
     fn new(info: &RomInfo, sides: &[&[u8]]) -> Result<Self, String> {
         let (disk, side_len) = image::expand(sides)?;
         let old_layout = match sides.iter().position(|side| side.is_empty()) {
-            Some(gap) => Some((gap, image::expand(&sides[..gap])?.1)),
+            Some(gap) => Some((gap, image::expand(&sides[..gap])?.1, disk.clone())),
             None => None,
         };
         let mut fds = Fds {
@@ -132,6 +136,7 @@ impl Fds {
             next_question: None,
             last_check: 0,
             checks: 0,
+            reads: swap::Reads::default(),
             wanted: None,
             trial: None,
             timer: Timer::default(),
@@ -161,7 +166,7 @@ impl Fds {
 
     /// Take the sides from what an older version saved of a damaged image.
     fn take_old_disk(&mut self, data: &[u8]) -> bool {
-        let Some((sides, side_len)) = self.old_layout else { return false };
+        let Some((sides, side_len, _)) = self.old_layout else { return false };
         if data.len() != sides * side_len {
             return false;
         }
@@ -174,12 +179,14 @@ impl Fds {
 
     fn restore(&mut self, live: &Self) -> Result<(), String> {
         self.labels.clone_from(&live.labels);
-        self.old_layout = live.old_layout;
-        if live.old_layout == Some((self.sides, self.side_len)) {
-            let old = std::mem::replace(&mut self.disk, live.disk.clone());
-            (self.sides, self.side_len) = (live.sides, live.side_len);
-            if !self.take_old_disk(&old) {
-                return Err("Invalid FDS disk".into());
+        self.old_layout.clone_from(&live.old_layout);
+        if let Some((sides, side_len, image)) = &live.old_layout {
+            if (self.sides, self.side_len) == (*sides, *side_len) {
+                let old = std::mem::replace(&mut self.disk, image.clone());
+                (self.sides, self.side_len) = (live.sides, live.side_len);
+                if !self.take_old_disk(&old) {
+                    return Err("Invalid FDS disk".into());
+                }
             }
         }
         if self.disk.len() != live.disk.len()
@@ -201,9 +208,15 @@ impl Fds {
         // Older versions kept the drive empty in another way, and could give up
         // on a disk for good.
         if self.inserted.is_none() && self.pending.is_none() {
-            if let Some(frames) = self.attempt.take() {
-                self.pending = Some((0, frames.min(LONG_EMPTY_FRAMES) * FRAME_CYCLES));
+            match self.attempt.take() {
+                Some(0) => self.pending = Some((0, 0)),
+                Some(frames) => self.goes_in_after(0, frames.min(LONG_EMPTY_FRAMES)),
+                None => {}
             }
+        }
+        // The rest of a change is never longer than that.
+        if self.pending.is_some() {
+            self.next_question = self.next_question.filter(|&frames| frames <= LONG_EMPTY_FRAMES);
         }
         self.auto_disabled = false;
         self.audio.validate()
@@ -337,8 +350,7 @@ impl Mapper for Fds {
         if soft {
             // The console's reset line does not reach the RAM adapter, but
             // whatever the game was waiting for is over.
-            self.next_question = None;
-            self.wanted = None;
+            self.cancel_swap();
         } else {
             self.power_on();
         }
@@ -384,6 +396,7 @@ impl Mapper for Fds {
         self.auto_swap = on;
         self.next_question = None;
         self.wanted = None;
+        self.reads = swap::Reads::default();
     }
 
     fn disk_question(&self) -> Option<u32> {

@@ -843,3 +843,438 @@ fn a_bios_is_eight_kib_the_cpu_can_start_in() {
     assert!(can_be_bios(&bios));
     assert!(!can_be_bios(&bios[1..]) && !can_be_bios(&[0xff; 0x2010]) && !can_be_bios(&[]));
 }
+
+// From the review of the automatic changes by Codex.
+
+#[test]
+fn a_header_check_cannot_redirect_a_running_write() {
+    let mut f = drive();
+
+    read_bytes(&mut f, 3);
+    assert!(f.drive.scanning);
+
+    f.cpu_write(0x4025, 0x69);
+    f.cpu_write(0x4024, 0x5a);
+
+    for _ in 0..150 {
+        f.cpu_clock();
+    }
+
+    let p = f.drive.position;
+    let other = f.side_len + p;
+    let before = f.disk[other];
+
+    assert_eq!(f.disk[p - 1], 0x5a);
+    assert_ne!(before, 0x5a);
+
+    f.bios_hook(&[
+        1, b'T', b'S', b'T', b' ', 0xff, 1, 0xff, 0xff, 0xff,
+    ]);
+
+    for _ in 0..150 {
+        f.cpu_clock();
+    }
+
+    assert_eq!(f.disk[other], before, "write crossed onto side B");
+    assert_eq!(f.inserted, Some(0));
+}
+
+#[test]
+fn identical_sparse_polling_is_not_evidence_of_a_change() {
+    let mut real = drive();
+    search_in_vain(&mut real);
+
+    for _ in 0..5 {
+        real.cpu_read(0x4032, 0);
+    }
+    frames(&mut real, 1);
+    assert_eq!(real.disk_question(), Some(0));
+
+    let mut copy = real.clone();
+    copy.start_disk_trial();
+
+    frames(&mut real, 80);
+    frames(&mut copy, 80);
+
+    assert_eq!(real.cpu_read(0x4032, 0) & 7, 2);
+    assert_eq!(copy.cpu_read(0x4032, 0) & 7, 2);
+
+    frames(&mut real, 13);
+    frames(&mut copy, 13);
+
+    if let Some(side) = copy.disk_wanted() {
+        real.set_disk_wanted(side);
+    }
+
+    frames(&mut real, 67);
+    assert_eq!(real.cpu_read(0x4032, 0) & 1, 0);
+    assert_eq!(real.inserted, Some(0));
+}
+
+#[test]
+fn automatic_change_states_pass_the_v040_pending_check() {
+    let mut f = drive();
+    search_in_vain(&mut f);
+    frames_until_ejected(&mut f, 10);
+
+    f.set_disk_wanted(1);
+    assert_eq!(f.cpu_read(0x4032, 0) & 1, 1);
+
+    let state = f.save_state();
+    let (wire, _): (Fds, Vec<u8>) =
+        crate::mapper::decode(&state).unwrap();
+
+    // v0.4.0, Fds::restore.
+    assert!(
+        !wire.pending.is_some_and(|(s, n)| {
+            s >= wire.sides || n > 1_800_000
+        }),
+        "v0.4.0 rejects {:?}",
+        wire.pending
+    );
+}
+
+#[test]
+fn a_bios_check_does_not_cancel_a_manual_insertion() {
+    let mut f = drive();
+    let a = [1, b'T', b'S', b'T', b' ', 0xff, 0, 0xff, 0xff, 0xff];
+
+    f.insert_disk(Some(1));
+    f.bios_hook(&a);
+
+    assert_eq!(f.inserted, None);
+    assert_eq!(f.pending, Some((1, SWAP_CYCLES)));
+}
+
+#[test]
+fn a_bios_check_respects_an_explicitly_empty_drive() {
+    let mut f = drive();
+    f.insert_disk(None);
+
+    f.bios_hook(&[0xff; 10]);
+
+    assert_eq!(f.inserted, None);
+    assert_eq!(f.pending, None);
+    assert_eq!(f.cpu_read(0x4032, 0) & 1, 1);
+}
+
+#[test]
+fn an_ambiguous_trial_answer_must_still_match_the_header() {
+    let mut f = two_disks();
+    f.start_disk_trial();
+
+    f.cpu_read(0x4032, 0);
+    frames(&mut f, 40);
+    f.cpu_read(0x4032, 0);
+    frames(&mut f, 40);
+    assert_eq!(f.cpu_read(0x4032, 0) & 1, 0);
+
+    let a = [
+        0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0, 0, 0xff, 0xff,
+    ];
+    f.bios_hook(&a);
+    frames(&mut f, CONFIRM_FRAMES);
+
+    assert_eq!(f.disk_wanted(), Some(2));
+}
+
+#[test]
+fn old_disk_state_has_a_deterministic_missing_side() {
+    let a = side_of(b"AAA");
+    let c = side_of(b"CCC");
+    let hole = vec![0; SIDE_BYTES];
+
+    let (_, old) = open(&image_of(None, &[&a]));
+    let saved = old.save_state();
+
+    let full = image_of(Some(3), &[&a, &hole, &c]);
+    let (_, mut fresh) = open(&full);
+    let (_, mut played) = open(&full);
+
+    let mut data = played.battery_ram().unwrap().to_vec();
+    let at = 2 * (data.len() / 3) + LEAD_IN + 500;
+    data[at] = 0x77;
+    assert_eq!(played.load_battery_ram(&data), BatteryFit::Exact);
+
+    fresh.load_state(&saved).unwrap();
+    played.load_state(&saved).unwrap();
+
+    assert_eq!(
+        fresh.battery_ram().unwrap()[at],
+        played.battery_ram().unwrap()[at]
+    );
+}
+
+#[test]
+fn slow_background_polling_is_not_a_missed_change() {
+    let mut f = drive();
+    f.inserted = Some(1);
+    f.attempt = Some(1);
+    f.searched = Some(0);
+
+    for poll in 1..=MISSED_CHECKS + 1 {
+        f.frame = f.frame.wrapping_add(1);
+        f.count_frame();
+
+        assert_eq!(
+            f.cpu_read(0x4032, 0) & 1,
+            0,
+            "background poll {poll} ejected the disk"
+        );
+    }
+}
+
+#[test]
+fn reset_drops_obsolete_retry_evidence() {
+    let mut f = drive();
+    f.inserted = Some(1);
+    f.attempt = Some(1);
+    f.searched = Some(0);
+    f.checks = MISSED_CHECKS;
+    f.last_check = f.frame;
+
+    f.reset(true);
+
+    assert_eq!(f.cpu_read(0x4032, 0) & 1, 0);
+    assert_eq!(f.inserted, Some(1));
+}
+
+#[test]
+fn a_reset_ends_what_the_game_was_waiting_for() {
+    let mut fds = drive();
+    search_in_vain(&mut fds);
+    frames_until_ejected(&mut fds, 10);
+    assert!(fds.disk_question().is_some());
+    fds.reset(true);
+    // It looks at the drive while it starts again, but has not read it yet.
+    for _ in 0..200 {
+        frames(&mut fds, 1);
+        fds.cpu_read(0x4032, 0);
+        assert_eq!(fds.disk_question(), None);
+    }
+    search_in_vain(&mut fds);
+    frames_until_ejected(&mut fds, 10);
+    assert!(fds.disk_question().is_some());
+    // The same for one that keeps looking after a change it has missed.
+    fds.set_disk_wanted(1);
+    fds.cpu_read(0x4032, 0);
+    frames(&mut fds, EMPTY_FRAMES + 1);
+    for _ in 0..MISSED_CHECKS {
+        fds.cpu_read(0x4032, 0);
+    }
+    fds.reset(true);
+    assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
+    assert_eq!((fds.inserted, fds.attempt), (Some(1), None));
+}
+
+#[test]
+fn saturated_poll_counter_cannot_hold_the_drive_empty_forever() {
+    let mut f = drive();
+    f.inserted = None;
+    f.pending = Some((1, 0));
+    f.attempt = Some(1);
+    f.checks = u32::MAX;
+    f.last_check = f.frame;
+
+    let state = f.save_state();
+
+    // Rejecting an impossible state would also be a valid fix.
+    if f.load_state(&state).is_err() {
+        return;
+    }
+
+    for _ in 0..10 {
+        frames(&mut f, 1);
+        f.cpu_read(0x4032, 0);
+    }
+
+    assert_eq!(f.inserted, Some(1));
+}
+
+#[test]
+fn a_late_answer_survives_until_the_next_valid_poll() {
+    let mut f = drive();
+    f.searched = Some(0);
+    f.checks = CHECKS_TO_ASK;
+    f.last_check = f.frame;
+    f.next_question = Some(PAUSE_FRAMES);
+
+    assert_eq!(f.disk_question(), Some(ASK_FRAMES));
+    f.set_disk_wanted(1);
+
+    frames(&mut f, 40);
+
+    assert_eq!(f.cpu_read(0x4032, 0) & 1, 1);
+    assert_eq!(f.disk_inserted(), Some(1));
+}
+
+#[test]
+fn legacy_empty_drive_respects_the_remaining_frame_phase() {
+    let mut f = drive();
+
+    f.inserted = None;
+    f.pending = None;
+    f.attempt = Some(1);
+    f.searched = Some(0);
+    f.frame_clock = FRAME_CYCLES - 1;
+
+    let state = f.save_state();
+    f.load_state(&state).unwrap();
+
+    f.cpu_clock();
+
+    assert_eq!(f.inserted, Some(0));
+    assert_eq!(f.cpu_read(0x4032, 0) & 1, 0);
+}
+
+#[test]
+fn disabled_legacy_state_cannot_keep_a_question_alive() {
+    let mut f = drive();
+
+    f.auto_swap = false;
+    f.searched = Some(0);
+    f.attempt = Some(0);
+    f.next_question = Some(200);
+
+    let state = f.save_state();
+    f.load_state(&state).unwrap();
+
+    frames(&mut f, ASK_FRAMES + PAUSE_FRAMES + 1);
+
+    assert_eq!(f.disk_question(), None);
+}
+
+#[test]
+fn a_copy_that_looks_again_has_not_answered() {
+    // It looks every 80 frames, and once while the drive is empty. For a while
+    // it seems to have lost interest.
+    let mut copy = drive();
+    search_in_vain(&mut copy);
+    copy.start_disk_trial();
+    frames(&mut copy, 40);
+    assert_eq!(copy.cpu_read(0x4032, 0) & 1, 1);
+    for _ in 0..3 {
+        frames(&mut copy, 79);
+        assert!(copy.trial.unwrap().went());
+        assert_eq!(copy.disk_wanted(), None);
+        copy.cpu_read(0x4032, 0);
+        assert!(!copy.trial.unwrap().went());
+        frames(&mut copy, 1);
+        assert_eq!(copy.disk_wanted(), None);
+    }
+    // Then it really has.
+    frames(&mut copy, QUIET_FRAMES + CONFIRM_FRAMES);
+    assert_eq!(copy.disk_wanted(), Some(1));
+}
+
+#[test]
+fn what_a_copy_does_before_it_has_seen_the_empty_drive_is_no_answer() {
+    let any = [0xff; 10];
+    for by_the_bios in [true, false] {
+        for seen in [true, false] {
+            let mut copy = drive();
+            search_in_vain(&mut copy);
+            copy.start_disk_trial();
+            if seen {
+                copy.cpu_read(0x4032, 0);
+            }
+            frames(&mut copy, EMPTY_FRAMES + 2);
+            // It is in again: that looks like it always did.
+            assert_eq!(copy.cpu_read(0x4032, 0) & 1, 0);
+            if by_the_bios {
+                copy.bios_hook(&any);
+            } else {
+                read_bytes(&mut copy, 20);
+            }
+            frames(&mut copy, CONFIRM_FRAMES);
+            assert_eq!(copy.disk_wanted(), seen.then_some(1), "BIOS: {by_the_bios}");
+        }
+    }
+}
+
+#[test]
+fn the_drive_is_empty_for_as_many_frames_as_ever_also_over_a_saved_state() {
+    // The disk goes in as the frame begins, whenever it went out.
+    for clock in [0, 1, 12_345, FRAME_CYCLES - 1] {
+        for (attempt, frames) in [(1, EMPTY_FRAMES), (2, LONG_EMPTY_FRAMES)] {
+            for save_after in [None, Some(0), Some(5 * FRAME_CYCLES), Some(16 * FRAME_CYCLES), Some(17 * FRAME_CYCLES), Some(70 * FRAME_CYCLES)] {
+                let mut fds = drive();
+                fds.frame_clock = clock;
+                fds.goes_in_after(1, frames);
+                fds.inserted = None;
+                fds.attempt = Some(attempt);
+                let all = frames * FRAME_CYCLES - clock;
+                for cycle in 0..all {
+                    if save_after == Some(cycle) {
+                        let state = fds.save_state();
+                        fds = drive();
+                        fds.load_state(&state).unwrap();
+                        assert!(fds.save_state() == state);
+                    }
+                    assert_eq!(fds.inserted, None, "after {cycle} of {all}");
+                    assert!(fds.pending.unwrap().1 <= 1_800_000);
+                    fds.cpu_clock();
+                }
+                assert_eq!((fds.inserted, fds.pending, fds.next_question), (Some(1), None, None));
+            }
+        }
+    }
+    // A state that says it takes for ever does not get that.
+    let mut fds = drive();
+    fds.goes_in_after(1, EMPTY_FRAMES);
+    fds.inserted = None;
+    fds.next_question = Some(u32::MAX);
+    let state = fds.save_state();
+    fds.load_state(&state).unwrap();
+    frames(&mut fds, EMPTY_FRAMES);
+    assert_eq!(fds.inserted, Some(1));
+}
+
+#[test]
+fn a_game_that_never_reads_what_it_asked_for_gets_ten_changes_the_later_ones_longer() {
+    let mut fds = drive();
+    search_in_vain(&mut fds);
+    let mut empty = Vec::new();
+    for _ in 0..15 {
+        // It looks once per frame, and the copy says every time that it waits.
+        let Some(_) = (0..400).find(|_| {
+            frames(&mut fds, 1);
+            fds.cpu_read(0x4032, 0);
+            fds.disk_question().is_some()
+        }) else { break };
+        let side = 1 - fds.inserted.unwrap();
+        fds.set_disk_wanted(side);
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 1);
+        empty.push((0..).take_while(|_| { frames(&mut fds, 1); fds.inserted.is_none() }).count() as u32 + 1);
+        assert_eq!(fds.inserted, Some(side));
+    }
+    assert_eq!(empty.len(), MAX_ATTEMPTS as usize);
+    assert_eq!((empty[0], &empty[1..]), (EMPTY_FRAMES, &[LONG_EMPTY_FRAMES; 9][..]));
+    // Once it reads the disk, everything starts again.
+    search_in_vain(&mut fds);
+    frames_until_ejected(&mut fds, 10);
+    assert_eq!((fds.disk_question().is_some(), fds.attempt), (true, None));
+}
+
+#[test]
+fn sides_count_as_they_are_now_not_as_they_were_in_the_image() {
+    // The third one can't be read in the image. A copying program writes a
+    // disk to it, and wipes the second.
+    let [a, b, c] = [b"AAA", b"BBB", b"CCC"].map(side_of);
+    let (info, _) = open(&image_of(None, &[&a]));
+    let image = image_of(Some(4), &[&a, &b, &[0; SIDE_BYTES], &c]);
+    let mut fds = Fds::new(&info, &disk_sides(&image).unwrap().0).unwrap();
+    fds.start_disk_trial();
+    assert_eq!(fds.pending.map(|(side, _)| side), Some(1));
+    let len = fds.side_len;
+    fds.disk.copy_within(len..2 * len, 2 * len);
+    fds.disk[len..2 * len].fill(0);
+    fds.inserted = Some(0);
+    fds.pending = None;
+    fds.start_disk_trial();
+    assert_eq!(fds.pending.map(|(side, _)| side), Some(2));
+    let mut fds = Fds { trial: None, inserted: Some(0), pending: None, ..fds };
+    fds.bios_hook(&[0, b'B', b'B', b'B', 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+    assert_eq!(fds.inserted, Some(2));
+}

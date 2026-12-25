@@ -62,7 +62,9 @@ impl Fds {
 
     pub(super) fn clock_drive(&mut self) {
         if let Some((side, cycles)) = self.pending {
-            if cycles > 0 {
+            if !self.pending_runs() {
+                // Not yet.
+            } else if cycles > 0 {
                 self.pending = Some((side, cycles - 1));
             } else if self.may_go_in() {
                 self.disk_goes_in(side);

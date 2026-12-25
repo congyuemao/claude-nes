@@ -412,9 +412,14 @@ impl Nes {
     /// Run a number of CPU cycles (at instruction granularity).
     pub fn run_cycles(&mut self, cycles: u64) {
         let start = self.cycle_count;
-        let frame = self.ppu.frame_count;
+        let mut frame = self.ppu.frame_count;
         while self.cycle_count.wrapping_sub(start) < cycles {
             self.run_instruction();
+            if self.ppu.frame_count != frame {
+                self.settle();
+                self.disk_question_after(frame);
+                frame = self.ppu.frame_count;
+            }
         }
         self.settle();
         self.disk_question_after(frame);

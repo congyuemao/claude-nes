@@ -44,6 +44,21 @@ impl Peripheral {
         }
     }
 
+    /// Take over what the player does with the same device on another console,
+    /// but not how far the game there has got with reading it.
+    pub(crate) fn follow(&mut self, other: &Peripheral) {
+        match (self, other) {
+            (Self::Zapper { aim, trigger }, Self::Zapper { aim: to, trigger: pulled }) => (*aim, *trigger) = (*to, *pulled),
+            (Self::Vaus { position, fire, .. }, Self::Vaus { position: to, fire: pressed, .. }) => {
+                (*position, *fire) = (*to, *pressed);
+            }
+            (Self::Keyboard(keys), Self::Keyboard(held)) => keys.hold_the_keys_of(held),
+            (Self::Joypad, Self::Joypad) => {}
+            // Another device has been plugged in.
+            (own, other) => *own = other.clone(),
+        }
+    }
+
     /// Aim and trigger of a Zapper (ignored for other devices).
     pub(crate) fn aim_zapper(&mut self, to: Option<(u8, u8)>, pulled: bool) {
         if let Self::Zapper { aim, trigger } = self {

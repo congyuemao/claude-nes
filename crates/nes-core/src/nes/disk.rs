@@ -3,10 +3,10 @@
 //!
 //! Only the game knows, so the question goes to the game: the console copies
 //! itself, changes the disk in the copy and runs it beside the game, a frame
-//! for a frame, with no buttons pressed. If the copy goes for the new disk, or
-//! stops looking at the drive, the game was waiting, and the board makes the
-//! change for real. The real game notices nothing of a question whose answer is
-//! no.
+//! for a frame. The player does the same to both, so whatever the copy does
+//! otherwise comes from the disk. If it goes for the new one, or stops looking
+//! at the drive, the game was waiting, and the board makes the change for real.
+//! The real game notices nothing of a question whose answer is no.
 
 use super::Nes;
 
@@ -31,6 +31,10 @@ impl Nes {
             self.disk_trial = self.copy_with_disk_change().map(Box::new);
             return;
         };
+        for port in 0..2 {
+            copy.controllers[port].buttons = self.controllers[port].buttons;
+            copy.peripherals[port].follow(&self.peripherals[port]);
+        }
         copy.run_frame();
         if let Some(side) = copy.cart.disk_wanted() {
             self.cart.set_disk_wanted(side);
@@ -41,9 +45,7 @@ impl Nes {
     fn copy_with_disk_change(&self) -> Option<Nes> {
         let mut copy = Nes::assemble(self.region, (self.mapper_id, self.submapper), self.rom_crc32, None, self.cart.copy_board()?);
         copy.load_state(&self.save_state()).ok()?;
-        for port in 0..2 {
-            copy.set_buttons(port, 0);
-        }
+        copy.famicom_paddle = self.famicom_paddle;
         copy.cart.start_disk_trial();
         Some(copy)
     }
@@ -52,6 +54,7 @@ impl Nes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controller::{InputDevice, Peripheral};
 
     const WAITS: u8 = 0;
     const ONLY_NOTES_CHANGES: u8 = 1;
@@ -249,5 +252,83 @@ mod tests {
             assert!(nes.disk_trial.is_none());
         }
         assert_eq!(nes.disk_inserted(), Some(1));
+    }
+
+    #[test]
+    fn releasing_a_button_in_the_copy_is_not_a_disk_request() {
+        let mut n = console(ONLY_NOTES_CHANGES);
+        run_until(&mut n, |n| n.disk_trial.is_some());
+
+        // Drop the existing copy but preserve the completed search.
+        n.set_auto_disk(true);
+        n.set_buttons(0, 1);
+
+        // LDA #1; STA $4016
+        // loop: LDA $4016; AND #1; BNE held
+        // JMP $E080                  ; read the current disk
+        // held: LDA $4032; JMP loop
+        let code = [
+            0xa9, 1, 0x8d, 0x16, 0x40,
+            0xad, 0x16, 0x40, 0x29, 1, 0xd0, 3,
+            0x4c, 0x80, 0xe0,
+            0xad, 0x32, 0x40, 0x4c, 5, 2,
+        ];
+
+        n.ram[0x200..0x200 + code.len()].copy_from_slice(&code);
+        n.pc = 0x200;
+
+        for _ in 0..110 {
+            n.run_frame();
+        }
+
+        assert_eq!(n.disk_inserted(), Some(0));
+    }
+
+    #[test]
+    fn batched_cycles_advance_the_disk_trial_each_frame() {
+        let mut normal = console(WAITS);
+        let mut batched = console(WAITS);
+
+        run_until(&mut normal, |n| n.disk_trial.is_some());
+        run_until(&mut batched, |n| n.disk_trial.is_some());
+
+        for _ in 0..200 {
+            normal.run_frame();
+        }
+
+        batched.run_cycles(200 * 29_780);
+
+        assert_eq!(normal.disk_inserted(), Some(1));
+        assert_eq!(batched.disk_inserted(), normal.disk_inserted());
+    }
+
+    #[test]
+    fn the_copy_gets_what_the_player_does_meanwhile() {
+        for device in [InputDevice::Joypad, InputDevice::Zapper, InputDevice::Vaus] {
+            let mut nes = console(ONLY_NOTES_CHANGES);
+            nes.set_device(1, device);
+            run_until(&mut nes, |nes| nes.disk_trial.is_some());
+            nes.run_frame();
+            for held in [true, false, true] {
+                nes.set_buttons(0, if held { 0x81 } else { 0 });
+                nes.set_buttons(1, u8::from(held));
+                nes.set_zapper(1, held.then_some((12, 34)), held);
+                nes.set_vaus(1, if held { 200 } else { 100 }, held);
+                nes.run_frame();
+                let copy = nes.disk_trial.as_ref().unwrap();
+                assert_eq!([0, 1].map(|port| copy.controllers[port].buttons), [0, 1].map(|port| nes.controllers[port].buttons));
+                let done = |nes: &Nes| match nes.peripherals[1] {
+                    Peripheral::Zapper { aim, trigger } => (aim, trigger, 0),
+                    Peripheral::Vaus { position, fire, .. } => (None, fire, position),
+                    _ => (None, false, 0),
+                };
+                assert_eq!(done(copy), done(&nes));
+                assert_eq!(done(copy).1, held && device != InputDevice::Joypad);
+            }
+            // Another device is plugged in.
+            nes.set_device(1, InputDevice::Zapper);
+            nes.run_frame();
+            assert!(matches!(nes.disk_trial.as_ref().unwrap().peripherals[1], Peripheral::Zapper { .. }));
+        }
     }
 }
