@@ -176,5 +176,17 @@ export async function answer(page, yes) {
   await page.locator("#question").waitFor({ state: "visible" });
   await page.locator(yes ? "#question-yes" : "#question-no").click();
 }
-export const says = (page, id, text) => page.waitForFunction(([id, text]) =>
-  document.getElementById(id).textContent.includes(text), [id, text]);
+export async function says(page, id, text) {
+  try {
+    await page.waitForFunction(([id, text]) => document.getElementById(id).textContent.includes(text), [id, text]);
+  } catch (e) {
+    // What does it say instead, and what else is going on?
+    const now = await page.evaluate(() => {
+      const texts = Object.fromEntries(["state", "state-note", "save-note", "transfer-note", "error-text", "question-text"]
+        .map(id => [id, document.getElementById(id).textContent]));
+      const { open, returnValue } = document.getElementById("question");
+      return { ...texts, asking: open, answered: returnValue, waiting: document.getElementById("open").disabled, focus: document.activeElement?.id };
+    }).catch(String);
+    throw Error("#" + id + " doesn't say “" + text + "” but " + JSON.stringify(now), { cause: e });
+  }
+}
