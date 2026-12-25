@@ -325,10 +325,14 @@ mod tests {
                 assert_eq!(done(copy), done(&nes));
                 assert_eq!(done(copy).1, held && device != InputDevice::Joypad);
             }
-            // Another device is plugged in.
-            nes.set_device(1, InputDevice::Zapper);
+            // With another device the question starts again, in a copy that has it.
+            let other = if device == InputDevice::Zapper { InputDevice::Vaus } else { InputDevice::Zapper };
+            nes.set_device(1, other);
+            assert!(nes.disk_trial.is_none());
             nes.run_frame();
-            assert!(matches!(nes.disk_trial.as_ref().unwrap().peripherals[1], Peripheral::Zapper { .. }));
+            let copy = nes.disk_trial.as_ref().unwrap();
+            assert_eq!(copy.device(1), other);
+            assert_eq!(copy.cart.disk_inserted(), Some(1), "it has only just gone out");
         }
     }
 }

@@ -1278,3 +1278,136 @@ fn sides_count_as_they_are_now_not_as_they_were_in_the_image() {
     fds.bios_hook(&[0, b'B', b'B', b'B', 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
     assert_eq!(fds.inserted, Some(2));
 }
+
+/// The board with an automatic change to side B under way, the `attempt`th.
+fn changing(attempt: u32) -> Fds {
+    let mut fds = drive();
+    fds.inserted = None;
+    fds.attempt = Some(attempt);
+    fds.searched = Some(0);
+    fds.goes_in_after(1, if attempt == 1 { EMPTY_FRAMES } else { LONG_EMPTY_FRAMES });
+    fds
+}
+
+fn frames_until_in(fds: &mut Fds) -> u32 {
+    (1..500).find(|_| { frames(fds, 1); fds.inserted.is_some() }).unwrap()
+}
+
+#[test]
+fn a_reset_or_a_switch_does_not_cut_a_change_short() {
+    let events: [fn(&mut Fds); 4] =
+        [|_| {}, |fds| fds.reset(true), |fds| fds.set_auto_disk(true), |fds| fds.set_auto_disk(false)];
+    for meanwhile in events {
+        for (attempt, all) in [(1, EMPTY_FRAMES), (2, LONG_EMPTY_FRAMES)] {
+            for gone in [0, 5, 90] {
+                let mut fds = changing(attempt);
+                frames(&mut fds, gone.min(all - 1));
+                meanwhile(&mut fds);
+                assert_eq!(frames_until_in(&mut fds), all - gone.min(all - 1));
+            }
+        }
+    }
+    // By hand it takes as long as by hand.
+    let mut fds = changing(2);
+    fds.insert_disk(Some(1));
+    assert_eq!((fds.pending, fds.next_question), (Some((1, SWAP_CYCLES)), None));
+}
+
+#[test]
+fn states_with_all_of_a_change_in_one_counter_are_brought_up_to_date() {
+    for clock in [0, 777, FRAME_CYCLES - 1] {
+        for all in [EMPTY_FRAMES, LONG_EMPTY_FRAMES] {
+            let mut fds = changing(2);
+            fds.frame_clock = clock;
+            fds.pending = Some((1, all * FRAME_CYCLES - 1 - clock));
+            fds.next_question = Some(60); // Left over from a question.
+            let old = fds.save_state();
+            fds.load_state(&old).unwrap();
+            assert!(fds.pending.unwrap().1 <= SWAP_CYCLES, "v0.4.0 takes it when it is saved again");
+            for _ in 0..all * FRAME_CYCLES - clock {
+                assert_eq!(fds.inserted, None);
+                fds.cpu_clock();
+            }
+            assert_eq!(fds.inserted, Some(1));
+        }
+    }
+}
+
+#[test]
+fn an_answer_is_used_up_by_any_change() {
+    // It arrives just when the game has looked long enough to have missed the
+    // last change.
+    let mut fds = drive();
+    fds.inserted = Some(1);
+    fds.attempt = Some(MAX_ATTEMPTS - 1);
+    fds.searched = Some(0);
+    for _ in 0..MISSED_CHECKS {
+        assert_eq!(fds.cpu_read(0x4032, 0) & 1, 0);
+    }
+    fds.wanted = Some(0);
+    assert_eq!(fds.cpu_read(0x4032, 0) & 1, 1);
+    assert_eq!((fds.inserted, fds.wanted, fds.attempt), (None, None, Some(MAX_ATTEMPTS)));
+}
+
+#[test]
+fn going_for_the_disk_says_more_than_having_stopped_to_look() {
+    let boot = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xff, 0xff];
+    let quiet = |mut copy: Fds| {
+        copy.start_disk_trial();
+        assert_eq!(copy.cpu_read(0x4032, 0) & 1, 1);
+        frames(&mut copy, EMPTY_FRAMES + 2);
+        assert!(copy.trial.unwrap().went());
+        copy
+    };
+    // Side B would be next, but it asks for side A of either disk.
+    let mut copy = quiet(two_disks());
+    copy.bios_hook(&boot);
+    frames(&mut copy, CONFIRM_FRAMES - 1);
+    assert_eq!(copy.disk_wanted(), None);
+    frames(&mut copy, 1);
+    assert_eq!(copy.disk_wanted(), Some(2));
+    // It reads the disk. That it looks at the drive after that takes nothing back.
+    let mut copy = quiet(drive());
+    read_bytes(&mut copy, 20);
+    copy.cpu_read(0x4032, 0);
+    frames(&mut copy, CONFIRM_FRAMES);
+    assert_eq!(copy.disk_wanted(), Some(1));
+}
+
+#[test]
+fn the_bios_gets_the_side_it_asks_for_while_the_head_is_not_over_the_disk() {
+    let side = |side| [1, b'T', b'S', b'T', b' ', 0xff, side, 0xff, 0xff, 0xff];
+    // During an automatic change, also after a reset.
+    for reset in [false, true] {
+        let mut fds = changing(1);
+        if reset {
+            fds.reset(true);
+        }
+        fds.bios_hook(&side(0));
+        assert_eq!((fds.inserted, fds.pending, fds.next_question), (Some(0), None, None));
+    }
+    // While a disk is on its way in a state of v0.4.0.
+    let mut fds = drive();
+    fds.inserted = None;
+    fds.attempt = Some(5);
+    let state = fds.save_state();
+    fds.load_state(&state).unwrap();
+    fds.bios_hook(&side(1));
+    assert_eq!(fds.inserted, Some(1));
+    // While the motor starts.
+    let mut fds = drive();
+    fds.cpu_write(0x4025, 0x45);
+    frames(&mut fds, 1);
+    assert!(!fds.disk_at_rest() && !fds.drive.scanning);
+    fds.bios_hook(&side(1));
+    assert_eq!(fds.inserted, Some(1));
+    // Not while the player has it, also in a loaded state.
+    for to in [Some(1), None] {
+        let mut fds = drive();
+        fds.insert_disk(to);
+        let state = fds.save_state();
+        fds.load_state(&state).unwrap();
+        fds.bios_hook(&side(0));
+        assert_eq!((fds.inserted, fds.pending.map(|(side, _)| side)), (None, to));
+    }
+}

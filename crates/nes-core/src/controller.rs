@@ -53,9 +53,7 @@ impl Peripheral {
                 (*position, *fire) = (*to, *pressed);
             }
             (Self::Keyboard(keys), Self::Keyboard(held)) => keys.hold_the_keys_of(held),
-            (Self::Joypad, Self::Joypad) => {}
-            // Another device has been plugged in.
-            (own, other) => *own = other.clone(),
+            _ => {}
         }
     }
 

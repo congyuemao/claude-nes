@@ -462,6 +462,7 @@ impl Nes {
             return;
         }
         self.peripherals[port] = Peripheral::new(device);
+        self.disk_trial = None; // It has the old one.
         self.last_ctrl_read[port] = self.cycle_count.wrapping_sub(2);
     }
 

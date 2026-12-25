@@ -28,6 +28,8 @@ const BIOS_CHECK_DISK_HEADER: u16 = 0xe445;
 const SWAP_CYCLES: u32 = 1_800_000;
 const FRAME_CYCLES: u32 = 29_780;
 const MAX_EMPTY_CYCLES: u32 = (LONG_EMPTY_FRAMES + 1) * FRAME_CYCLES;
+/// More than any change has in `pending` now.
+const OLD_PENDING: u32 = SWAP_CYCLES + 1;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Fds {
@@ -69,6 +71,9 @@ pub struct Fds {
     checks: u32,
     #[serde(skip)]
     reads: swap::Reads,
+    /// The drive is empty because the player wants it so.
+    #[serde(skip)]
+    by_hand: bool,
     /// The side the game waits for, if the question had that answer.
     #[serde(skip)]
     wanted: Option<usize>,
@@ -137,6 +142,7 @@ impl Fds {
             last_check: 0,
             checks: 0,
             reads: swap::Reads::default(),
+            by_hand: false,
             wanted: None,
             trial: None,
             timer: Timer::default(),
@@ -153,6 +159,7 @@ impl Fds {
     fn power_on(&mut self) {
         self.inserted = Some(0);
         self.pending = None;
+        self.by_hand = false;
         self.cancel_swap();
         self.timer = Timer::default();
         self.disk_io = false;
@@ -205,6 +212,7 @@ impl Fds {
             self.drive.end_of_head = true;
             self.drive.scanning = false;
         }
+        self.by_hand = self.inserted.is_none() && self.attempt.is_none();
         // Older versions kept the drive empty in another way, and could give up
         // on a disk for good.
         if self.inserted.is_none() && self.pending.is_none() {
@@ -213,6 +221,11 @@ impl Fds {
                 Some(frames) => self.goes_in_after(0, frames.min(LONG_EMPTY_FRAMES)),
                 None => {}
             }
+        }
+        // For a while all of a change was in `pending`. That is the first of the
+        // frames after it, which are whole ones, that the disk goes in with.
+        if let Some((side, cycles @ OLD_PENDING..)) = self.pending {
+            self.goes_in_after(side, (cycles + 1 + self.frame_clock).div_ceil(FRAME_CYCLES));
         }
         // The rest of a change is never longer than that.
         if self.pending.is_some() {
@@ -348,9 +361,8 @@ impl Mapper for Fds {
 
     fn reset(&mut self, soft: bool) {
         if soft {
-            // The console's reset line does not reach the RAM adapter, but
-            // whatever the game was waiting for is over.
-            self.cancel_swap();
+            // The console's reset line does not reach the RAM adapter.
+            self.forget_the_game();
         } else {
             self.power_on();
         }
@@ -389,12 +401,15 @@ impl Mapper for Fds {
     fn insert_disk(&mut self, side: Option<usize>) {
         self.cancel_swap();
         self.inserted = None;
+        self.by_hand = true;
         self.pending = side.filter(|&s| s < self.sides).map(|s| (s, SWAP_CYCLES));
     }
 
     fn set_auto_disk(&mut self, on: bool) {
         self.auto_swap = on;
-        self.next_question = None;
+        if self.pending.is_none() {
+            self.next_question = None;
+        }
         self.wanted = None;
         self.reads = swap::Reads::default();
     }

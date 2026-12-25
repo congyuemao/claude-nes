@@ -78,8 +78,13 @@ pub(super) struct Trial {
     went: Option<Went>,
 }
 
-#[cfg(test)]
 impl Trial {
+    /// Going for the disk says more than having stopped to look.
+    fn can_say_more(&self, for_the_disk: bool) -> bool {
+        self.saw_empty && self.went.is_none_or(|went| for_the_disk && !went.for_the_disk)
+    }
+
+    #[cfg(test)]
     pub(super) fn went(&self) -> bool {
         self.went.is_some()
     }
@@ -162,10 +167,18 @@ impl Fds {
     fn change_disk(&mut self, side: usize, attempt: u32) {
         let frames = if attempt == 1 { EMPTY_FRAMES } else { LONG_EMPTY_FRAMES };
         self.attempt = Some(attempt);
+        self.wanted = None;
         self.checks = 0;
         self.last_check = self.frame;
         self.inserted = None;
         self.goes_in_after(side, frames);
+    }
+
+    /// Whatever the game was waiting for is over, but not a change under way.
+    pub(super) fn forget_the_game(&mut self) {
+        let rest = self.pending.and(self.next_question);
+        self.cancel_swap();
+        self.next_question = rest;
     }
 
     /// The disk goes in when this many more frames (not 0) have begun.
@@ -248,6 +261,7 @@ impl Fds {
     pub(super) fn disk_goes_in(&mut self, side: usize) {
         self.inserted = Some(side);
         self.pending = None;
+        self.by_hand = false;
         self.next_question = None;
         self.checks = 0;
         self.reads = Reads::default();
@@ -263,7 +277,7 @@ impl Fds {
     /// In a trial: the change was what the game waited for, but it does not say
     /// which side it wants. So it gets the next one.
     fn takes_any_side(&mut self, for_the_disk: bool) {
-        if let Some(trial @ Trial { side, saw_empty: true, went: None }) = self.trial {
+        if let Some(trial @ Trial { side, .. }) = self.trial.filter(|trial| trial.can_say_more(for_the_disk)) {
             self.wanted = Some(self.next_side(side, |side| self.readable(side)));
             self.trial = Some(Trial { went: Some(Went { frame: self.frame, for_the_disk }), ..trial });
         }
@@ -286,7 +300,7 @@ impl Fds {
     pub(super) fn check_header(&mut self, request: &[u8; 10]) {
         // The player has the disk in hand, or the head is over it: a transfer
         // must not go on in the middle of another side.
-        if self.inserted.is_none() && self.attempt.is_none() || self.inserted.is_some() && !self.disk_at_rest() {
+        if self.by_hand || self.drive.scanning {
             return;
         }
         let before = self.trial.map_or(self.inserted, |trial| Some(trial.side));
@@ -310,7 +324,7 @@ impl Fds {
         };
         let several_fit = (0..self.sides).filter(|&side| fits(side)).count() > 1;
         if let Some(trial) = self.trial {
-            if trial.went.is_some() || !trial.saw_empty {
+            if !trial.can_say_more(true) {
                 return;
             }
             if asked != trial.side {
