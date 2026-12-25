@@ -63,22 +63,26 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
   }
 
   // `change` replaces what is in the battery RAM, alone or with all the rest.
-  // What was there is kept first. Without room for it the player decides, with
+  // What was there is kept, and with it `moment`, the state of right now, if the
+  // player wants to be able to come back to it. All of that or nothing: first
+  // the core has to accept the new save, then one transaction keeps the old one
+  // and lets go of the oldest. Without room for that the player decides, with
   // everything as it was until then.
-  async function exchange(wasm, change, why) {
+  async function exchange(wasm, change, why, moment) {
     const now = snapshot(wasm);
-    const { saved, kept } = await battery.swap(change, () => withBytes(wasm, now, wasm.state_load), why);
+    const { saved, kept, same } = await battery.swap(change, () => withBytes(wasm, now, wasm.state_load), why, moment);
     if (saved) return { saved, kept };
-    if (await ask("This browser couldn’t keep the in-game save you have now. Go on and lose it? " +
-      "Cancel to stay where you are and export it.",
-    "浏览器没能留下你现在的游戏内存档。仍要继续、丢掉它吗？取消可以留在原处，先导出它。", "Lose it (丢掉)")) {
+    const [what, whatZh] = moment ? ["this moment and its in-game save", "此刻的进度和游戏内存档"]
+      : ["the in-game save you have now", "你现在的游戏内存档"];
+    if (await ask("This browser couldn’t keep " + what + ". Go on and lose it? Cancel to stay where you are and export it.",
+      "浏览器没能留下" + whatZh + "。仍要继续、丢掉它吗？取消可以留在原处，先导出它。", "Lose it (丢掉)")) {
       change();
-      return { saved: await battery.persist(why) };
+      return { saved: same || await battery.persist(why) };
     }
     throw Error("Nothing changed (未做更改)");
   }
 
-  async function load(wasm, bytes) {
+  async function load(wasm, bytes, moment) {
     if (!(bytes instanceof Uint8Array)) throw Error("Invalid state (存档无效)");
     const { kept } = await exchange(wasm, () => {
       if (withBytes(wasm, bytes, wasm.state_load) === 0) return;
@@ -87,7 +91,7 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
       else if (error.message.includes("Unsupported save-state version")) error.message += " (不支持此存档版本)";
       else error.message += " (无法读取此即时存档)";
       throw error;
-    }, "state");
+    }, "state", moment);
     stateLoaded();
     return kept ? keptBelow : "";
   }
@@ -138,10 +142,12 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
         return "In-game save restored and game reset. (已恢复游戏内存档并重置游戏。)" + more;
       }
       return hold(async () => {
-        await transact("states", tx => keepCopies(tx.objectStore("states"), game.crc, [{ bytes: snapshot(wasm), why: "moment" }], bytes));
-        const more = await load(wasm, bytes);
-        earlier.refresh();
-        return "State loaded. Press F5 to make it the quick state. (已读取，按 F5 设为即时存档。)" + more;
+        const entry = { bytes: snapshot(wasm), why: "moment" };
+        const moment = { store: "states", work: tx => keepCopies(tx.objectStore("states"), game.crc, [entry], bytes) };
+        try {
+          const more = await load(wasm, bytes, moment);
+          return "State loaded. Press F5 to make it the quick state. (已读取，按 F5 设为即时存档。)" + more;
+        } finally { earlier.refresh(); }
       });
     });
   }

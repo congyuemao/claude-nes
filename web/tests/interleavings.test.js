@@ -69,6 +69,20 @@ async function run(seed) {
     page.busy = false;
   }
 
+  async function ends(page, how) {
+    const at = now(page), safe = stored(page), { busy } = page;
+    log.push(`${page.name} closes at ${at}, ${how}`);
+    page.gone = true;
+    browser.noLocalStorage = how === "only the database";
+    await page.close({ survive: random(2) && how !== "only localStorage" && how !== "killed" || how === "only the database" || how === "both"
+      ? "committed survive" : "nothing survives", silent: how === "killed" });
+    browser.noLocalStorage = false;
+    mustSurvive.set(safe, "stored before closing " + page.name);
+    if (how !== "killed" && !busy && !(fails && how === "only the database")) mustSurvive.set(at, "left by " + page.name);
+    // Hidden pages are the ones that get killed, without another word.
+    if (how === "killed" && page.away && !busy) mustSurvive.set(at, "left by " + page.name + " when it was hidden");
+  }
+
   if (random(2)) { const id = make(null); browser.oldPageSaves(1, ...encode(id)); mustSurvive.set(id, "there at the start"); }
   await open();
   if (random(3)) await open();
@@ -78,16 +92,7 @@ async function run(seed) {
     if (!page || act === 0) { if (pages.length < 5) await open(); }
     else if (act === 1) {
       // Closed, or the browser is killed: what survives depends on the browser.
-      const how = ["both", "only the database", "only localStorage", "killed"][random(4)];
-      const at = now(page), safe = stored(page), { busy } = page;
-      log.push(`${page.name} closes at ${at}, ${how}`);
-      page.gone = true;
-      browser.noLocalStorage = how === "only the database";
-      await page.close({ survive: random(2) && how !== "only localStorage" && how !== "killed" || how === "only the database" || how === "both"
-        ? "committed survive" : "nothing survives", silent: how === "killed" });
-      browser.noLocalStorage = false;
-      mustSurvive.set(safe, "stored before closing " + page.name);
-      if (how !== "killed" && !busy && !(fails && how === "only the database")) mustSurvive.set(at, "left by " + page.name);
+      await ends(page, ["both", "only the database", "only localStorage", "killed"][random(4)]);
     } else if (act === 2) {
       // A released player reads once and writes without looking.
       if (old === null) { old = decode(browser.main(1) ?? [0, 0]); log.push(`the old player opens at ${old}`); }
@@ -107,7 +112,25 @@ async function run(seed) {
       page.set(...encode(id));
       log.push(`${page.name} plays to ${id}`);
       if (random(2)) { room(); page.battery.persist().then(() => note(page, "saved")); }
-    } else if (act === 8) { page.away = true; log.push(`${page.name} goes away`); page.battery.leave(!!random(2)); page.battery.leave(); }
+    } else if (act === 8) {
+      page.away = true;
+      log.push(`${page.name} goes away`);
+      page.battery.leave(!!random(2));
+      page.battery.leave();
+      // Back for a moment and away again, with the first writes still under way.
+      for (let times = random(4); times > 1; times--) {
+        await wait(random(9));
+        page.battery.check();
+        const id = make(now(page));
+        page.set(...encode(id));
+        log.push(`${page.name} comes back, plays to ${id} and goes away`);
+        page.battery.leave();
+      }
+      if (!random(3)) {
+        await wait(random(16));
+        await ends(page, "killed");
+      }
+    }
     else if (act === 9) page.battery.check();
     else if (act === 10) page.battery.autosave();
     else if (act < 17 && copies < 7) {

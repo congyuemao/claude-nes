@@ -333,6 +333,23 @@ test("progress beside another page's save is kept even when an import that found
 });
 
 for (const why of ["import", "state"]) {
+  test("giving up progress for a " + why + " does not give up the save that a released player has just written over", async () => {
+    const browser = createBrowser(), a = await browser.open();
+    await a.press(2, 2);
+    a.set(2, 4);
+    browser.failNext = new DOMException("Full", "QuotaExceededError");
+    assert.equal((await a.swap([5, 5], why)).saved, false);
+    // While the player is asked whether to lose [2, 4]:
+    browser.oldPageSaves(1, 6, 6);
+    a.set(5, 5);
+    await a.battery.persist(why);
+    await a.close();
+    await browser.open();
+    has(browser, [2, 2]);
+    has(browser, [6, 6]);
+    has(browser, [5, 5]);
+  });
+
   test("closing with a " + why + " that was taken but not stored keeps what was stored beside", async () => {
     const browser = createBrowser(), a = await browser.open(), b = await browser.open();
     await a.press(9, 0);
@@ -695,6 +712,8 @@ async function leftBehind(browser, { autosaved = false, survive }) {
     while (browser.commits === commits) await new Promise(resolve => setImmediate(resolve));
   }
   await p.close({ survive, silent: autosaved });
+  // Whatever the player decides comes later, not in the same millisecond.
+  while (Date.now() <= p.player.game.time) await new Promise(resolve => setImmediate(resolve));
   return c;
 }
 
@@ -938,6 +957,80 @@ test("what is left for one game is not taken for another's", async () => {
   assert.deepEqual([...(await browser.open(12)).ram], [12, 12]);
   assert.deepEqual({ ...browser.words }, {});
 });
+
+// A phone hides the page, shows it again, hides it again and then kills it.
+// Whatever has been stored by then, the last word is the one that counts.
+for (const times of [2, 3]) for (let commits = 0; commits < 6; commits++) {
+  test(`a page killed after leaving ${times} times has its last progress, ${commits} transactions later`, async () => {
+    const browser = createBrowser(), a = await browser.open();
+    await a.press(1, 1);
+    const before = browser.commits;
+    for (let i = 1; i <= times; i++) {
+      a.battery.check();
+      a.set(1 + i, 1 + i);
+      a.battery.leave();
+    }
+    for (let i = 0; i < 300 && browser.commits < before + commits; i++) await new Promise(resolve => setImmediate(resolve));
+    await a.close({ survive: "nothing survives", silent: true });
+    const b = await browser.open();
+    assert.deepEqual([...b.ram], [1 + times, 1 + times]);
+    assert.deepEqual({ ...browser.words }, {});
+    assert.deepEqual(browser.uncaught, []);
+  });
+}
+
+test("a word left while an earlier write makes the page stand beside another counts as the later one", async () => {
+  const browser = createBrowser(), a = await browser.open(), b = await browser.open();
+  await b.press(9, 9);
+  a.set(2, 2);
+  a.battery.persist();
+  a.set(3, 3);
+  a.battery.leave();
+  // The first write has found the other page's save; the second never got there.
+  const before = browser.commits;
+  while (browser.commits === before) await new Promise(resolve => setImmediate(resolve));
+  await a.close({ survive: "nothing survives", silent: true });
+  const c = await browser.open();
+  assert.deepEqual([...c.ram], [9, 9]);
+  has(browser, [3, 3]);
+});
+
+// Page A is hidden and leaves word, but its save finds no room. Page B goes on
+// from that word, without room to tidy up. Then A is back, plays on, is hidden
+// again and killed before its save is through, and B gets to save at last.
+for (const where of ["localStorage", "the database"]) {
+  test("progress taken over from a page that is alive after all does not cost that page its next, in " + where, async () => {
+    const browser = createBrowser(), inDatabase = where === "the database";
+    const commit = async () => {
+      const { commits } = browser;
+      while (browser.commits === commits) await new Promise(resolve => setImmediate(resolve));
+    };
+    browser.oldPageSaves(1, 1, 1);
+    const a = await browser.open();
+    browser.noLocalStorage = inDatabase;
+    if (!inDatabase) browser.room = 0;
+    a.set(2, 2);
+    a.battery.leave();
+    if (inDatabase) await commit();
+    browser.room = 0;
+    await browser.settled();
+    const b = await browser.open();
+    assert.deepEqual([...b.ram], [2, 2]);
+    if (inDatabase) browser.room = Infinity;
+    a.set(3, 3);
+    a.battery.leave();
+    if (inDatabase) await commit();
+    await a.close({ survive: "nothing survives", silent: true });
+    browser.room = Infinity;
+    browser.noLocalStorage = false;
+    await b.press(2, 7);
+    await b.close();
+    await browser.open();
+    has(browser, [3, 3]);
+    has(browser, [2, 7]);
+    assert.deepEqual({ ...browser.words }, {});
+  });
+}
 
 test("a page that is hidden but lives on clears away what it left", async () => {
   const browser = createBrowser(), a = await browser.open();

@@ -11,6 +11,11 @@
 // In Firefox the database has to come first, because a page that is being closed
 // does not get past its write to localStorage. Even then a busy page can lose
 // it (about one in three), so main.js also saves at signs of leaving.
+//
+// A page that is hidden, comes back and is hidden again leaves word more than
+// once in the same place, while the writes of the first time may still be under
+// way. So every word has a `time`, later than that of the one before, and
+// whoever clears it away says up to which one.
 const prefix = crc => "claude-nes.left." + crc + ".";
 
 export function behindId(key) {
@@ -33,8 +38,15 @@ export function leaveBehind(crc, id, { bytes, bases, ...rest }) {
   } catch { /* No room, or no storage here at all. */ }
 }
 
-export function clearBehind(crc, id) {
-  try { localStorage.removeItem(prefix(crc) + id); } catch { /* No storage. */ }
+export function clearBehind(crc, id, time) {
+  try {
+    const name = prefix(crc) + id, word = localStorage.getItem(name);
+    if (word !== null && !(timeIn(word) > time)) localStorage.removeItem(name);
+  } catch { /* No storage. */ }
+}
+
+function timeIn(word) {
+  try { return JSON.parse(word).time; } catch { /* Cut short: of no use to anyone. */ }
 }
 
 export function readBehind(crc) {
