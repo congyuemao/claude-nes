@@ -70,7 +70,7 @@ impl Nes {
             ));
         }
         let crc = u32::from_le_bytes(data[8..12].try_into().unwrap());
-        if crc != self.rom_crc32 {
+        if crc != self.rom_crc32 && Some(crc) != self.twin_crc32 {
             return Err(format!(
                 "State belongs to a different ROM ({crc:08X}, expected {:08X})",
                 self.rom_crc32

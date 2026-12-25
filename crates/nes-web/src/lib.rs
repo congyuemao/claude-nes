@@ -125,8 +125,8 @@ pub unsafe extern "C" fn load_rom(data: *const u8, len: usize, name: *const u8, 
     })
 }
 
-/// Keep the Famicom Disk System BIOS for `load_rom` (returns 0, or 1 if it
-/// is not 8 KiB).
+/// Keep the Famicom Disk System BIOS for `load_rom`. Returns 0, or 1 if this
+/// is not 8 KiB, or 2 if it can't be a BIOS; then the last one stays.
 ///
 /// # Safety
 /// `data` must address `len` readable bytes from a live host allocation.
@@ -136,8 +136,17 @@ pub unsafe extern "C" fn set_fds_bios(data: *const u8, len: usize) -> i32 {
         return 1;
     }
     let bytes = unsafe { host_bytes(data, len) };
+    if !nes_core::can_be_bios(bytes) {
+        return 2;
+    }
     PLAYER.with_borrow_mut(|p| p.fds_bios = bytes.to_vec());
     0
+}
+
+/// Do without a Famicom Disk System BIOS again. A game that runs has its own copy.
+#[no_mangle]
+pub extern "C" fn forget_fds_bios() {
+    PLAYER.with_borrow_mut(|p| p.fds_bios.clear());
 }
 
 /// FDS sides of the loaded disk (0 for a cartridge).
@@ -410,6 +419,33 @@ pub unsafe extern "C" fn sram_load(data: *const u8, len: usize) -> i32 {
     }
 }
 
+/// Whether this battery file is certainly another game's (see `nes_core`).
+///
+/// # Safety
+/// `data` must address `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sram_of_another_game(data: *const u8, len: usize) -> bool {
+    let bytes = unsafe { host_bytes(data, len) };
+    with_game(|nes| nes.is_battery_of_another_game(bytes)).unwrap_or(false)
+}
+
+/// What is missing from the game's file, in words for the player.
+#[no_mangle]
+pub extern "C" fn damage_ptr() -> *const u8 {
+    PLAYER.with_borrow(|p| p.game.as_ref().and_then(Nes::damage).map_or(ptr::null(), str::as_ptr))
+}
+
+#[no_mangle]
+pub extern "C" fn damage_len() -> usize {
+    PLAYER.with_borrow(|p| p.game.as_ref().and_then(Nes::damage).map_or(0, str::len))
+}
+
+/// The `rom_crc32` that the same disk has in another kind of file, or 0.
+#[no_mangle]
+pub extern "C" fn twin_crc32() -> u32 {
+    PLAYER.with_borrow(|p| p.game.as_ref().and_then(Nes::twin_crc32).unwrap_or(0))
+}
+
 #[no_mangle]
 pub extern "C" fn rom_crc32() -> u32 {
     PLAYER.with_borrow(|p| p.game.as_ref().map_or(0, Nes::rom_crc32))
@@ -488,7 +524,11 @@ mod tests {
         keyboard_release();
         is_vs_system();
         let _ = (disk_sides(), disk_inserted(), mapper_id(), rom_crc32(), frame_rate_milli());
+        assert!(damage_ptr().is_null());
+        assert_eq!((damage_len(), twin_crc32()), (0, 0));
+        forget_fds_bios();
         unsafe {
+            assert!(!sram_of_another_game(ptr::null(), 0));
             assert_eq!(set_fds_bios(ptr::null(), 0x2000), 1);
             assert_eq!(state_load(ptr::null(), 0), 1);
             assert_eq!(sram_load(ptr::null(), 0), 1);
@@ -538,6 +578,38 @@ mod tests {
             assert_eq!(unsafe { state_load(bad.as_ptr(), bad.len()) }, 1);
             assert!(!message().is_empty() && state() == other);
         }
+    }
+
+    #[test]
+    fn a_disk_brings_what_the_page_has_to_know_about_it() {
+        let set_bios = |bios: &[u8]| unsafe { set_fds_bios(bios.as_ptr(), bios.len()) };
+        let side = |name: &[u8; 3]| {
+            let mut side = b"\x01*NINTENDO-HVC*\x01".to_vec();
+            side.extend_from_slice(name);
+            side.resize(65500, 0);
+            side
+        };
+        let (one, other) = (side(b"ONE"), side(b"TWO"));
+        assert_eq!((set_bios(&[0; 0x2000]), set_bios(&[0xea; 100])), (2, 1));
+        assert_eq!(load(&one), 2, "neither will do");
+        assert_eq!(set_bios(&[0xea; 0x2000]), 0);
+        assert_eq!(set_bios(&[0; 0x2000]), 2);
+        assert_eq!(load(&other), 0, "the good one stays");
+        let foreign = bytes(sram_ptr(), sram_len());
+        assert_eq!(load(&one), 0);
+        assert_eq!(damage_len(), 0);
+        let own = bytes(sram_ptr(), sram_len());
+        assert!(unsafe { sram_of_another_game(foreign.as_ptr(), foreign.len()) });
+        assert!(!unsafe { sram_of_another_game(own.as_ptr(), own.len()) });
+        let crc = rom_crc32();
+        let file = [&b"FDS\x1a\x02\0\0\0\0\0\0\0\0\0\0\0"[..], &one].concat();
+        assert_eq!(load(&file), 0);
+        assert_eq!(twin_crc32(), crc);
+        let damage = bytes(damage_ptr(), damage_len());
+        assert!(std::str::from_utf8(&damage).unwrap().contains("side 2"));
+        forget_fds_bios();
+        run_frame();
+        assert_eq!(load(&one), 2);
     }
 
     #[test]

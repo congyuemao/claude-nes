@@ -103,3 +103,74 @@ fn odd_files_are_refused_or_run() {
     let ran = ran.into_inner();
     assert!(ran > count / 2 && ran < count, "{ran} of {count} files ran");
 }
+
+/// A cartridge with a battery, from the last fields of an iNES 1.0 header.
+fn with_battery(mapper: u8, trainer: bool) -> Vec<u8> {
+    let mut rom = b"NES\x1a\x02\x00".to_vec();
+    rom.extend([(mapper << 4) | 2 | u8::from(trainer) << 2, mapper & 0xf0]);
+    rom.resize(16, 0);
+    if trainer {
+        rom.resize(16 + 512, 0x7a);
+    }
+    rom.resize(rom.len() + 0x8000, 0xea);
+    rom
+}
+
+#[test]
+fn a_short_battery_file_leaves_nothing_of_the_save_before() {
+    // 153 has RAM that must not start with zeros, 159 an EEPROM.
+    for (mapper, trainer) in [(0, false), (0, true), (1, false), (4, false), (153, false), (159, false)] {
+        let rom = with_battery(mapper, trainer);
+        let open = || load_game(&rom, "", None).unwrap();
+        let new = open().battery_ram().unwrap().to_vec();
+        assert_eq!(new.len() > 0x1000 && new[0x1000] == 0x7a, trainer);
+        for length in [1, 100, new.len() - 1] {
+            let short = vec![0x11; length];
+            let expected = [&short[..], &new[length..]].concat();
+            for before in [None, Some(0x55), Some(0xaa)] {
+                let mut nes = open();
+                if let Some(byte) = before {
+                    let _ = nes.load_battery_ram(&vec![byte; new.len()]);
+                }
+                assert_eq!(nes.load_battery_ram(&short), nes_cart::BatteryFit::Partial);
+                assert!(nes.battery_ram().unwrap() == expected, "mapper {mapper}, {length} bytes over {before:?}");
+            }
+        }
+        // One that is too long has something for every byte.
+        let mut nes = open();
+        assert_eq!(nes.load_battery_ram(&vec![0x22; new.len() + 3]), nes_cart::BatteryFit::Partial);
+        assert!(nes.battery_ram().unwrap().iter().all(|&byte| byte == 0x22));
+        // A refused one changes nothing.
+        assert_eq!(nes.load_battery_ram(&[]), nes_cart::BatteryFit::Refused);
+        assert!(nes.battery_ram().unwrap().iter().all(|&byte| byte == 0x22));
+    }
+}
+
+#[test]
+fn a_state_goes_between_disk_files_with_and_without_a_header() {
+    let side = |name: u8| {
+        let mut side = b"\x01*NINTENDO-HVC*\x01".to_vec();
+        side.extend([name; 3]);
+        side.resize(65500, 0);
+        side
+    };
+    let whole = |name| [&b"FDS\x1a\x01\0\0\0\0\0\0\0\0\0\0\0"[..], &side(name)].concat();
+    let open = |file: &[u8]| load_game(file, "", Some(&[0xea; 0x2000])).unwrap();
+    let (mut one, mut other) = (open(&side(b'A')), open(&whole(b'A')));
+    assert_ne!(one.rom_crc32(), other.rom_crc32());
+    assert_eq!((one.twin_crc32(), other.twin_crc32()), (Some(other.rom_crc32()), Some(one.rom_crc32())));
+    for _ in 0..3 {
+        one.run_frame();
+    }
+    let state = one.save_state();
+    other.load_state(&state).unwrap();
+    // The state it saves is its own again, for older versions too.
+    let own = other.save_state();
+    assert!(own[8..12] == other.rom_crc32().to_le_bytes() && own[12..] == state[12..]);
+    one.load_state(&own).unwrap();
+    assert!(one.save_state() == state);
+    for file in [side(b'B'), whole(b'B')] {
+        assert!(open(&file).load_state(&state).unwrap_err().contains("different ROM"));
+    }
+    assert_eq!(load_game(&with_battery(0, false), "", None).unwrap().twin_crc32(), None);
+}

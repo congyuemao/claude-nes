@@ -150,6 +150,9 @@ impl Game {
         let (Some(battery), Some(current)) = (&mut self.battery, self.nes.battery_ram().map(<[u8]>::to_vec)) else {
             return Err("This game has no battery save. (这个游戏本身没有存档功能。)".into());
         };
+        if self.nes.is_battery_of_another_game(&bytes) {
+            return Err("This save is the disk of another game. No data loaded. (这是另一张磁碟的存档，未做更改。)".into());
+        }
         let notice = match self.nes.load_battery_ram(&bytes) {
             BatteryFit::Refused => return Err("Wrong battery save size. No data loaded. (存档大小不符，未做更改。)".into()),
             BatteryFit::Partial => "Save size differs. Loaded the part that fits and reset.",
@@ -258,6 +261,33 @@ pub mod tests {
         assert_eq!(fs::read(&backup).unwrap(), initial);
         assert_eq!(fs::read(save.with_added_extension("bak2")).unwrap(), progress);
         fs::remove_dir_all(rom.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_disk_of_another_game_is_not_imported() {
+        let folder = battery_game("disk-import").parent().unwrap().to_owned();
+        fs::write(folder.join("disksys.rom"), [0xea; 0x2000]).unwrap();
+        let [one, other] = [b'1', b'2'].map(|name| {
+            let mut side = b"\x01*NINTENDO-HVC*\x01".to_vec();
+            side.extend([name; 3]);
+            side.resize(65500, 0);
+            let path = folder.join(format!("{}.fds", char::from(name)));
+            fs::write(&path, side).unwrap();
+            path
+        });
+        let mut game = Game::load(&one).unwrap();
+        let before = game.nes.battery_ram().unwrap().to_vec();
+        let file = folder.join("taken along.sav");
+        fs::write(&file, Game::load(&other).unwrap().nes.battery_ram().unwrap()).unwrap();
+        assert!(game.import(&file, SaveKind::Battery).unwrap_err().contains("another game"));
+        assert!(game.nes.battery_ram().unwrap() == before);
+        assert!(!one.with_added_extension("sav").exists());
+        let mut played = before.clone();
+        *played.last_mut().unwrap() = 0x5a;
+        fs::write(&file, &played).unwrap();
+        game.import(&file, SaveKind::Battery).unwrap();
+        assert!(fs::read(one.with_added_extension("sav")).unwrap() == played);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

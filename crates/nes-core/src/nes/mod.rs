@@ -53,6 +53,11 @@ macro_rules! define_console {
             $( $(#[$attr])* $vis $field: $ty, )*
             pub cart: Box<dyn Mapper>,
             rom_crc32: u32,
+            // The same game's in another kind of file, see `RomInfo`.
+            twin_crc32: Option<u32>,
+            damage: Option<String>,
+            // What the battery RAM of a new cartridge holds.
+            new_battery: Vec<u8>,
             // The Famicom's version of the Arkanoid paddle, see `set_famicom_paddle`.
             famicom_paddle: bool,
             // The cart's BIOS hook address (FDS disk header check).
@@ -147,6 +152,17 @@ impl Nes {
         self.rom_crc32
     }
 
+    /// The [`rom_crc32`](Self::rom_crc32) that the same disk has in a file with
+    /// a header instead of one without, or the other way round.
+    pub fn twin_crc32(&self) -> Option<u32> {
+        self.twin_crc32
+    }
+
+    /// What is missing from the game's file, in words for the player.
+    pub fn damage(&self) -> Option<&str> {
+        self.damage.as_deref()
+    }
+
     /// Build a console from a ROM image and power it on.
     pub fn from_rom(data: &[u8]) -> Result<Nes, String> {
         let (info, mapper) = nes_cart::load(data)?;
@@ -207,7 +223,11 @@ impl Nes {
             ConsoleType::VsSystem(system) => Some(system),
             _ => None,
         };
-        Nes::assemble(region_for(info.timing), (info.mapper, info.submapper), info.crc32, cabinet, cart)
+        let mut nes = Nes::assemble(region_for(info.timing), (info.mapper, info.submapper), info.crc32, cabinet, cart);
+        nes.twin_crc32 = info.twin_crc32;
+        nes.damage.clone_from(&info.damage);
+        nes.new_battery = nes.battery_ram().map(<[u8]>::to_vec).unwrap_or_default();
+        nes
     }
 
     fn assemble(
@@ -261,6 +281,9 @@ impl Nes {
             ppu_due: i64::MIN,
             cart,
             rom_crc32,
+            twin_crc32: None,
+            damage: None,
+            new_battery: Vec::new(),
             resampler: None,
             vs: None,
             #[cfg(test)]
@@ -465,7 +488,21 @@ impl Nes {
     pub fn battery_ram(&self) -> Option<&[u8]> {
         self.cart.battery_ram()
     }
+
+    /// Load a battery file. What a short one does not say is as in a new
+    /// cartridge, not as the game had it until now.
     pub fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
-        self.cart.load_battery_ram(data)
+        let fit = self.cart.load_battery_ram(data);
+        if fit == BatteryFit::Partial && data.len() < self.new_battery.len() {
+            let _ = self.cart.load_battery_ram(&self.new_battery);
+            let _ = self.cart.load_battery_ram(data);
+        }
+        fit
+    }
+
+    /// Whether this battery file is certainly another game's. To be asked about
+    /// files that the player has picked: the game's own one is what it is.
+    pub fn is_battery_of_another_game(&self, data: &[u8]) -> bool {
+        self.cart.is_battery_of_another_game(data)
     }
 }

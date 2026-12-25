@@ -31,7 +31,7 @@ fn image() -> Vec<u8> {
 pub(super) fn drive() -> Fds {
     let disk = image();
     let (info, _) = load(&disk, &[0; 0x2000]).unwrap();
-    let mut fds = Fds::new(&info, &disk_sides(&disk).unwrap()).unwrap();
+    let mut fds = Fds::new(&info, &disk_sides(&disk).unwrap().0).unwrap();
     fds.cpu_write(0x4023, 0x83);
     fds
 }
@@ -57,8 +57,8 @@ fn read_bytes(fds: &mut Fds, n: usize) -> Vec<u8> {
 #[test]
 fn images_split_into_sides_and_surfaces_get_gaps_marks_and_crcs() {
     let disk = image();
-    let sides = disk_sides(&disk).unwrap();
-    assert_eq!(sides.len(), 2);
+    let (sides, problem) = disk_sides(&disk).unwrap();
+    assert_eq!((sides.len(), problem), (2, None));
     assert!(is_disk_image(&image()) && is_disk_image(&image()[16..]) && !is_disk_image(b"NES\x1a"));
     let surface = surface(sides[0]).unwrap();
     assert!(surface[..LEAD_IN].iter().all(|&b| b == 0));
@@ -452,7 +452,7 @@ fn two_disks() -> Fds {
         both[16 + side * SIDE_BYTES + 18] = b'2';
     }
     let (info, _) = load(&both, &[0; 0x2000]).unwrap();
-    let mut fds = Fds::new(&info, &disk_sides(&both).unwrap()).unwrap();
+    let mut fds = Fds::new(&info, &disk_sides(&both).unwrap().0).unwrap();
     fds.cpu_write(0x4023, 0x83);
     fds
 }
@@ -621,4 +621,158 @@ fn polling_survives_a_wrapped_frame_number_and_full_poll_counter() {
     fds.cpu_read(0x4032, 0);
     assert_eq!(fds.checks, u32::MAX);
     assert_eq!(fds.last_check, 0);
+}
+
+/// An image with a header for `count` sides, or without one, and these sides.
+fn image_of(count: Option<u8>, sides: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(count) = count {
+        out.extend_from_slice(b"FDS\x1a");
+        out.push(count);
+        out.resize(16, 0);
+    }
+    out.extend(sides.concat());
+    out
+}
+
+/// A side of the game with this name, as in the review of v0.5.0.
+fn side_of(name: &[u8; 3]) -> Vec<u8> {
+    let mut side = b"\x01*NINTENDO-HVC*\0".to_vec();
+    side.extend_from_slice(name);
+    side.resize(SIDE_BYTES, 0);
+    side[56] = 2;
+    side
+}
+
+fn open(image: &[u8]) -> (crate::RomInfo, Box<dyn Mapper>) {
+    load(image, &[0; 0x2000]).unwrap()
+}
+
+#[test]
+fn a_side_that_cannot_be_read_is_reported_and_the_others_keep_their_places() {
+    let sides = [b"AAA", b"BBB", b"CCC", b"DDD"].map(side_of);
+    let [a, b, c, d] = sides.each_ref().map(Vec::as_slice);
+    let (empty, junk) = (vec![0; SIDE_BYTES], vec![0x55, 0xaa].repeat(SIDE_BYTES / 2));
+    let named = |image: &[u8]| -> (Vec<Option<u8>>, Option<String>) {
+        let (sides, problem) = disk_sides(image).unwrap();
+        (sides.iter().map(|side| side.get(16).copied()).collect(), problem)
+    };
+    for count in [Some(4), Some(0), None] {
+        let (found, problem) = named(&image_of(count, &[a, b, c, d]));
+        assert_eq!((found, problem), (vec![Some(b'A'), Some(b'B'), Some(b'C'), Some(b'D')], None));
+        for bad in [&empty[..], &junk[..]] {
+            let image = image_of(count, &[a, b, bad, d]);
+            let (found, problem) = named(&image);
+            assert_eq!(found, [Some(b'A'), Some(b'B'), None, Some(b'D')]);
+            assert!(problem.unwrap().starts_with("This disk image is damaged or incomplete: of its 4 sides, side 3 can't be read."));
+            let (info, board) = open(&image);
+            assert_eq!((board.disk_sides(), info.warnings.len(), info.damage.is_some()), (4, 1, true));
+        }
+    }
+    // The file ends early, or in something that is no side.
+    for (image, sides, bad) in [
+        (image_of(Some(2), &[a]), 1, "of its 2 sides, side 2 "),
+        (image_of(Some(4), &[a, b]), 2, "of its 4 sides, side 3, 4 "),
+        (image_of(Some(3), &[a, b, &junk]), 2, "of its 3 sides, side 3 "),
+        (image_of(None, &[a, &junk[..500]]), 1, "of its 2 sides, side 2 "),
+        (image_of(Some(3), &[a, &junk, &empty]), 1, "of its 3 sides, side 2 "),
+    ] {
+        let (found, problem) = named(&image);
+        assert_eq!(found.len(), sides);
+        assert!(problem.as_ref().unwrap().contains(bad), "{problem:?}");
+    }
+    // Nothing is missing from a second side that nobody has written to, nor
+    // from a short last one.
+    for image in [
+        image_of(Some(2), &[a, &empty]), image_of(None, &[a, &empty]), image_of(Some(1), &[a, &empty]),
+        image_of(Some(2), &[a, &b[..3000]]), image_of(Some(1), &[a, b]), image_of(None, &[a, &[0; 72]]),
+    ] {
+        assert_eq!(named(&image).1, None);
+    }
+    for hopeless in [image_of(Some(2), &[&empty, b]), image_of(Some(1), &[]), b"FDS\x1a".to_vec()] {
+        assert!(disk_sides(&hopeless).is_err());
+    }
+}
+
+#[test]
+fn a_damaged_image_still_takes_what_older_versions_saved_of_it() {
+    let [a, b, d] = [b"AAA", b"BBB", b"DDD"].map(side_of);
+    let empty = vec![0; SIDE_BYTES];
+    // They stopped at the hole, as if the image had ended there.
+    let (_, mut old) = open(&image_of(None, &[&a, &b]));
+    let mut progress = old.battery_ram().unwrap().to_vec();
+    progress[LEAD_IN + 500] = 0x77;
+    assert_eq!(old.load_battery_ram(&progress), BatteryFit::Exact);
+    let state = old.save_state();
+
+    let image = image_of(Some(4), &[&a, &b, &empty, &d]);
+    let (_, mut new) = open(&image);
+    let whole = new.battery_ram().unwrap().to_vec();
+    let expected = [&progress[..], &whole[progress.len()..]].concat();
+    assert_eq!(new.load_battery_ram(&progress), BatteryFit::Partial);
+    assert!(new.battery_ram().unwrap() == expected);
+    assert_eq!(new.load_battery_ram(&progress[1..]), BatteryFit::Refused);
+
+    let (_, mut new) = open(&image);
+    new.load_state(&state).unwrap();
+    assert!(new.battery_ram().unwrap() == expected);
+    assert_eq!(new.disk_sides(), 4);
+    assert!(!new.is_battery_of_another_game(&expected));
+    // From here on its own states and saves have all four.
+    let state = new.save_state();
+    new.load_state(&state).unwrap();
+    assert_eq!(new.load_battery_ram(&expected), BatteryFit::Exact);
+    // The other way round the state has a side too many.
+    assert!(old.load_state(&state).is_err());
+}
+
+#[test]
+fn a_disk_of_another_game_is_known_by_its_label_and_one_that_was_played_is_not() {
+    let [a, b] = [b"AAA", b"BBB"].map(side_of);
+    let disk = |sides: &[&[u8]]| open(&image_of(Some(sides.len() as u8), sides)).1;
+    let bytes = |sides: &[&[u8]]| disk(sides).battery_ram().unwrap().to_vec();
+    let mut game = disk(&[&a]);
+    assert_eq!(game.battery_ram().unwrap().len(), bytes(&[&b]).len(), "nothing to see from the size");
+    assert!(game.is_battery_of_another_game(&bytes(&[&b])));
+    assert!(game.is_battery_of_another_game(&vec![0; bytes(&[&a]).len()]), "no disk at all");
+    // Saving changes everything but the label.
+    let mut played = bytes(&[&a]);
+    played[LEAD_IN + 57..].fill(0x5a);
+    assert!(!game.is_battery_of_another_game(&played));
+    // What counts is the game's file, also when its disk has been written over.
+    let other = bytes(&[&b]);
+    assert_eq!(game.load_battery_ram(&other), BatteryFit::Exact);
+    assert!(!game.is_battery_of_another_game(&played));
+    assert!(game.is_battery_of_another_game(&other));
+    let state = game.save_state();
+    game.load_state(&state).unwrap();
+    assert!(!game.is_battery_of_another_game(&played) && game.is_battery_of_another_game(&other));
+    // A copying program that has filled its second side.
+    assert!(!disk(&[&a, &a]).is_battery_of_another_game(&bytes(&[&a, &b])));
+    assert!(disk(&[&a, &a]).is_battery_of_another_game(&bytes(&[&b, &b])));
+    // Another size is refused as such.
+    assert!(!game.is_battery_of_another_game(&bytes(&[&b, &b])) && !game.is_battery_of_another_game(&[]));
+}
+
+#[test]
+fn an_image_knows_its_checksum_with_and_without_the_header() {
+    let side = side_of(&[0; 3]);
+    let (raw, whole) = (image_of(None, &[&side]), image_of(Some(1), &[&side]));
+    let sums = |image: &[u8]| { let (info, _) = open(image); (info.crc32, info.twin_crc32) };
+    assert_eq!(sums(&raw), (0x5892_f5c8, Some(0xafa5_3997)));
+    assert_eq!(sums(&whole), (0xafa5_3997, Some(0x5892_f5c8)));
+    let two = |count| image_of(count, &[&side, &side[..700]]);
+    let ((raw, twin), (whole, back)) = (sums(&two(None)), sums(&two(Some(2))));
+    assert_eq!((twin, back), (Some(whole), Some(raw)));
+}
+
+#[test]
+fn a_bios_is_eight_kib_the_cpu_can_start_in() {
+    let mut bios = vec![0; 0x2000];
+    assert!(!can_be_bios(&bios), "all zeros");
+    bios[0x1ffd] = 0xdf;
+    assert!(!can_be_bios(&bios), "starts in RAM");
+    bios[0x1ffd] = 0xe0;
+    assert!(can_be_bios(&bios));
+    assert!(!can_be_bios(&bios[1..]) && !can_be_bios(&[0xff; 0x2010]) && !can_be_bios(&[]));
 }

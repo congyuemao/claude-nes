@@ -114,6 +114,9 @@ impl Session {
         if self.playback.is_some() {
             game.nes.enable_audio(SAMPLE_RATE);
         }
+        if let Some(damage) = game.nes.damage() {
+            self.messages.push(Message { title: "Damaged game file (游戏文件不完整)", text: damage.to_owned() });
+        }
         if game.save_refused {
             self.messages.push(Message {
                 title: "Save not loaded (存档没有载入)",

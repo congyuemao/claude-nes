@@ -80,8 +80,13 @@ pub struct RomInfo {
     pub misc_rom: Vec<u8>,
     /// CRC32 of PRG ROM followed by CHR ROM (used for game database lookups).
     pub crc32: u32,
+    /// The `crc32` of the same game in another kind of file: a disk image with
+    /// a header instead of one without, or the other way round.
+    pub twin_crc32: Option<u32>,
     /// Notes about header problems that were tolerated while parsing.
     pub warnings: Vec<String>,
+    /// The one warning that the player should see: part of the game is missing.
+    pub damage: Option<String>,
 }
 
 const ASSUMED_PRG_NVRAM: &str = "battery flag set but no PRG NVRAM size; assuming 8 KiB";
@@ -411,7 +416,9 @@ pub fn parse(data: &[u8]) -> Result<RomInfo, RomError> {
         nes2,
         misc_rom,
         crc32,
+        twin_crc32: None,
         warnings,
+        damage: None,
     };
     crate::db::apply(&mut info, known_as);
     crate::vs::identify(&mut info);

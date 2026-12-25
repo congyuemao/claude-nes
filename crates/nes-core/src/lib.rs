@@ -23,7 +23,7 @@ pub mod apu {
 pub use controller::*;
 pub use load::{find_fds_bios, load_game, load_game_at, name_suggests_pal, refusal, LoadError};
 pub use nes::{CpuState, Nes, Region};
-pub use nes_cart::{fds::is_disk_image, BatteryFit, Refusal, VsPpu, VsProtection, VsSystem};
+pub use nes_cart::{fds::{can_be_bios, is_disk_image}, BatteryFit, Refusal, VsPpu, VsProtection, VsSystem};
 pub use ppu::{HEIGHT, WIDTH};
 pub use vs::VsControls;
 

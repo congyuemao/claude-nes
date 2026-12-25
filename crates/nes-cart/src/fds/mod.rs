@@ -17,7 +17,7 @@ mod tests;
 use audio::FdsAudio;
 use drive::Drive;
 use swap::{ASK_FRAMES, LONG_EMPTY_FRAMES, PAUSE_FRAMES};
-pub use image::{is_disk_image, load};
+pub use image::{can_be_bios, is_disk_image, load};
 
 use crate::{BatteryFit, CartBase, Mapper, Mirroring, RomInfo};
 
@@ -37,6 +37,9 @@ pub struct Fds {
     disk: Vec<u8>,
     side_len: usize,
     sides: usize,
+    /// Which game the image has on each side. `disk` may change.
+    #[serde(skip)]
+    labels: Vec<Option<[u8; 4]>>,
     inserted: Option<usize>,
     /// Side to insert and the cycles until it is in.
     pending: Option<(usize, u32)>,
@@ -105,6 +108,7 @@ impl Fds {
         let (disk, side_len) = image::expand(sides)?;
         let mut fds = Fds {
             base: CartBase::new(info),
+            labels: disk.chunks(side_len).map(image::label).collect(),
             disk,
             side_len,
             sides: sides.len(),
@@ -146,7 +150,20 @@ impl Fds {
         self.base.set_mirroring(Mirroring::Vertical);
     }
 
+    /// Versions up to v0.4.0 only saw the sides before the first one that
+    /// can't be read.
+    fn sides_before_gap(&self) -> usize {
+        self.labels.iter().take_while(|label| label.is_some()).count()
+    }
+
     fn restore(&mut self, live: &Self) -> Result<(), String> {
+        if self.sides == live.sides_before_gap() && self.side_len == live.side_len
+            && self.disk.len() == self.sides * self.side_len && self.disk.len() < live.disk.len()
+        {
+            self.disk.extend_from_slice(&live.disk[self.disk.len()..]);
+            self.sides = live.sides;
+        }
+        self.labels.clone_from(&live.labels);
         if self.disk.len() != live.disk.len()
             || self.side_len != live.side_len || self.sides != live.sides
             || self.inserted.is_some_and(|s| s >= self.sides)
@@ -313,12 +330,19 @@ impl Mapper for Fds {
         Some(&self.disk)
     }
 
-    /// A disk image is all or nothing: part of one is a damaged disk.
+    /// A disk image is all or nothing: part of one is a damaged disk, unless
+    /// it is the part that older versions saw.
     fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
-        if data.len() != self.disk.len() {
+        if data.len() != self.disk.len() && data.len() != self.sides_before_gap() * self.side_len {
             return BatteryFit::Refused;
         }
         crate::mapper::copy_battery(&mut self.disk, data)
+    }
+
+    /// One side that fits will do: copying programs write to whole sides.
+    fn is_battery_of_another_game(&self, data: &[u8]) -> bool {
+        let sides = data.chunks(self.side_len).map(image::label);
+        data.len() == self.disk.len() && !self.labels.iter().zip(sides).any(|(own, side)| own.is_some() && *own == side)
     }
 
     fn disk_sides(&self) -> usize {

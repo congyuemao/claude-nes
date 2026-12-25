@@ -186,6 +186,11 @@ pub trait Mapper: Send {
     fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
         copy_battery_range(self.base_mut(), data)
     }
+    /// Whether this battery file is certainly another game's. Only a whole disk
+    /// says which game it is.
+    fn is_battery_of_another_game(&self, _data: &[u8]) -> bool {
+        false
+    }
 
     /// Famicom Disk System sides in the drive's disk (0 for cartridges).
     fn disk_sides(&self) -> usize {
