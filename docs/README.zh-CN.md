@@ -59,7 +59,7 @@ A cycle-accurate NES emulator written from scratch by AI in one night · **[Engl
 | **再过约 8 小时** | **[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0)**：加上 FDS 磁碟机和正版游戏库成绩（[试玩](https://congyuemao.github.io/claude-nes/v0.2.0/)）。 |
 | **再过约 15 小时** | **[v0.3.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.3.0)**：整理代码、方便以后维护，成绩不变，快了约 3%（[试玩](https://congyuemao.github.io/claude-nes/v0.3.0/)）。 |
 | **再过约 14 天** | **[v0.4.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.4.0)**：速度约为原来的三倍、成绩不变，存档可以在网页版和桌面版之间搬，去掉尖细杂音（[试玩](https://congyuemao.github.io/claude-nes/v0.4.0/)）。 |
-| **审查中** | **v0.5.0**，还没有发布：Codex 独立审查后逐条核实、修复。存档不会再被悄悄覆盖，考卷判分更严，几十个游戏第一次能启动、画面正常或存得下进度（[发布说明草稿](releases/v0.5.0.md)）。 |
+| **审查中** | **v0.5.0**，还没有发布：Codex 独立审查后逐条核实、修复。存档不会再被悄悄覆盖，考卷判分更严，几十个游戏第一次能启动、画面正常或存得下进度（[发布说明](releases/v0.5.0.md)）。 |
 | **之后** | 在 `main` 上继续打磨。每个发布版都保留自己的试玩地址。 |
 
 架构设计和 CPU、PPU、总线时序、测试框架、按真机录音校准声音由 **Claude**（Anthropic）完成；APU、大部分卡带芯片、

@@ -68,7 +68,7 @@ Thousands of test ROMs grade it, and any game shows at a glance whether it works
 | **+about 8 h more** | **[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0)**: the Famicom Disk System and the licensed-library results ([play it](https://congyuemao.github.io/claude-nes/v0.2.0/)). |
 | **+about 15 h more** | **[v0.3.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.3.0)**: a cleanup for maintainability, with the same results and about 3 % more speed ([play it](https://congyuemao.github.io/claude-nes/v0.3.0/)). |
 | **+about 14 days more** | **[v0.4.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.4.0)**: about three times as fast with the same results, saves that move between the browser and the desktop, and no more whine ([play it](https://congyuemao.github.io/claude-nes/v0.4.0/)). |
-| **in review** | **v0.5.0**, not released yet: an independent review by Codex, checked and fixed. Saves that nothing overwrites silently, stricter tests, and dozens of games that start, look right or keep their saves for the first time ([draft of the notes](docs/releases/v0.5.0.md)). |
+| **in review** | **v0.5.0**, not released yet: an independent review by Codex, checked and fixed. Saves that nothing overwrites silently, stricter tests, and dozens of games that start, look right or keep their saves for the first time ([release notes](docs/releases/v0.5.0.md)). |
 | **since** | Polishing on `main`. Every release stays playable at its own address. |
 
 **Claude** (Anthropic) designed the architecture and wrote the CPU, PPU, bus and DMA timing, the test
