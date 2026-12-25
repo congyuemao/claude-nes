@@ -7,18 +7,20 @@ import { createInput, possible } from "../js/input.js";
 const A = 1, B = 2, up = 16, down = 32, left = 64, right = 128;
 function start() {
   const get = createPage(), seen = [], shots = [], typed = [], memory = new Uint8Array(64);
-  // Whether the game looks at its ports in every frame.
-  const game = { looks: true };
+  // Whether the game looks at its ports in every frame. As in the core, only a
+  // look after the last input counts.
+  const game = { looks: true }, read = [false, false];
   const wasm = {
-    port_read: () => game.looks,
+    port_read: port => read[port],
     memory: { buffer: memory.buffer }, alloc: () => 8, dealloc() {}, get_device: () => 0, set_device() {},
     keyboard_release() { typed.push("release"); },
     keyboard_key(ptr, len, pressed) {
       typed.push(new TextDecoder().decode(memory.slice(ptr, ptr + len)) + (pressed ? " down" : " up"));
       return true;
     },
-    set_buttons(port, bits) { if (port === 0) seen.push(bits); },
-    set_zapper(port, x, y, fire) { shots.push(fire); }
+    set_buttons(port, bits) { read[port] = false; if (port === 0) seen.push(bits); },
+    set_zapper(port, x, y, fire) { read[port] = false; shots.push(fire); },
+    set_vaus(port, x, fire) { read[port] = false; shots.push([x, fire]); }
   };
   const input = createInput({ game: {}, wasm }, { flush() {} });
   const screen = get("screen");
@@ -33,7 +35,11 @@ function start() {
     // What the game sees at its next looks.
     looks(times) {
       seen.length = 0;
-      for (let i = 0; i < times; i++) input.pollInput();
+      for (let i = 0; i < times; i++) {
+        input.pollInput();
+        input.aim();
+        read.fill(game.looks);
+      }
       return [...seen];
     }
   };
@@ -68,13 +74,13 @@ test("a tap between two looks is seen once, by finger and by key", () => {
 });
 
 test("a tap waits for a game that is too busy to look, but not for long", () => {
-  const { get, input, finger, lift, looks, key, game, shots, typed } = start();
+  const { get, finger, lift, looks, key, game, shots, typed } = start();
   const tap = () => { finger("ab", "pointerdown"); lift("ab"); };
   game.looks = false;
   tap();
   assert.deepEqual(looks(3), [A, A, A]);
   game.looks = true;
-  assert.deepEqual(looks(2), [0, 0]);
+  assert.deepEqual(looks(3), [A, 0, 0], "until it has looked");
   game.looks = false;
   tap();
   assert.deepEqual(looks(9), [A, A, A, A, A, A, 0, 0, 0]);
@@ -85,20 +91,24 @@ test("a tap waits for a game that is too busy to look, but not for long", () => 
   assert.deepEqual(looks(1), [0]);
   // The same for the Zapper and the game's own keyboard.
   get("port2").value = "1";
+  shots.length = 0;
+  game.looks = false;
+  looks(1);
   finger("screen", "pointerdown");
   finger("screen", "pointerup");
-  for (let i = 0; i < 3; i++) input.aim();
+  looks(3);
   game.looks = true;
-  input.aim();
-  assert.deepEqual(shots, [true, true, true, false]);
+  looks(3);
+  assert.deepEqual(shots, [false, true, true, true, true, false, false]);
   get("port2").value = "3";
   game.looks = false;
   typed.length = 0;
   key("keydown", "KeyQ");
   key("keyup", "KeyQ");
   looks(4);
-  assert.deepEqual(typed, ["KeyQ down"]);
   game.looks = true;
+  looks(1);
+  assert.deepEqual(typed, ["KeyQ down"]);
   looks(1);
   assert.deepEqual(typed, ["KeyQ down", "KeyQ up"]);
 });
@@ -164,19 +174,40 @@ test("taps from a time in which the game stood still are not for the game, but w
 });
 
 test("a quick shot of the Zapper is one shot", () => {
-  const { get, finger, input, shots } = start();
+  const { get, finger, looks, shots } = start();
   get("port2").value = "1";
   finger("screen", "pointerdown");
   finger("screen", "pointerup");
-  input.aim();
-  input.aim();
-  assert.deepEqual(shots, [true, false]);
+  looks(3);
+  assert.deepEqual(shots, [true, false, false]);
+});
+
+test("a quick click with the paddle does not take the knob back to where it was", () => {
+  const { get, looks, shots, game } = start();
+  get("port2").value = "2";
+  const mouse = (type, x, buttons) => get("screen").dispatchEvent(Object.assign(new Event(type, { cancelable: true }),
+    { isPrimary: true, pointerId: 1, pointerType: "mouse", clientX: x, clientY: 50, button: 0, buttons }));
+  for (const looking of [true, false]) {
+    game.looks = looking;
+    shots.length = 0;
+    mouse("pointermove", 10, 0);
+    looks(1);
+    mouse("pointerdown", 20, 1);
+    mouse("pointerup", 20, 0);
+    for (const x of [30, 40, 50]) {
+      mouse("pointermove", x, 0);
+      looks(1);
+    }
+    const at = [10, 30, 40, 50].map(x => Math.floor(x * 256 / 100));
+    assert.deepEqual(shots, at.map((x, i) => [x, i === 1 || i > 1 && !looking]));
+    looks(6);
+  }
 });
 
 test("a quick key of the game's own keyboard stays down for one look", () => {
-  const { get, input, typed, key } = start();
+  const { get, input, typed, key, looks } = start();
   get("port2").value = "3";
-  const look = () => { input.pollInput(); return typed.splice(0); };
+  const look = () => { looks(1); return typed.splice(0); };
   key("keydown", "KeyQ");
   key("keyup", "KeyQ");
   assert.deepEqual(look(), ["KeyQ down"]);

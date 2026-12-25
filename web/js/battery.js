@@ -42,6 +42,11 @@ export function batteryRam(wasm) {
 //                    record that a page leaves of it
 //   beside, own      the main record is another page's; this page's progress is
 //                    in the record at `own`
+//   left             what this page has left behind and not taken back yet: the
+//                    key and time of each by its id. Whatever it stores as the
+//                    main save later on stands for all of that. So does a later
+//                    word for those that were `progress` like itself, and not
+//                    about a replacement
 //   told             the player has been asked which one to go on with
 //   misfit           the main record can't be loaded by this game
 //   swap, before     a replacement under way, and the RAM it began with
@@ -127,7 +132,18 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   // moment as of when it was asked for. What the page leaves behind after that
   // is newer, and comes after this transaction.
   function outcome(game) {
-    return { own: game.own, time: timeOf(game) };
+    return { own: game.own, time: timeOf(game), left: [...game.left ?? []] };
+  }
+
+  // The main record has this page's progress, or needs none of it.
+  function dropLeft(store, out) {
+    if (out.own) store.delete(out.own);
+    for (const [, { key }] of out.left) store.delete(key);
+  }
+
+  function forgetLeft(game, id, time) {
+    clearBehind(game.crc, id, time);
+    if (game.left?.get(id)?.time <= time) game.left.delete(id);
   }
 
   function standBeside(store, out, game, bytes) {
@@ -143,7 +159,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   }
 
   function setMain(store, out, game, bytes, adopted) {
-    if (out.own) store.delete(out.own);
+    dropLeft(store, out);
     for (const { key, time, now } of adopted) if (!(now.result?.time > time)) store.delete(key);
     store.put(bytes, [game.crc]);
     store.put(bytes, game.crc);
@@ -164,7 +180,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
         try { standBeside(store, out, game, bytes); }
         catch (e) { out.error = e; }
       } else if (idle) {
-        if (out.own) store.delete(out.own);
+        dropLeft(store, out);
         out.main = now;
       } else {
         setMain(store, out, game, bytes, adopted);
@@ -226,7 +242,8 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     const news = !!game.beside !== !!out.beside;
     game.beside = !!out.beside;
     if (!out.beside) {
-      if (out.own) clearBehind(game.crc, behindId(out.own), out.time);
+      if (out.own) forgetLeft(game, behindId(out.own), out.time);
+      for (const [id] of out.left) forgetLeft(game, id, out.time);
       if (out.own === game.own) game.own = null;
       if (out.wrote) {
         for (const [id, time] of Object.entries(game.adopted?.words ?? {})) clearBehind(game.crc, id, time);
@@ -324,27 +341,36 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     // this page's own record, so it must not take its place, nor later that of
     // the main one: it could not keep them.
     const own = swap ? copyKey(game.crc) : game.act ? game.aside ??= copyKey(game.crc) : game.own ??= copyKey(game.crc);
-    const id = behindId(own), beside = game.beside && !swap && !game.act;
+    const id = behindId(own), progress = !swap && !game.act, beside = game.beside && progress;
+    const instead = { ...game.adopted?.words }, left = game.left ??= new Map();
+    if (progress) for (const [other, word] of left) if (word.progress) instead[other] = word.time;
     const word = {
       bytes, time: timeOf(game), why: "page", bases: game.beside || game.act ? [] : [...game.bases],
-      turn: game.turn, instead: game.adopted?.words
+      turn: game.turn, instead
     };
-    const clear = () => clearBehind(game.crc, id, word.time);
+    left.set(id, { key: own, time: word.time, progress });
     transact("sram", tx => {
       tx.objectStore("sram").put(beside ? { ...word, bases: undefined, open: !closing } : word, own);
       tx.commit?.();
-    }).then(clear, () => {});
+    }).then(() => clearBehind(game.crc, id, word.time), () => {});
     leaveBehind(game.crc, id, word);
     if (beside) return;
     const takeBack = () => transact("sram", tx => {
       const store = tx.objectStore("sram"), now = store.get(own);
       now.onsuccess = () => { if (!(now.result?.time > word.time)) store.delete(own); };
-    }).then(clear, () => {});
+    }).then(() => forgetLeft(game, id, word.time), () => {});
     // The page may still be here. After a replacement its progress is a copy,
     // or in the RAM again.
-    if (swap) swap.then(takeBack).then(() => { if (game === player.game) persist(); });
-    else if (own === game.aside) persist().then(() => { if (!game.act && !game.unsafe) { game.aside = null; takeBack(); } });
-    else persist().then(() => { if (game.own === own && game === player.game) check(); });
+    const current = () => game === player.game;
+    const stored = swap ? swap.then(async saved => current() && await persist() || saved) : persist();
+    stored.then(kept => {
+      if (own === game.aside && !game.act) {
+        game.aside = null;
+        kept = true;
+      }
+      if (kept) takeBack();
+      else if (own === game.own && current()) check();
+    }, () => {}); // The core has crashed: the word stays.
   }
 
   // `change` puts another save into the RAM. Keeps what it replaces and
@@ -372,8 +398,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
       if (changed) replace(tx, out, game, before, after, why);
     };
     const stores = [...changed ? ["sram"] : [], ...also ? [also.store] : []];
-    if (stores.length && !await swapping(game, before, work, stores)) {
-      undo();
+    if (stores.length && !await swapping(game, before, work, stores, undo)) {
       return { saved: false, kept: out.kept, same: !changed };
     }
     if (!changed) return { saved: true };
@@ -382,12 +407,12 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     return { saved: true, kept: out.kept };
   }
 
-  async function swapping(game, before, work, stores = "sram") {
+  async function swapping(game, before, work, stores = "sram", undo = () => {}) {
     game.before = before;
-    game.swap = transact(stores, work).then(() => true, () => false);
-    const saved = await game.swap;
-    game.swap = game.before = null;
-    return saved;
+    // Whoever hears that it failed finds the RAM as it was.
+    game.swap = transact(stores, work).then(() => true, () => { undo(); return false; });
+    try { return await game.swap; }
+    finally { game.swap = game.before = null; }
   }
 
   // Go on with the other page's save; this page's becomes a copy. The game must
@@ -451,12 +476,16 @@ function settle(store, crc, twin, words, out) {
       .filter((copy, i, all) => all.findIndex(other => id(other) === id(copy)) === i &&
         !all.some(other => other.instead?.[id(copy)] >= copy.time));
     let save = main.result;
-    const follows = copy => save === undefined ||
-      copy.turn === turn.result && copy.bases?.some(base => same(base, save));
+    // Progress goes on in time: what a page left before cannot come from this,
+    // even if the game had the same bytes at some point before that.
+    let since = 0;
+    const follows = copy => copy.time > since && (save === undefined ||
+      copy.turn === turn.result && copy.bases?.some(base => same(base, save)));
     const taken = {};
     for (let i; (i = left.findIndex(follows)) >= 0;) {
       const [copy] = left.splice(i, 1);
       Object.assign(taken, copy.instead, { [id(copy)]: copy.time });
+      since = copy.time;
       save = copy.bytes;
     }
     const news = other?.result?.length && !same(other.result, seen.result?.seen) ? other.result : undefined;

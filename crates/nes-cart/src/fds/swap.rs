@@ -80,8 +80,9 @@ impl Fds {
         self.checks = 0;
     }
 
+    /// The next side that can be read.
     fn next_side(&self, side: usize) -> usize {
-        (side + 1) % self.sides
+        (1..self.sides).map(|n| (side + n) % self.sides).find(|&side| self.labels[side].is_some()).unwrap_or(side)
     }
 
     /// The game reads the drive status.
@@ -207,7 +208,10 @@ impl Fds {
     pub(super) fn check_header(&mut self, request: &[u8; 10]) {
         let before = self.trial.map_or(self.inserted, |trial| Some(trial.side));
         let from = before.unwrap_or(0);
-        let fits = |side: usize| self.header(side).iter().zip(request).all(|(&have, &want)| want == 0xff || have == want);
+        let fits = |side: usize| {
+            self.labels[side].is_some()
+                && self.header(side).iter().zip(request).all(|(&have, &want)| want == 0xff || have == want)
+        };
         // The side that is in will do if it fits, also when others do: the
         // sides of some unlicensed disks all have the same header, and the BIOS
         // starts any disk whose side and disk numbers are 0. Otherwise the

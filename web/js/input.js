@@ -43,7 +43,7 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     fast = value;
   }
   const port2 = $("port2");
-  let pointer = null, pendingPress = null, shots = 0, paddle = 128;
+  let pointer = null, pendingPress = null, shots = 0, shotSeen = false, paddle = 128;
   // Shows what is connected: an arcade cabinet takes no other device, and a
   // loaded state can bring one.
   function showDevice() {
@@ -142,8 +142,10 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
   function pollInput() {
     let pads = [];
     const looked = seen(0), bits = held.look(looked) | touches.look(looked);
+    // The buttons of port 2 are input for that port, too: ask before.
+    shotSeen ||= seen(1);
     for (const [code, shown] of unseen) {
-      if (isOver(shown, seen(1))) unseen.delete(code);
+      if (isOver(shown, shotSeen)) unseen.delete(code);
       else unseen.set(code, shown + 1);
     }
     for (const code of letGo) if (!unseen.has(code)) { typed(code, false); letGo.delete(code); }
@@ -202,11 +204,13 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
   screen.addEventListener("blur", clearInput);
   window.addEventListener("blur", clearInput);
 
-  // Before every frame.
+  // Before every frame, after pollInput.
   function aim() {
-    if (isOver(shots, seen(1))) pendingPress = null;
+    if (isOver(shots, shotSeen || seen(1))) pendingPress = null;
     shots++;
-    pointerInput(pointer?.fire ? pointer : pendingPress ?? pointer);
+    shotSeen = false;
+    // A mouse goes on moving after a quick click; only a finger is gone.
+    pointerInput(pendingPress ? { ...pointer ?? pendingPress, fire: true } : pointer);
   }
   return { aim, clearInput, forgetTaps, pollInput, gameOpened, showDevice, get fast() { return fast; } };
 }

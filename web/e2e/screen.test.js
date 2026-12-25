@@ -1,7 +1,7 @@
 // The picture and the touch buttons over it, in fullscreen on screens of all shapes.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { startServer, launch, profile, press, inGame, browserName, isChromium } from "./setup.js";
+import { startServer, launch, profile, ready, press, inGame, browserName, isChromium } from "./setup.js";
 
 let browser, host;
 before(async () => { [browser, host] = await Promise.all([launch(), startServer()]); });
@@ -86,6 +86,25 @@ for (const [width, height] of sizes) {
     await close();
   });
 }
+
+test("a game that is opened in fullscreen makes room for the touch buttons it brings", async t => {
+  const { open, close } = await profile(browser, host.origin,
+    { viewport: { width: 1024, height: 768 }, deviceScaleFactor: 2, hasTouch: true, ...isChromium && { isMobile: true } });
+  const page = await open("web", null);
+  await ready(page);
+  await page.locator("#full").click();
+  if (!await page.waitForFunction(() => document.fullscreenElement, null, { timeout: 5000 }).then(() => true, () => false)) {
+    t.skip("no fullscreen in this browser");
+  } else {
+    await page.locator("#builtin").click();
+    await page.waitForFunction(() => document.querySelector("#state").dataset.mode === "playing");
+    await frames(page, 3);
+    const { screen, buttons } = await measure(page);
+    assert.ok(screen.height > 240);
+    if (await page.locator("#touch").isVisible()) for (const box of buttons) assert.ok(apart(screen, box), JSON.stringify({ screen, box }));
+  }
+  await close();
+});
 
 test("a tap on the touch buttons that is over between two frames reaches the game", async () => {
   const { open, close } = await profile(browser, host.origin,

@@ -77,10 +77,9 @@ export function createAudio(player) {
     }
   }
   function sendAudio(mute = false) {
-    if (!speaker) return;
     const { wasm } = player;
-    const n = wasm.audio_take();
-    if (mute || !n || audio.state !== "running") return;
+    const n = wasm.audio_take(); // Even if nobody hears them: the core keeps them all.
+    if (mute || !n || !speaker || audio.state !== "running") return;
     const samples = new Float32Array(wasm.memory.buffer, wasm.audio_ptr(), n).slice();
     speaker.port.postMessage(samples, [samples.buffer]);
   }

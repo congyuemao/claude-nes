@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createBrowser } from "./browser.js";
 import { createSaves } from "../js/saves.js";
+import { turnKey } from "../js/copies.js";
 
 function createDocument() {
   const elements = new Map();
@@ -22,9 +23,9 @@ function createDocument() {
 }
 
 // A game at 6 with the states 1 to 5 in its list, the newest first.
-async function start({ battery = true, answer = false } = {}) {
+async function start({ battery = true, answer = false, twin = 0 } = {}) {
   const get = createDocument(), browser = createBrowser();
-  const page = await browser.open(1, battery ? {} : { size: 0 });
+  const page = await browser.open(1, battery ? { twin } : { size: 0, twin });
   const { wasm } = page.player, asked = [];
   const memory = new Uint8Array(wasm.memory.buffer);
   page.refuse = false;
@@ -47,7 +48,7 @@ async function start({ battery = true, answer = false } = {}) {
   await saves.refresh();
   const rows = () => get("earlier-list").children;
   return {
-    browser, page, asked, rows, note: () => get("transfer-note").textContent,
+    browser, page, asked, rows, saves, get, note: () => get("transfer-note").textContent,
     now: () => memory[0],
     // Every row has a text, Restore and Export.
     restore: async at => { await rows()[at].children[1].onclick(); await browser.settled(); },
@@ -67,6 +68,43 @@ test("going back to a state keeps the moment before, and lets go of the oldest",
   assert.match(note(), /^State loaded.*Earlier saves/);
   assert.equal(rows().length, 6, "five states and the in-game save");
   assert.deepEqual([asked, browser.uncaught], [[], []]);
+});
+
+test("a game that does not save by itself keeps the moment as well", async () => {
+  const { browser, note, now, restore, states } = await start({ battery: false });
+  await restore(0);
+  assert.equal(now(), 5);
+  assert.deepEqual(states(), [2, 3, 4, 5, 6]);
+  assert.match(note(), /^State loaded/);
+  assert.deepEqual(browser.data.stores.get("sram"), []);
+});
+
+test("a state with the same in-game save is no decision about it, even without room for the moment", async () => {
+  const { browser, page, asked, restore, now } = await start({ answer: true });
+  const turn = () => browser.data.stores.get("sram").find(([key]) => String(key) === String(turnKey(1)))[1];
+  await restore(0);
+  const before = turn();
+  // The list has the in-game save and the moment from just now first, then 5.
+  browser.room = 0;
+  await restore(2);
+  assert.deepEqual([now(), asked.length], [5, 1]);
+  browser.room = Infinity;
+  page.battery.autosave();
+  await page.battery.persist();
+  await browser.settled();
+  assert.equal(turn(), before);
+});
+
+test("F8 finds the state made with another file of the same disk, but its own first", async () => {
+  const { browser, saves, get, now } = await start({ twin: 2 });
+  await saves.quickState(false);
+  assert.match(get("state-note").textContent, /No state saved/);
+  browser.plant("states", 2, Uint8Array.of(9));
+  await saves.quickState(false);
+  assert.equal(now(), 9);
+  browser.plant("states", 1, Uint8Array.of(7));
+  await saves.quickState(false);
+  assert.equal(now(), 7);
 });
 
 for (const battery of [true, false]) {

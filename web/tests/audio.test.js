@@ -16,7 +16,15 @@ function start(faults, { worklet = true } = {}) {
       this.state = "suspended";
       this.sampleRate = 48000;
       this.destination = {};
-      if (worklet) this.audioWorklet = { addModule: async () => { if (this.fault === "module") throw Error("Not loaded"); } };
+      if (worklet) {
+        this.audioWorklet = {
+          addModule: async () => {
+            // Takes a while, so that whatever else goes wrong comes first.
+            await new Promise(done => setImmediate(done));
+            if (this.fault === "module") throw Error("Not loaded");
+          }
+        };
+      }
     }
     async resume() {
       if (this.fault === "resume") throw Error("Not allowed");
@@ -36,8 +44,13 @@ function start(faults, { worklet = true } = {}) {
     constructor(context) { this.port = { postMessage() {} }; speakers.push(context); }
     connect(next) { return next; }
   };
-  const audio = createAudio({ wasm: { audio_init: rate => started.push(rate) } });
-  return { audio, get, started, open, speakers, attempts: () => attempts };
+  const taken = { samples: 0 };
+  const wasm = {
+    memory: { buffer: new ArrayBuffer(64) }, audio_ptr: () => 0,
+    audio_init: rate => started.push(rate), audio_take() { taken.samples += 8; return 8; }
+  };
+  const audio = createAudio({ wasm });
+  return { audio, get, started, open, speakers, taken, attempts: () => attempts };
 }
 
 for (const fault of ["constructor", "module", "gain", "resume"]) {
@@ -53,7 +66,9 @@ for (const fault of ["constructor", "module", "gain", "resume"]) {
     assert.equal(get("audio-note").hidden, true, "the note goes away");
     assert.deepEqual([open.size, attempts()], [1, 2], "one context is left, and no more were tried than needed");
     assert.equal(speakers.filter(context => open.has(context)).length, 1, "with one loudspeaker");
-    assert.ok(started.length >= 1 && started.length <= speakers.length, "the core hears of each once at most");
+    await new Promise(done => setImmediate(done));
+    assert.equal(speakers.length, fault === "gain" ? 2 : 1, "none for a context that is gone");
+    assert.equal(started.length, 1, "and the core hears of it once");
   });
 }
 
@@ -86,4 +101,17 @@ test("sound the browser has taken away comes back with the next press", async ()
   await [...open][0].close();
   await audio.unlockAudio();
   assert.deepEqual([started.length, open.size, attempts()], [2, 1, 2]);
+});
+
+test("what nobody hears doesn't pile up in the core", async () => {
+  const { audio, open, taken } = start([undefined, ...Array(9).fill("resume")]);
+  audio.sendAudio();
+  await audio.unlockAudio();
+  audio.sendAudio();
+  await [...open][0].close();
+  audio.sendAudio();
+  await audio.unlockAudio();
+  audio.sendAudio();
+  audio.sendAudio(true);
+  assert.equal(taken.samples, 5 * 8);
 });

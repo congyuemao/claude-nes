@@ -1377,3 +1377,103 @@ test("a disk without room to tidy up still starts from the save of its other fil
   await a.battery.persist();
   assert.deepEqual([browser.main(1), browser.main(2)], [[5, 5], [4, 4]]);
 });
+
+test("a save erased in the game does not come back because the page said goodbye twice before", async () => {
+  const browser = createBrowser(), a = await browser.open();
+  await a.press(1, 1);
+  a.set(2, 2);
+  a.battery.leave(); // The page is hidden,
+  a.battery.leave(true); // and goes to the browser's memory of recent pages.
+  await browser.settled();
+  assert.deepEqual([browser.copies(1), { ...browser.words }], [[], {}]);
+  await a.battery.check();
+  await a.press(1, 1);
+  await a.close();
+  const b = await browser.open();
+  assert.deepEqual([[...b.ram], b.note(), browser.copies(1)], [[1, 1], "", []]);
+});
+
+test("a page does not go on from what it left before something else", async () => {
+  const browser = createBrowser();
+  browser.oldPageSaves(1, 1, 1);
+  const word = (bytes, bases, time, id) => browser.plant("sram", [1, 5, id], { bytes: u8(...bytes), bases: bases.map(base => u8(...base)), time, why: "page" });
+  word([2, 2], [[3, 3]], 10, .1);
+  word([3, 3], [[1, 1]], 20, .2);
+  const a = await browser.open();
+  assert.deepEqual([...a.ram], [3, 3]);
+  has(browser, [2, 2]);
+});
+
+// Hidden twice. The save of the first time gets through, that of the second,
+// with more progress, does not: only what the page left behind has it.
+async function hiddenTwice(why) {
+  const browser = createBrowser(), a = await browser.open();
+  await a.press(1, 1);
+  if (why) {
+    // The player has taken an import that could not be stored yet.
+    browser.room = 0;
+    await a.swap([2, 2], why);
+    a.set(2, 2);
+    assert.equal(await a.battery.persist(why), false);
+    browser.room = Infinity;
+  }
+  a.set(2, 2);
+  const { commits } = browser;
+  a.battery.leave();
+  a.set(3, 3);
+  a.battery.leave();
+  while (browser.commits < commits + 3) await new Promise(resolve => setImmediate(resolve));
+  browser.failNext = new DOMException("Full", "QuotaExceededError");
+  await browser.settled();
+  assert.deepEqual(browser.main(1), [2, 2]);
+  return { browser, a };
+}
+for (const why of [undefined, "import"]) {
+  const after = why ? " after an " + why : "";
+  test("what a page could not store" + after + " is there when it is killed", async () => {
+    const { browser, a } = await hiddenTwice(why);
+    await a.close({ survive: "nothing survives", silent: true });
+    await browser.open();
+    has(browser, [3, 3]);
+  });
+
+  test("what a page could not store" + after + " goes with its next save", async () => {
+    const { browser, a } = await hiddenTwice(why);
+    assert.equal(await a.press(4, 4), true);
+    await browser.settled();
+    assert.deepEqual(bytesOf(browser.copies(1)).filter(bytes => String(bytes) === "3,3"), []);
+    assert.deepEqual([browser.main(1), { ...browser.words }], [[4, 4], {}]);
+    await a.close();
+    const b = await browser.open();
+    assert.deepEqual([[...b.ram], b.note()], [[4, 4], ""]);
+  });
+}
+
+test("a disk that went on from its other file's save doesn't hear of that save again", async () => {
+  const browser = createBrowser();
+  browser.oldPageSaves(2, 4, 4);
+  const a = await browser.open(1, { twin: 2 });
+  await a.press(5, 5);
+  await a.close();
+  const b = await browser.open(1, { twin: 2 });
+  assert.deepEqual([[...b.ram], b.note(), browser.copies(1)], [[5, 5], "", []]);
+});
+
+test("a page that starts does not clear away a word that another has just renewed", async () => {
+  const browser = createBrowser(), a = await browser.open();
+  await a.press(1, 1);
+  a.set(2, 2);
+  browser.room = 0;
+  a.battery.leave();
+  await browser.settled();
+  browser.room = Infinity;
+  // Page B reads that word and begins to put things in order. Page A renews it
+  // and is killed before the database hears of it.
+  const opening = browser.open();
+  a.set(3, 3);
+  a.battery.leave();
+  await a.close({ survive: "nothing survives", silent: true });
+  await opening;
+  await browser.open();
+  has(browser, [3, 3]);
+});

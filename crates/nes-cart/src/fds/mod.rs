@@ -40,6 +40,10 @@ pub struct Fds {
     /// Which game the image has on each side. `disk` may change.
     #[serde(skip)]
     labels: Vec<Option<[u8; 4]>>,
+    /// Versions up to v0.4.0 only saw the sides before the first one that
+    /// can't be read. If there is one: how many, and their `side_len`.
+    #[serde(skip)]
+    old_layout: Option<(usize, usize)>,
     inserted: Option<usize>,
     /// Side to insert and the cycles until it is in.
     pending: Option<(usize, u32)>,
@@ -106,7 +110,12 @@ impl Timer {
 impl Fds {
     fn new(info: &RomInfo, sides: &[&[u8]]) -> Result<Self, String> {
         let (disk, side_len) = image::expand(sides)?;
+        let old_layout = match sides.iter().position(|side| side.is_empty()) {
+            Some(gap) => Some((gap, image::expand(&sides[..gap])?.1)),
+            None => None,
+        };
         let mut fds = Fds {
+            old_layout,
             base: CartBase::new(info),
             labels: disk.chunks(side_len).map(image::label).collect(),
             disk,
@@ -150,20 +159,29 @@ impl Fds {
         self.base.set_mirroring(Mirroring::Vertical);
     }
 
-    /// Versions up to v0.4.0 only saw the sides before the first one that
-    /// can't be read.
-    fn sides_before_gap(&self) -> usize {
-        self.labels.iter().take_while(|label| label.is_some()).count()
+    /// Take the sides from what an older version saved of a damaged image.
+    fn take_old_disk(&mut self, data: &[u8]) -> bool {
+        let Some((sides, side_len)) = self.old_layout else { return false };
+        if data.len() != sides * side_len {
+            return false;
+        }
+        for (to, from) in self.disk.chunks_mut(self.side_len).zip(data.chunks(side_len)) {
+            to[..side_len].copy_from_slice(from);
+            to[side_len..].fill(0);
+        }
+        true
     }
 
     fn restore(&mut self, live: &Self) -> Result<(), String> {
-        if self.sides == live.sides_before_gap() && self.side_len == live.side_len
-            && self.disk.len() == self.sides * self.side_len && self.disk.len() < live.disk.len()
-        {
-            self.disk.extend_from_slice(&live.disk[self.disk.len()..]);
-            self.sides = live.sides;
-        }
         self.labels.clone_from(&live.labels);
+        self.old_layout = live.old_layout;
+        if live.old_layout == Some((self.sides, self.side_len)) {
+            let old = std::mem::replace(&mut self.disk, live.disk.clone());
+            (self.sides, self.side_len) = (live.sides, live.side_len);
+            if !self.take_old_disk(&old) {
+                return Err("Invalid FDS disk".into());
+            }
+        }
         if self.disk.len() != live.disk.len()
             || self.side_len != live.side_len || self.sides != live.sides
             || self.inserted.is_some_and(|s| s >= self.sides)
@@ -333,10 +351,13 @@ impl Mapper for Fds {
     /// A disk image is all or nothing: part of one is a damaged disk, unless
     /// it is the part that older versions saw.
     fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
-        if data.len() != self.disk.len() && data.len() != self.sides_before_gap() * self.side_len {
-            return BatteryFit::Refused;
+        if data.len() == self.disk.len() {
+            crate::mapper::copy_battery(&mut self.disk, data)
+        } else if self.take_old_disk(data) {
+            BatteryFit::Partial
+        } else {
+            BatteryFit::Refused
         }
-        crate::mapper::copy_battery(&mut self.disk, data)
     }
 
     /// One side that fits will do: copying programs write to whole sides.

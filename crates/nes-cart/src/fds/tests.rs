@@ -727,6 +727,73 @@ fn a_damaged_image_still_takes_what_older_versions_saved_of_it() {
 }
 
 #[test]
+fn a_long_side_behind_the_hole_does_not_shut_out_what_older_versions_saved() {
+    let [a, b] = [b"AAA", b"BBB"].map(side_of);
+    // An ordinary full side: with 64 files it takes more than most.
+    let mut d = side_of(b"DDD");
+    d.truncate(56);
+    d.extend_from_slice(&[2, 64]);
+    for n in 0..64u8 {
+        d.extend_from_slice(&[3, n, n]);
+        d.extend_from_slice(b"FILE0000\x00\x60\xe8\x03\x00\x04");
+        d.resize(d.len() + 1000, n);
+    }
+    d.resize(SIDE_BYTES, 0);
+    let (_, mut old) = open(&image_of(None, &[&a, &b]));
+    let side_len = old.battery_ram().unwrap().len() / 2;
+    let mut progress = old.battery_ram().unwrap().to_vec();
+    progress[side_len + LEAD_IN + 500] = 0x77;
+    assert_eq!(old.load_battery_ram(&progress), BatteryFit::Exact);
+    let state = old.save_state();
+    let image = image_of(Some(4), &[&a, &b, &[0; SIDE_BYTES], &d]);
+    let (_, mut new) = open(&image);
+    let whole = new.battery_ram().unwrap().to_vec();
+    let wide = whole.len() / 4;
+    assert!(wide > side_len);
+    let check = |new: &dyn Mapper| {
+        let now = new.battery_ram().unwrap();
+        for side in 0..2 {
+            assert!(now[side * wide..][..side_len] == progress[side * side_len..][..side_len]);
+            assert!(now[side * wide + side_len..][..wide - side_len].iter().all(|&byte| byte == 0));
+        }
+        assert!(now[2 * wide..] == whole[2 * wide..]);
+    };
+    assert_eq!(new.load_battery_ram(&progress), BatteryFit::Partial);
+    check(&*new);
+    let (_, mut new) = open(&image);
+    new.load_state(&state).unwrap();
+    check(&*new);
+}
+
+#[test]
+fn a_side_that_cannot_be_read_is_not_the_one_a_game_asks_for() {
+    let side = |side: u8, disk: u8| {
+        let mut out = b"\x01*NINTENDO-HVC*\x01TST \x00".to_vec();
+        out.extend([side, disk, 0, 0]);
+        out.resize(SIDE_BYTES, 0);
+        out
+    };
+    let image = image_of(Some(4), &[&side(0, 0), &side(1, 0), &[0; SIDE_BYTES], &side(1, 1)]);
+    let (info, _) = open(&image);
+    let mut fds = Fds::new(&info, &disk_sides(&image).unwrap().0).unwrap();
+    // Side A of disk 1, whatever the game. The empty one has all zeros there, too.
+    let request = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xff, 0xff];
+    fds.inserted = Some(3);
+    fds.bios_hook(&request);
+    assert_eq!(fds.inserted, Some(0));
+    // With side B in, the copy of the board that tries a change gets side D.
+    fds.inserted = Some(1);
+    fds.start_disk_trial();
+    assert_eq!(fds.pending.map(|(side, _)| side), Some(3));
+    let state = fds.save_state();
+    fds.load_state(&state).unwrap();
+    fds.pending = None;
+    fds.inserted = Some(3);
+    fds.start_disk_trial();
+    assert_eq!(fds.pending.map(|(side, _)| side), Some(0));
+}
+
+#[test]
 fn a_disk_of_another_game_is_known_by_its_label_and_one_that_was_played_is_not() {
     let [a, b] = [b"AAA", b"BBB"].map(side_of);
     let disk = |sides: &[&[u8]]| open(&image_of(Some(sides.len() as u8), sides)).1;

@@ -23,7 +23,10 @@ export function createDisplay(player) {
     screen.style.width = (width * scale).toFixed(3) + "px";
     screen.style.height = (240 * scale).toFixed(3) + "px";
   }
-  new ResizeObserver(fitScreen).observe(glass);
+  // The touch buttons come with the first game, maybe in fullscreen already.
+  const sizes = new ResizeObserver(fitScreen);
+  sizes.observe(glass);
+  sizes.observe($("touch"));
   let aspectPreference;
   $("aspect").onchange = () => {
     aspectPreference = $("aspect").checked;
