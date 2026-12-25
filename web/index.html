@@ -35,7 +35,7 @@
           <span id="mapper">Mapper —</span><span id="fps">— FPS</span></div>
         <section class="touch" id="touch" aria-label="Touch controller (触屏手柄)" hidden>
           <div class="dpad" id="dpad" role="group" aria-label="D-pad: slide to change direction, corners for diagonals (方向键：可滑动，四角为斜方向)"><i class="arm up" data-bit="16">▲</i><i class="arm left" data-bit="64">◀</i><i class="hub"></i><i class="arm right" data-bit="128">▶</i><i class="arm down" data-bit="32">▼</i></div>
-          <div class="touch-system"><button data-bit="4">Select <small>选择</small></button><button data-bit="8">Start <small>开始</small></button></div>
+          <div class="touch-system" id="touch-system"><button data-bit="4">Select <small>选择</small></button><button data-bit="8">Start <small>开始</small></button></div>
           <div class="ab" id="ab" role="group" aria-label="B and A: press between them for both (B 和 A：按中间同时按下)"><i class="face" data-bit="2">B</i><i class="face" data-bit="1">A</i></div>
         </section>
       </section>
@@ -50,6 +50,8 @@
           <div class="transport"><button id="save-state" title="F5" disabled>Save state (存档)</button>
             <button id="load-state" title="F8" disabled>Load state (读档)</button></div>
           <button id="disk" class="wide" hidden title="Famicom Disk System: turn the disk over (sides also change automatically)">Disk <span id="disk-side">1A</span> · Flip <span lang="zh">(换面)</span></button>
+          <div id="bios" class="transport" role="group" aria-label="Disk system BIOS (磁碟机 BIOS)" hidden><button id="bios-replace" title="disksys.rom">Replace BIOS (更换)</button>
+            <button id="bios-remove">Remove BIOS (移除)</button></div>
           <p id="state-note" class="note" role="status" aria-atomic="true"></p>
           <p id="save-note" class="note" role="status" aria-atomic="true"></p>
         </section>

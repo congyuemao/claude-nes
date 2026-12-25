@@ -43,10 +43,6 @@ export function createStorage() {
   return { getDatabase, idbGet };
 }
 
-export function idbPut(db, store, key, value) {
-  return finished(db.transaction(store, "readwrite"), tx => tx.objectStore(store).put(value, key));
-}
-
 // Returns transact(stores, work, mode): runs `work(tx, out)` in a transaction and
 // resolves to `out` once that has committed, never earlier. It begins at once
 // while the connection is open (a page that is being closed gets no second

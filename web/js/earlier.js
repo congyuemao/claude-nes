@@ -5,6 +5,7 @@ import { readCopies } from "./copies.js";
 const kinds = { sram: ["In-game save", "游戏内存档"], states: ["State", "即时存档"] };
 const reasons = {
   page: ["from another page with this game", "来自另一个页面"],
+  twin: ["from another file of this disk", "来自这张磁碟的另一个文件"],
   choice: ["not chosen when two pages had saved", "两个页面都存过，没有选它"],
   "import": ["replaced by an import", "导入时被替换"],
   restore: ["replaced by an earlier save", "恢复旧存档时被替换"],

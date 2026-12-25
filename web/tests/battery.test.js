@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createBrowser } from "./browser.js";
-import { createStorage, createTransactions, idbPut } from "../js/storage.js";
+import { createStorage, createTransactions } from "../js/storage.js";
 import { keepCopies, readCopies, addCopies, copyKey } from "../js/copies.js";
 
 const u8 = (...bytes) => Uint8Array.from(bytes);
@@ -1301,11 +1301,79 @@ test("quick states keep five earlier ones", async () => {
 
 test("a transaction reports what went wrong inside it and leaves the store alone", async () => {
   const browser = createBrowser(), storage = createStorage(), transact = createTransactions(storage);
-  await idbPut(await storage.getDatabase(), "sram", 1, u8(1));
+  await transact("sram", tx => { tx.objectStore("sram").put(u8(1), 1); });
   await assert.rejects(transact("sram", tx => {
     tx.objectStore("sram").put(u8(2), 1);
     throw Error("Oh");
   }), /Oh/);
   await assert.rejects(transact("sram", tx => { tx.objectStore("sram").put(() => {}, 1); }), { name: "DataCloneError" });
   assert.deepEqual(browser.main(1), [1]);
+});
+
+// The same disk in a file with a header (1) and in one without (2).
+test("a disk goes on with the save made with another file of it, which stays where it is", async () => {
+  const browser = createBrowser();
+  browser.oldPageSaves(2, 4, 4);
+  const a = await browser.open(1, { twin: 2 });
+  assert.deepEqual([[...a.ram], a.note()], [[4, 4], ""]);
+  assert.deepEqual([browser.main(1), browser.main(2), browser.copies(1)], [[4, 4], [4, 4], []]);
+  await a.press(5, 5);
+  await a.close();
+  // The other file has its own save, and hears about the newer one once.
+  const b = await browser.open(2, { twin: 1 });
+  assert.deepEqual([...b.ram], [4, 4]);
+  assert.match(b.note(), /Earlier saves/);
+  assert.deepEqual(browser.copies(2).map(({ bytes, why }) => [bytes, why]), [[[5, 5], "twin"]]);
+  await b.close();
+  const c = await browser.open(2, { twin: 1 });
+  assert.deepEqual([[...c.ram], c.note(), browser.copies(2).length], [[4, 4], "", 1]);
+  assert.deepEqual([browser.main(1), browser.main(2)], [[5, 5], [4, 4]]);
+});
+
+test("two files of a disk that both have a save keep both, and the player chooses", async () => {
+  const browser = createBrowser();
+  browser.oldPageSaves(1, 1, 1);
+  browser.oldPageSaves(2, 2, 2);
+  const a = await browser.open(1, { twin: 2 });
+  assert.deepEqual([...a.ram], [1, 1]);
+  assert.deepEqual(browser.copies(1).map(copy => copy.bytes), [[2, 2]]);
+  assert.equal((await a.swap([2, 2], "restore")).saved, true);
+  has(browser, [1, 1]);
+  await a.close();
+  // Now they are the same: nothing more to say.
+  const b = await browser.open(2, { twin: 1 });
+  assert.deepEqual([[...b.ram], b.note(), browser.copies(2)], [[2, 2], "", []]);
+  await b.press(3, 3);
+  await b.close();
+  const c = await browser.open(1, { twin: 2 });
+  assert.deepEqual([...c.ram], [2, 2]);
+  has(browser, [3, 3]);
+  has(browser, [1, 1]);
+});
+
+test("a released player that saves with one file of a disk is heard of with the other", async () => {
+  const browser = createBrowser();
+  const a = await browser.open(1, { twin: 2 });
+  await a.press(1, 1);
+  await a.close();
+  for (const save of [[7, 7], [8, 8]]) {
+    browser.oldPageSaves(2, ...save);
+    const next = await browser.open(1, { twin: 2 });
+    assert.deepEqual([...next.ram], [1, 1]);
+    has(browser, save);
+    await next.close();
+  }
+});
+
+test("a disk without room to tidy up still starts from the save of its other file", async () => {
+  const browser = createBrowser();
+  browser.oldPageSaves(2, 4, 4);
+  browser.room = 0;
+  const a = await browser.open(1, { twin: 2 });
+  assert.deepEqual([...a.ram], [4, 4]);
+  assert.equal(browser.main(1), undefined);
+  assert.equal(await a.press(5, 5), false);
+  browser.room = Infinity;
+  await a.battery.persist();
+  assert.deepEqual([browser.main(1), browser.main(2)], [[5, 5], [4, 4]]);
 });

@@ -1,5 +1,6 @@
 import { $, focusScreen } from "./ui.js";
 import { createTouch } from "./touch.js";
+import { createPresses } from "./presses.js";
 import { withBytes } from "./wasm.js";
 
 // The devices of port 2, as the player's core numbers them.
@@ -17,14 +18,24 @@ export function assignPads(ports, gamepads) {
   return assigned;
 }
 
+// No controller can be pushed left and right, or up and down, at once, and some
+// games go wrong if it seems so. The desktop player does the same.
+export function possible(bits) {
+  for (const pair of [48, 192]) if ((bits & pair) === pair) bits &= ~pair;
+  return bits;
+}
+
 export function createInput(player, { flush, quickState, resetGame, togglePause }) {
   const screen = $("screen");
   const keys = new Map(Object.entries({
     KeyX: 1, KeyK: 1, KeyZ: 2, KeyJ: 2, ShiftLeft: 4, ShiftRight: 4, Enter: 8,
     ArrowUp: 16, KeyW: 16, ArrowDown: 32, KeyS: 32, ArrowLeft: 64, KeyA: 64, ArrowRight: 128, KeyD: 128
   }));
-  const held = new Set();
+  const held = createPresses();
   const { touches, clear } = createTouch();
+  // Keys of the game's own keyboard that it has not looked at since they went
+  // down, and those that are up again but wait for that look.
+  const unseen = new Set(), letGo = new Set();
   let fast = false; // Hold Tab on the game screen: 4x speed, muted (as on desktop).
   function setFast(value) {
     if (fast !== value) flush();
@@ -100,6 +111,8 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     setFast(false);
     held.clear();
     clear();
+    unseen.clear();
+    letGo.clear();
     pointer = pendingPress = null;
     if (player.game) {
       player.wasm.set_buttons(0, 0);
@@ -122,17 +135,23 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     return bits;
   }
   function pollInput() {
-    let bits = 0, pads = [];
-    for (const code of held) bits |= keys.get(code);
-    for (const bit of touches.values()) bits |= bit;
+    let pads = [];
+    const bits = held.look() | touches.look();
+    for (const code of letGo) if (!unseen.has(code)) { typed(code, false); letGo.delete(code); }
+    unseen.clear();
     if (padsAllowed && navigator.getGamepads) {
       try {
         pads = assignPads(ports, navigator.getGamepads());
         ports = pads.map(pad => pad?.index ?? null);
       } catch { padsAllowed = false; } // Some iframe permissions policies disable this API.
     }
-    player.wasm.set_buttons(0, bits | gamepadBits(pads[0]));
-    player.wasm.set_buttons(1, gamepadBits(pads[1]));
+    player.wasm.set_buttons(0, possible(bits | gamepadBits(pads[0])));
+    player.wasm.set_buttons(1, possible(gamepadBits(pads[1])));
+  }
+  // What was tapped while the game stood still is not for the game.
+  function forgetTaps() {
+    held.forgetTaps();
+    touches.forgetTaps();
   }
   document.addEventListener("keydown", e => {
     if (!player.game || player.stopped || e.metaKey) return;
@@ -140,6 +159,8 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     if (port2.value === KEYBOARD && document.activeElement === screen && !player.busy && !player.held && !player.paused &&
         e.code !== "Tab" && e.code !== "Escape" && typed(e.code, true)) {
       e.preventDefault();
+      unseen.add(e.code);
+      letGo.delete(e.code);
       return;
     }
     if (e.altKey) return;
@@ -159,12 +180,15 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
       $("open").focus(); // Tab belongs to the game, so this is the keyboard's way out.
     } else if (!e.ctrlKey && document.activeElement === screen && keys.has(e.code)) {
       e.preventDefault();
-      held.add(e.code);
+      held.press(e.code, keys.get(e.code));
     }
   });
   document.addEventListener("keyup", e => {
-    held.delete(e.code);
-    if (player.game && port2.value === KEYBOARD) typed(e.code, false);
+    held.release(e.code);
+    if (player.game && port2.value === KEYBOARD) {
+      if (unseen.has(e.code)) letGo.add(e.code);
+      else typed(e.code, false);
+    }
     if (e.code === "Tab") setFast(false);
   });
   screen.addEventListener("blur", clearInput);
@@ -174,5 +198,5 @@ export function createInput(player, { flush, quickState, resetGame, togglePause 
     pointerInput(pointer?.fire ? pointer : pendingPress ?? pointer);
     pendingPress = null;
   }
-  return { aim, clearInput, pollInput, gameOpened, showDevice, get fast() { return fast; } };
+  return { aim, clearInput, forgetTaps, pollInput, gameOpened, showDevice, get fast() { return fast; } };
 }

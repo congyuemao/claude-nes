@@ -210,7 +210,7 @@ export function createBrowser() {
   browser.settled = async () => { do for (let i = 0; i < 6; i++) await turn(); while (data.queue.length && !browser.gate); };
 
   // A page with a game that has `size` bytes of battery RAM.
-  browser.open = async (crc = 1, { size = 2, blank = 0 } = {}) => {
+  browser.open = async (crc = 1, { size = 2, blank = 0, twin = 0 } = {}) => {
     const memory = new Uint8Array(4096), ram = memory.subarray(0, size).fill(blank);
     const notes = [], asked = [], conflicts = [];
     const wasm = {
@@ -222,7 +222,7 @@ export function createBrowser() {
         return length === size ? 0 : 2;
       }
     };
-    const player = { wasm, game: { crc } };
+    const player = { wasm, game: { crc, twin } };
     const self = { player, ram, notes, asked, conflicts, connections: [], answer: false, changes: 0 };
     page = self;
     const storage = createStorage();

@@ -1,0 +1,152 @@
+// Keys and fingers, and what the game gets to see of them.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createPage } from "./dom.js";
+import { createInput, possible } from "../js/input.js";
+
+const A = 1, B = 2, up = 16, down = 32, left = 64, right = 128;
+function start() {
+  const get = createPage(), seen = [], shots = [], typed = [], memory = new Uint8Array(64);
+  const wasm = {
+    memory: { buffer: memory.buffer }, alloc: () => 8, dealloc() {}, get_device: () => 0, set_device() {},
+    keyboard_release() { typed.push("release"); },
+    keyboard_key(ptr, len, pressed) {
+      typed.push(new TextDecoder().decode(memory.slice(ptr, ptr + len)) + (pressed ? " down" : " up"));
+      return true;
+    },
+    set_buttons(port, bits) { if (port === 0) seen.push(bits); },
+    set_zapper(port, x, y, fire) { shots.push(fire); }
+  };
+  const input = createInput({ game: {}, wasm }, { flush() {} });
+  const screen = get("screen");
+  document.activeElement = screen;
+  const finger = (id, type, x = 90, pointerId = 1) => get(id).dispatchEvent(Object.assign(new Event(type, { cancelable: true }),
+    { isPrimary: true, pointerId, pointerType: "touch", clientX: x, clientY: 50, button: 0, buttons: type === "pointerdown" ? 1 : 0 }));
+  return {
+    get, input, seen, shots, typed, finger,
+    // A finger that goes up: the page loses its capture as well.
+    lift: (id, pointerId = 1) => { finger(id, "pointerup", 90, pointerId); finger(id, "lostpointercapture", 90, pointerId); },
+    key: (type, code, more) => document.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { code, ...more })),
+    // What the game sees at its next looks.
+    looks(times) {
+      seen.length = 0;
+      for (let i = 0; i < times; i++) input.pollInput();
+      return [...seen];
+    }
+  };
+}
+
+test("a finger that holds a button is seen until it goes up", () => {
+  const { finger, lift, looks } = start();
+  assert.deepEqual(looks(1), [0]);
+  finger("ab", "pointerdown");
+  assert.deepEqual(looks(3), [A, A, A]);
+  lift("ab");
+  assert.deepEqual(looks(2), [0, 0]);
+});
+
+test("a tap between two looks is seen once, by finger and by key", () => {
+  const { finger, lift, looks, key } = start();
+  finger("ab", "pointerdown");
+  lift("ab");
+  assert.deepEqual(looks(3), [A, 0, 0]);
+  key("keydown", "KeyX");
+  key("keyup", "KeyX");
+  assert.deepEqual(looks(3), [A, 0, 0]);
+  // Two taps are still one look: there is no time in between.
+  for (let i = 0; i < 2; i++) { finger("ab", "pointerdown"); lift("ab"); }
+  assert.deepEqual(looks(2), [A, 0]);
+  // A press that was seen does not come back when it ends, nor does a key that repeats.
+  key("keydown", "KeyX");
+  assert.deepEqual(looks(1), [A]);
+  key("keydown", "KeyX", { repeat: true });
+  key("keyup", "KeyX");
+  assert.deepEqual(looks(1), [0]);
+});
+
+test("taps of several fingers come together, on top of what is held", () => {
+  const { finger, lift, looks } = start();
+  finger("dpad", "pointerdown", 100, 1);
+  finger("ab", "pointerdown", 90, 2);
+  lift("ab", 2);
+  finger("ab", "pointerdown", 10, 3);
+  lift("ab", 3);
+  assert.deepEqual(looks(2), [right | A | B, right]);
+  lift("dpad", 1);
+  assert.deepEqual(looks(1), [0]);
+});
+
+test("a finger that slides before the first look counts where it ended", () => {
+  const { finger, lift, looks } = start();
+  finger("dpad", "pointerdown", 0);
+  finger("dpad", "pointermove", 100);
+  lift("dpad");
+  assert.deepEqual(looks(2), [right, 0]);
+  // Two quick taps in opposite directions: no controller can do both at once.
+  finger("dpad", "pointerdown", 0, 1);
+  lift("dpad", 1);
+  finger("dpad", "pointerdown", 100, 2);
+  assert.deepEqual(looks(2), [0, right]);
+  assert.deepEqual([left | right | A, up | down | right, up | left, 255].map(possible), [A, right, up | left, 15]);
+});
+
+test("a touch the browser takes away, a pause and a lost focus are no taps", () => {
+  const { finger, looks, input, key } = start();
+  finger("ab", "pointerdown");
+  finger("ab", "pointercancel");
+  finger("ab", "lostpointercapture");
+  assert.deepEqual(looks(1), [0]);
+  for (const stop of [input.clearInput, () => window.dispatchEvent(new Event("blur"))]) {
+    finger("ab", "pointerdown");
+    key("keydown", "KeyZ");
+    stop();
+    assert.deepEqual(looks(1), [0]);
+    finger("ab", "lostpointercapture");
+    key("keyup", "KeyZ");
+    assert.deepEqual(looks(1), [0]);
+  }
+});
+
+test("taps from a time in which the game stood still are not for the game, but what is held is", () => {
+  const { finger, lift, looks, input } = start();
+  finger("ab", "pointerdown", 90, 1);
+  lift("ab", 1);
+  finger("ab", "pointerdown", 10, 2);
+  input.forgetTaps();
+  assert.deepEqual(looks(2), [B, B]);
+});
+
+test("a quick shot of the Zapper is one shot", () => {
+  const { get, finger, input, shots } = start();
+  get("port2").value = "1";
+  finger("screen", "pointerdown");
+  finger("screen", "pointerup");
+  input.aim();
+  input.aim();
+  assert.deepEqual(shots, [true, false]);
+});
+
+test("a quick key of the game's own keyboard stays down for one look", () => {
+  const { get, input, typed, key } = start();
+  get("port2").value = "3";
+  const look = () => { input.pollInput(); return typed.splice(0); };
+  key("keydown", "KeyQ");
+  key("keyup", "KeyQ");
+  assert.deepEqual(look(), ["KeyQ down"]);
+  assert.deepEqual([look(), look()], [["KeyQ up"], []]);
+  // A slow one ends when it ends.
+  key("keydown", "KeyQ");
+  look();
+  key("keyup", "KeyQ");
+  assert.deepEqual([look(), look()], [["KeyQ up"], []]);
+  // Down again before the look: it is still down.
+  for (const type of ["keydown", "keyup", "keydown"]) key(type, "KeyQ");
+  assert.deepEqual([look(), look()], [["KeyQ down", "KeyQ down"], []]);
+  key("keyup", "KeyQ");
+  assert.deepEqual(look(), ["KeyQ up"]);
+  // Nothing is left over after a pause.
+  key("keydown", "KeyQ");
+  key("keyup", "KeyQ");
+  input.clearInput();
+  assert.deepEqual([look(), look()], [["KeyQ down", "release"], []]);
+});

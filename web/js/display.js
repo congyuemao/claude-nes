@@ -6,12 +6,22 @@ export function createDisplay(player) {
   const gfx = screen.getContext("2d", { alpha: false });
   let image;
 
+  // In fullscreen the touch buttons lie over the glass, in its lower corners.
+  // When it is wide, the picture stays clear of them.
+  function roomBeside() {
+    const box = glass.getBoundingClientRect(), pad = $("dpad").getBoundingClientRect(), ab = $("ab").getBoundingClientRect();
+    if (!document.fullscreenElement || !pad.width || box.width < box.height) return box.width;
+    return box.width - 2 * Math.max(pad.right - box.left, box.right - ab.left);
+  }
   function fitScreen() {
     const width = 256 * ($("aspect").checked ? 8 / 7 : 1);
-    const fit = Math.min(glass.clientWidth / width, glass.clientHeight / 240);
-    const scale = fit >= 1 ? Math.floor(fit) : fit;
-    screen.style.width = Math.round(width * scale) + "px";
-    screen.style.height = Math.round(240 * scale) + "px";
+    const fit = Math.min(roomBeside() / width, glass.clientHeight / 240);
+    // Pixels of the same size need a whole number of the screen's own, and a
+    // phone has two or three of those to each one of the page.
+    const dots = window.devicePixelRatio || 1;
+    const scale = fit >= 1 ? Math.max(Math.floor(fit), Math.floor(fit * dots) / dots) : fit;
+    screen.style.width = (width * scale).toFixed(3) + "px";
+    screen.style.height = (240 * scale).toFixed(3) + "px";
   }
   new ResizeObserver(fitScreen).observe(glass);
   let aspectPreference;

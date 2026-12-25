@@ -9,6 +9,8 @@
 //                           overwrites without looking, has been there since
 //   [crc, "turn"]           only in "sram": a random number, another one after
 //                           every time the player decided between saves
+//   [crc, other]            only in "sram": { seen }, the save of the same disk in
+//                           another kind of file as this one last saw it
 //   [crc, created, random]  a copy: { bytes, time, why, open, … }
 //
 // `open` marks the progress of a page that is still open. What a page left

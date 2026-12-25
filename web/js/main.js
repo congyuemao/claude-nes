@@ -3,10 +3,10 @@ import { drawCartridge } from "./cartridge-art.js";
 import { createDisplay } from "./display.js";
 import { createAudio } from "./audio.js";
 import { createInput } from "./input.js";
-import { createStorage, idbPut } from "./storage.js";
+import { createStorage, createTransactions } from "./storage.js";
 import { createBattery } from "./battery.js";
 import { createSaves, saveKind } from "./saves.js";
-import { withBytes, guard, lastError } from "./wasm.js";
+import { withBytes, guard, lastError, damage } from "./wasm.js";
 import { readCartridge } from "./zip.js";
 
 // Embedded as base64 in the single-file build, a file next to the page otherwise.
@@ -23,7 +23,7 @@ function main() {
   const display = createDisplay(player);
   const audio = createAudio(player);
   const storage = createStorage();
-  const { idbGet, getDatabase } = storage;
+  const transact = createTransactions(storage);
   const battery = createBattery(player, storage, message => {
     const note = $("save-note");
     if (note.textContent !== message) note.textContent = message;
@@ -92,6 +92,7 @@ function main() {
     credit = frames = 0;
     fpsStart = performance.now();
     $("fps").textContent = "— FPS";
+    input.forgetTaps();
     audio.flush();
   }
   function status() {
@@ -108,6 +109,7 @@ function main() {
     $("open").disabled = $("drop-hint").disabled = $("builtin").disabled = $("builtin-side").disabled =
       !wasm || busy || statePending || stopped;
     $("import-save").disabled = busy || statePending || stopped;
+    $("bios-replace").disabled = $("bios-remove").disabled = !wasm || busy || statePending || stopped;
     $("export-battery").hidden = !game || !wasm.sram_len();
     for (const id of ["save-state", "load-state", "export-state", "export-battery", "earlier", "keep-other", "keep-mine"]) {
       $(id).disabled = !game || busy || statePending || stopped && !["export-battery", "earlier"].includes(id);
@@ -248,11 +250,12 @@ function main() {
       $("bios-prompt").hidden = true;
       $("state-note").textContent = "";
       conflict(false);
-      player.game = { name, crc: wasm.rom_crc32() >>> 0 };
+      player.game = { name, crc: wasm.rom_crc32() >>> 0, twin: wasm.twin_crc32() >>> 0, reopen: () => openFile(file, label) };
       input.gameOpened();
       if (wasm.is_vs_system()) {
         $("state-note").textContent = "Arcade game: Select drops a coin, Start begins. (街机游戏：Select 投币，Start 开始。)";
       }
+      if (damage(wasm)) error("Damaged game file (游戏文件不完整)", damage(wasm));
       player.paused = false;
       frameMs = 1e6 / wasm.frame_rate_milli();
       $("rom-name").textContent = $("rom-name").title = label ?? name;
@@ -270,24 +273,43 @@ function main() {
   $("open").onclick = $("drop-hint").onclick = () => $("file").click();
 
   // Famicom Disk System: the BIOS is the player's own file, kept in IndexedDB.
+  // Any that could be one is taken, so it may turn out not to work: it can
+  // always be replaced or removed.
   let diskWaiting = null;
   async function storedBios() {
-    try { return await idbGet("bios", "disksys"); } catch { return undefined; }
+    try { return await storage.idbGet("bios", "disksys"); } catch { return undefined; }
   }
-  $("bios-pick").onclick = () => $("bios-file").click();
+  $("bios-pick").onclick = $("bios-replace").onclick = () => $("bios-file").click();
   $("bios-file").onchange = async () => {
     const { wasm } = player;
     const file = $("bios-file").files[0];
     $("bios-file").value = "";
     if (!file) return;
+    const notOne = why => error("Not an FDS BIOS (不是磁碟机 BIOS)", why);
+    if (file.size !== 8192) { notOne("The disk system BIOS is exactly 8192 bytes (应为 8192 字节)"); return; }
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (player.busy || player.stopped) return;
     if (withBytes(wasm, bytes, wasm.set_fds_bios) !== 0) {
-      error("Not an FDS BIOS (不是磁碟机 BIOS)", "The disk system BIOS is exactly 8192 bytes (应为 8192 字节)");
+      notOne("The size is right, but nothing could start with this file (大小对，但用这个文件无法开机)");
       return;
     }
-    try { await idbPut(await getDatabase(), "bios", "disksys", bytes); } catch {}
-    $("bios-prompt").hidden = true;
-    if (diskWaiting) openFile(diskWaiting);
+    let done = "BIOS chosen. (已选择 BIOS。)";
+    try { await transact("bios", tx => { tx.objectStore("bios").put(bytes, "disksys"); }); }
+    catch { done += " This browser couldn’t keep it and will ask again next time. (浏览器没能存下它，下次还会再问。)"; }
+    $("bios-prompt").hidden = $("error").hidden = true;
+    $("bios").hidden = false;
+    if (diskWaiting) await openFile(diskWaiting);
+    else if (player.game && wasm.disk_sides() && await askPlayer("Start this game again with the new BIOS? It goes on from its in-game save.",
+      "要用新的 BIOS 重新开始这个游戏吗？会从游戏内存档接着玩。", "Start again (重新开始)")) await player.game.reopen();
+    $("state-note").textContent = done;
+  };
+  $("bios-remove").onclick = async () => {
+    try { await transact("bios", tx => { tx.objectStore("bios").delete("disksys"); }); }
+    catch (e) { error("Couldn’t remove the BIOS (无法移除 BIOS)", e); return; }
+    player.wasm.forget_fds_bios();
+    $("bios").hidden = true;
+    $("state-note").textContent = "BIOS removed from this browser. All saves are still here. (已从本浏览器移除 BIOS，存档都还在。)";
+    focusScreen();
   };
   function sideName(side) {
     return side < 0 ? "—" : (Math.floor(side / 2) + 1) + (side % 2 ? "B" : "A");
@@ -350,6 +372,7 @@ function main() {
     const wasm = guard(instance.exports, stopped);
     const bios = await storedBios();
     if (bios instanceof Uint8Array) withBytes(wasm, bios, wasm.set_fds_bios);
+    $("bios").hidden = bios === undefined;
     player.wasm = wasm;
     display.applyFilter();
     audio.init();

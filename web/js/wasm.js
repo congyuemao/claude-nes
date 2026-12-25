@@ -30,6 +30,15 @@ export function guard(exports, stopped) {
   return calls;
 }
 
+function text(wasm, ptr, len) {
+  return new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, ptr, len));
+}
+
 export function lastError(wasm) {
-  return Error(new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.last_error_ptr(), wasm.last_error_len())));
+  return Error(text(wasm, wasm.last_error_ptr(), wasm.last_error_len()));
+}
+
+// What is missing from the game's file, or "".
+export function damage(wasm) {
+  return text(wasm, wasm.damage_ptr(), wasm.damage_len());
 }

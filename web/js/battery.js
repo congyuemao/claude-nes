@@ -65,7 +65,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     game.bases = [];
     if (!wasm.sram_len()) return;
     try {
-      const { stored, main = stored, found, turn, adopted } = await start(game.crc);
+      const { stored, main = stored, found, turn, adopted } = await start(game);
       game.turn = turn;
       // An empty record says nothing. Players up to v0.3.0 stored less for some
       // boards, always from the start. A longer save would lose its end, so
@@ -81,8 +81,8 @@ export function createBattery(player, storage, notice, ask, page = {}) {
       game.unsafe = !!adopted;
       game.adopted = adopted;
       if (found) {
-        notice("Progress from another page is under “Earlier saves” below. " +
-          "(另一个页面里的进度在下面的“之前的存档”里。)");
+        notice("There is other progress in this game: see “Earlier saves” below. " +
+          "(这个游戏还有另一份进度，在下面的“之前的存档”里。)");
       }
     } catch {
       notice("Battery storage unavailable. Export the in-game save. (无法访问存档，请导出游戏内存档。)");
@@ -93,16 +93,20 @@ export function createBattery(player, storage, notice, ask, page = {}) {
 
   // Resolves to the save to begin with and what the main record holds, which is
   // something else only if the one could not be written over the other.
-  async function start(crc) {
+  async function start({ crc, twin }) {
     const words = readBehind(crc), out = {};
     try {
-      await transact("sram", tx => settle(tx.objectStore("sram"), crc, words, out), "readwrite", out);
+      await transact("sram", tx => settle(tx.objectStore("sram"), crc, twin, words, out), "readwrite", out);
       for (const { id, time } of words) clearBehind(crc, id, time);
       return { stored: out.main, turn: out.turn, found: out.found };
     } catch {
       // There may be no room to tidy up. What a closed page left still counts.
       if (out.adopted?.taken) return { ...out, found: 0 };
-      return { stored: await storage.idbGet("sram", crc), turn: await storage.idbGet("sram", turnKey(crc)) };
+      const stored = await storage.idbGet("sram", crc), other = stored === undefined && twin;
+      return {
+        stored, main: other ? await storage.idbGet("sram", twin) : stored,
+        turn: await storage.idbGet("sram", turnKey(crc))
+      };
     }
   }
 
@@ -430,8 +434,14 @@ export function createBattery(player, storage, notice, ask, page = {}) {
 
 // The start of a game. Progress that a page left behind becomes the main save
 // if nothing else was saved since. What has no place there is kept as a copy.
-function settle(store, crc, words, out) {
+//
+// `twin` is the checksum of the same disk in another kind of file. Each file has
+// its own save, where every released player looks for it. But the disk without
+// one goes on with the other's, and what is new there since the last look
+// becomes a copy here, for the player to choose.
+function settle(store, crc, twin, words, out) {
   const main = store.get(crc), turn = store.get(turnKey(crc)), last = store.get([crc]);
+  const other = twin && store.get(twin), seen = twin && store.get([crc, twin]);
   readCopies(store, crc, copies => {
     const id = copy => copy.id ?? behindId(copy.key);
     const theirs = copies.filter(copy => copy.bases || words.some(word => word.id === id(copy)));
@@ -449,7 +459,13 @@ function settle(store, crc, words, out) {
       Object.assign(taken, copy.instead, { [id(copy)]: copy.time });
       save = copy.bytes;
     }
+    const news = other?.result?.length && !same(other.result, seen.result?.seen) ? other.result : undefined;
+    if (!save?.length) save = news ?? save;
     const entries = left.filter(copy => !same(copy.bytes, save)).map(({ bytes, time }) => ({ bytes, time, why: "page" }));
+    if (news) {
+      if (!same(news, save)) entries.push({ bytes: news, why: "twin" });
+      store.put({ seen: news }, [crc, twin]);
+    }
     // A released player has overwritten the last save this code knew of.
     if (last.result !== undefined && !same(last.result, main.result)) entries.push({ bytes: last.result, why: "old" });
     for (const copy of theirs) store.delete(copy.key);

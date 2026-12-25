@@ -1,7 +1,7 @@
 import { $ } from "./ui.js";
 
 export function createAudio(player) {
-  let audio, speaker, gain, settingUp, audioBlocked = false;
+  let audio, speaker, gain, settingUp, telling, failures = 0, notBefore = 0;
   function volume() {
     const n = Number($("volume").value);
     $("level").textContent = n + "%";
@@ -10,8 +10,8 @@ export function createAudio(player) {
   }
   $("volume").oninput = volume;
   $("mute").onchange = volume;
-  async function setupAudio() {
-    if (!audio.audioWorklet) throw Error("AudioWorklet unavailable");
+  // Gives `context` its loudspeaker.
+  async function setupAudio(context) {
     // The speaker lives in speaker-worklet.js; the build also embeds its text in
     // the page. Hosted multi-file builds load the file (works under strict CSPs);
     // the single-file build, and pages that can't fetch it, use blob: or data: URLs.
@@ -22,31 +22,58 @@ export function createAudio(player) {
     try {
       let loaded = false, last;
       for (const candidate of candidates) {
-        try { await audio.audioWorklet.addModule(candidate); loaded = true; break; }
+        try { await context.audioWorklet.addModule(candidate); loaded = true; break; }
         catch (e) { last = e; }
       }
       if (!loaded) throw last;
     } finally { URL.revokeObjectURL(url); }
-    speaker = new AudioWorkletNode(audio, "nes-speaker", { numberOfInputs: 0, outputChannelCount: [1] });
-    gain = audio.createGain();
+    if (context !== audio) return; // Given up meanwhile.
+    const node = new AudioWorkletNode(context, "nes-speaker", { numberOfInputs: 0, outputChannelCount: [1] });
+    const knob = context.createGain();
+    node.connect(knob).connect(context.destination);
+    speaker = node;
+    gain = knob;
     volume();
-    speaker.connect(gain).connect(audio.destination);
     init();
   }
+  function giveUp() {
+    const context = audio;
+    audio = speaker = gain = settingUp = undefined;
+    try { context?.close().catch(() => {}); } catch { /* Closed already. */ }
+  }
+  // Not before the click that brought us here is over: the note moves the
+  // buttons below it, and the click would miss.
+  function tell(broken) {
+    clearTimeout(telling);
+    if (broken) $("audio-note").textContent = "Audio unavailable here (当前环境无法播放声音)";
+    telling = setTimeout(() => { $("audio-note").hidden = !broken; }, 400);
+  }
+  // Every press of a key or button comes here until there is sound: browsers
+  // don't allow any before the first one. What goes wrong may do so only once,
+  // as when a sound card is busy or a file doesn't arrive, so the next press
+  // tries again, but after a few failures only now and then.
   async function unlockAudio() {
-    if (audioBlocked || (speaker && audio.state === "running")) return;
+    if (audio?.state === "closed") giveUp(); // By the browser.
+    if (speaker && audio.state === "running" || performance.now() < notBefore) return;
+    let context;
     try {
-      audio ??= new AudioContext({ latencyHint: "interactive" });
+      if (typeof AudioContext === "undefined") throw Error("No sound here");
+      context = audio ??= new AudioContext({ latencyHint: "interactive" });
+      if (!context.audioWorklet) throw Error("AudioWorklet unavailable");
       // Issue resume inside the activation event, before awaiting module loading.
-      const resume = audio.state === "running" ? undefined : audio.resume();
-      settingUp ??= setupAudio();
+      const resume = context.state === "running" ? undefined : context.resume();
+      settingUp ??= setupAudio(context);
       await Promise.all([resume, settingUp]);
+      if (context !== audio) return;
+      failures = 0;
+      tell(false);
     } catch {
-      audioBlocked = true;
-      $("audio-note").textContent = "Audio unavailable here (当前环境无法播放声音)";
-      // Not before the click that brought us here is over: the note moves the
-      // buttons below it, and the click would miss.
-      setTimeout(() => { $("audio-note").hidden = false; }, 400);
+      if (context !== audio) return; // Another press has seen to it.
+      const hopeless = typeof AudioContext === "undefined" || context && !context.audioWorklet;
+      giveUp();
+      failures++;
+      notBefore = hopeless ? Infinity : failures < 4 ? 0 : performance.now() + 10000;
+      tell(true);
     }
   }
   function sendAudio(mute = false) {

@@ -124,8 +124,8 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
         return "State saved (已存档)";
       }
       return hold(async () => {
-        const saved = await storage.idbGet("states", game.crc);
-        if (saved === undefined) throw Error("No state saved for this ROM (此游戏尚无存档)");
+        const saved = await storage.idbGet("states", game.crc) ?? (game.twin && await storage.idbGet("states", game.twin));
+        if (!saved) throw Error("No state saved for this ROM (此游戏尚无存档)");
         return "State loaded (已读档)" + await load(wasm, saved);
       });
     });
@@ -201,14 +201,20 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
       if (kind === "state") {
         return "State imported. Press F5 to keep it. (已导入即时存档，按 F5 保存。)" + await hold(() => load(wasm, bytes));
       }
-      if (!await ask("Replace this game’s in-game save with “" + file.name + "” and restart the game? " +
+      if (withBytes(wasm, bytes, wasm.sram_of_another_game)) {
+        throw Error("This save is the disk of another game. Nothing changed. (这是另一张磁碟的存档，未做更改。)");
+      }
+      const [disk, diskZh] = wasm.disk_sides() ? ["For a disk game that is the whole disk. ", "磁碟游戏的存档是整张磁碟。"] : ["", ""];
+      if (!await ask("Replace this game’s in-game save with “" + file.name + "” and restart the game? " + disk +
         "The save you have now stays on this page, under “Earlier saves”.",
-      "要用“" + file.name + "”替换这个游戏现在的游戏内存档，并重新开始游戏吗？现在的存档会留在本页的“之前的存档”里。", "Replace (替换)")) {
+      "要用“" + file.name + "”替换这个游戏现在的游戏内存档，并重新开始游戏吗？" + diskZh + "现在的存档会留在本页的“之前的存档”里。",
+      "Replace (替换)")) {
         return "Import cancelled (已取消导入)";
       }
       const { fit, more } = await hold(() => loadBattery(wasm, bytes, "import"));
       return (fit === 2
-        ? "Size differs. Imported the part that fits and reset. (大小不符，已导入匹配的部分并重置。)"
+        ? "Size differs. Imported the part that fits, with nothing left of the save before, and reset. " +
+          "(大小不符，已导入匹配的部分，没有混入原来的存档，并重置了游戏。)"
         : "In-game save imported and game reset. (已导入游戏内存档并重置游戏。)") + more;
     });
   }

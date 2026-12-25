@@ -152,7 +152,7 @@ footer a span { color: var(--accent) }
 .drop-cover { position: fixed; z-index: 3; inset: 12px; pointer-events: none; display: grid; place-content: center; text-align: center; border: 2px dashed var(--accent); background: #121b12ef; color: var(--accent); font-size: 2rem }
 .drop-cover small { font-size: 1rem }
 .monitor:fullscreen { width: 100%; height: 100%; border: none; border-radius: 0; padding: 0; background: #070908 }
-.monitor:fullscreen .glass { border-radius: 0 }
+.monitor:fullscreen .glass { border-radius: 0; min-height: 0 }
 .monitor:fullscreen .monitor-top, .monitor:fullscreen .statusline { display: none }
 .touch { display: none }
 @media (min-width: 761px) { .glass { min-height: clamp(480px, 54vh, 720px) } }
@@ -174,7 +174,7 @@ footer a span { color: var(--accent) }
   .panel section:first-child h2 { grid-column: 1 / -1; margin-bottom: 0 }
   .panel h2 { margin-bottom: 8px }
   .input-panel { grid-column: 1 / -1 }
-  .panel section:first-child .note, .transport:has(#save-state) { grid-column: 1 / -1 }
+  .panel section:first-child .note, .transport:has(#save-state), #bios { grid-column: 1 / -1 }
   .panel section:first-child .wide { margin: 0 }
   .panel section:first-child .note:empty { position: absolute }
   .panel section:first-child > * { min-width: 0 }
@@ -213,5 +213,10 @@ footer a span { color: var(--accent) }
   .monitor:fullscreen .touch:not([hidden]) { position: absolute; inset: auto 0 0; border: none; align-items: flex-end; pointer-events: none;
     padding: 16px max(16px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)) }
   .monitor:fullscreen .touch > * { pointer-events: auto; opacity: .78 }
+}
+/* A wide screen has room beside the picture for all of them: Select and Start above B and A. */
+@media (pointer: coarse) and (orientation: landscape) {
+  .monitor:fullscreen .touch-system { position: absolute; flex-direction: row; justify-content: space-between;
+    width: clamp(118px, 36vw, 164px); right: max(16px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 100px) }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none } }

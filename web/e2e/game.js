@@ -53,6 +53,28 @@ export function makeArcadeGame() {
   return { ...game, name: "Arcade.nes" };
 }
 
+// A disk of the game with this name of three letters. Nothing on it can be
+// played; what a page does with disks can be seen all the same.
+export function makeDisk(name = "ONE", { header = 1 } = {}) {
+  const side = Buffer.alloc(65500);
+  side.write("\x01*NINTENDO-HVC*\x01" + name, "latin1");
+  const head = Buffer.alloc(header ? 16 : 0);
+  if (header) head.write("FDS\x1a" + String.fromCharCode(header), "latin1");
+  return { name: "Disk " + name + ".fds", mimeType: "application/octet-stream", buffer: Buffer.concat([head, side]) };
+}
+
+// Not the real one: it fills the screen with one colour and stops.
+export function makeBios(colour = 0x16) {
+  const rom = Buffer.alloc(0x2000, 0xea);
+  rom.set([
+    0x78, 0xd8, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c, 0x02, 0x20, 0x10, 0xfb,
+    0xa9, 0x3f, 0x8d, 0x06, 0x20, 0xa9, 0, 0x8d, 0x06, 0x20, 0xa9, colour, 0x8d, 0x07, 0x20,
+    0xa9, 0x3f, 0x8d, 0x06, 0x20, 0xa9, 0, 0x8d, 0x06, 0x20, 0x4c, 0x2a, 0xe0
+  ]);
+  rom.set([0, 0xe0, 0, 0xe0, 0, 0xe0], 0x1ffa);
+  return { name: "disksys.rom", mimeType: "application/octet-stream", buffer: rom };
+}
+
 export function makeSave(...bytes) {
   const save = Buffer.alloc(0x2000);
   save.set(bytes);

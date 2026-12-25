@@ -1,7 +1,8 @@
 import { $ } from "./ui.js";
+import { createPresses } from "./presses.js";
 
 export function createTouch() {
-  const touches = new Map();
+  const touches = createPresses();
   // Touch pad. Each finger owns the zone it first touched and may slide. The
   // D-pad reads the direction from its center (straight directions get 60°
   // each, the corners between them give diagonals); the A/B zone reads which
@@ -24,13 +25,12 @@ export function createTouch() {
     }
   };
   function showTouch() {
-    let bits = 0;
-    for (const bit of touches.values()) bits |= bit;
+    const bits = touches.held();
     for (const el of $("touch").querySelectorAll("[data-bit]")) el.classList.toggle("held", (bits & Number(el.dataset.bit)) !== 0);
   }
   function touchZone(zone, read) {
     const update = e => {
-      touches.set(e.pointerId, read(e, zone.getBoundingClientRect()));
+      touches.press(e.pointerId, read(e, zone.getBoundingClientRect()));
       showTouch();
     };
     zone.addEventListener("pointerdown", e => {
@@ -39,8 +39,12 @@ export function createTouch() {
       update(e);
     });
     zone.addEventListener("pointermove", e => { if (zone.hasPointerCapture(e.pointerId)) update(e); });
+    zone.addEventListener("pointercancel", e => {
+      touches.cancel(e.pointerId);
+      showTouch();
+    });
     zone.addEventListener("lostpointercapture", e => {
-      touches.delete(e.pointerId);
+      touches.release(e.pointerId);
       showTouch();
     });
   }
