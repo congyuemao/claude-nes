@@ -113,6 +113,38 @@ test("a frame that fails stops the game with a word, not the page", async () => 
   await close();
 });
 
+test("the core's memory can grow at any time, and the game goes on", async () => {
+  const { context, open, saved, close } = await profile(browser, host.origin);
+  await context.addInitScript(() => {
+    const { instantiate } = WebAssembly;
+    WebAssembly.instantiate = async (...args) => {
+      const made = await instantiate.apply(WebAssembly, args);
+      window.core = made.instance.exports;
+      return made;
+    };
+  });
+  const page = await open();
+  for (const ntsc of [false, true]) {
+    await page.locator("#ntsc").setChecked(ntsc);
+    const grown = await page.evaluate(async () => {
+      const size = () => core.memory.buffer.byteLength, before = size();
+      for (let i = 0; i < 60; i++) {
+        core.alloc(65536 * (1 + i % 5));
+        // Work for the garbage collector: it takes what only looks unused.
+        for (let k = 0; k < 40; k++) new Uint8Array(200000).fill(k);
+        if (i % 3 === 0) await new Promise(done => requestAnimationFrame(done));
+        if (i % 7 === 0) await new Promise(done => setTimeout(done, 20));
+      }
+      return size() - before;
+    });
+    assert.ok(grown > 5e6, "grown by " + grown);
+    assert.equal(await page.locator("#error").isVisible(), false, await page.locator("#error-text").textContent());
+  }
+  await press(page, "A", 2);
+  await saved(2, 0);
+  await close();
+});
+
 test("after a crash of the core the game's save can still be taken along", async () => {
   const { context, open, saved, errors } = await profile(browser, host.origin);
   // A core that behaves as after a panic (nes-web has a test for the real one):

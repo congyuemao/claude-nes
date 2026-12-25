@@ -4,6 +4,9 @@ export function createDisplay(player) {
   const screen = $("screen");
   const glass = $("glass");
   const gfx = screen.getContext("2d", { alpha: false });
+  // A picture of our own, into which each one is copied. It must not look into
+  // the core's memory itself: that moves when it grows, at any time, and in
+  // WebKit a picture left behind can't even be asked whether it still is there.
   let image;
 
   // In fullscreen the touch buttons lie over the glass, in its lower corners.
@@ -54,11 +57,9 @@ export function createDisplay(player) {
 
   function render() {
     const { wasm } = player;
-    const ptr = wasm.frame_ptr();
-    if (!image || image.data.buffer !== wasm.memory.buffer || image.data.byteOffset !== ptr) {
-      const { width, height } = screen;
-      image = new ImageData(new Uint8ClampedArray(wasm.memory.buffer, ptr, width * height * 4), width, height);
-    }
+    const { width, height } = screen;
+    image ??= new ImageData(width, height);
+    image.data.set(new Uint8ClampedArray(wasm.memory.buffer, wasm.frame_ptr(), width * height * 4));
     gfx.putImageData(image, 0, 0);
   }
 
