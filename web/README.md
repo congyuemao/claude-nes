@@ -8,7 +8,7 @@ node scripts/build-web.mjs
 
 Open `dist/web-single/index.html` directly for offline play, or serve `dist/web/` with a static server. For example, run `python -m http.server 8000 --directory dist/web` and open `http://localhost:8000`. Use HTTPS or localhost for hosted audio. The build uses the Cargo target directory reported by `cargo metadata`. It needs no JS packages or Wasm binding generator.
 
-Choose **Play Star Basket** for the built-in original game (`games/star-basket`), or choose **Open ROM** or drop a `.nes` or `.fds` file anywhere. A ZIP can contain one game, stored or Deflate-compressed, up to 64 MiB uncompressed. Disk games need your own 8 KiB FDS BIOS.
+Choose **Play Star Basket** for the built-in original game (`games/star-basket`), or choose **Open ROM** or drop a `.nes` or `.fds` file anywhere. A ZIP can contain one game, stored or Deflate-compressed, up to 64 MiB uncompressed. Disk games need your own 8 KiB FDS BIOS. The browser keeps it until you choose **Replace BIOS** or **Remove BIOS**.
 
 Click the screen to give it keyboard focus. Use arrows or WASD to move, X/Z or K/J for A/B, Enter for Start and either Shift for Select. P pauses or resumes and Ctrl+R resets. Hold Tab over the focused screen for muted 4× play, or press Esc to move the focus to the Console. Two standard gamepads keep their player numbers when one disconnects. Another pad takes the free port. Touch controls appear on a touchscreen after loading a cartridge.
 
@@ -23,7 +23,7 @@ Put the download beside the game file on desktop. For `Zelda.nes`, the desktop p
 To bring progress back, open the same game in the browser. Choose **Import a save** or drop the file on the page.
 
 - A `.state` or `.state1` through `.state4` loads immediately. Press F5 to replace the browser's quick state. A different game's state or an unsupported version leaves the running game unchanged.
-- A `.sav` or `.srm` replaces the battery save after confirmation and resets the game. Check the file name carefully. Battery files can lack a game identifier. If only part fits, the player says so. Disk saves must match the size exactly.
+- A `.sav` or `.srm` replaces the battery save after confirmation and resets the game. Check the file name carefully. Battery files can lack a game identifier. If only part fits, the player says so, and what the file leaves out is as in a new cartridge. A disk save is the whole disk: it must match the size exactly, and one whose label names another game is refused.
 
 ## How battery saves are kept
 
@@ -55,7 +55,7 @@ node --test web/tests/*.test.js
 
 `web/tests/browser.js` stands in for IndexedDB, localStorage and pages that are closed in the middle of a write. `interleavings.test.js` plays 400 random stories of several pages with it; `RUNS=20000` tries more, and `SEED=17` tells one of them.
 
-The tests in `web/e2e/` play the two built players in a real browser: starting, saving, two pages with one game, a page of v0.4.0 next to this one, leaving the page right after a change, imports, failing storage, a phone-size screen and the single file from disk. They need [Playwright](https://playwright.dev), the only package here, and only for these tests. They bring their own tiny game.
+The tests in `web/e2e/` play the two built players in a real browser: starting, saving, two pages with one game, a page of v0.4.0 next to this one, leaving the page right after a change, imports, failing storage, disks and their BIOS, fullscreen on seven sizes of screen, quick taps and the single file from disk. They need [Playwright](https://playwright.dev), the only package here, and only for these tests. They bring their own tiny game, disk and BIOS.
 
 ```sh
 node scripts/build-web.mjs

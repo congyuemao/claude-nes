@@ -247,11 +247,14 @@ To go on from one of these files, open the game and drop the file onto the windo
 all this: while one of them is open next to the new one, it still writes without looking.
 
 **Famicom Disk System** (`.fds`): the disk system's BIOS is Nintendo's and is not included. Put your own
-`disksys.rom` (8 KiB) next to the game or next to `claude-nes`; the browser asks for it once and keeps it.
+`disksys.rom` (8 KiB) next to the game or next to `claude-nes`; the browser asks for it once and keeps it
+until you replace or remove it.
 Sides change by themselves. When a game keeps looking at the drive, the emulator changes the disk in a copy of the
 console running beside it, and does it for real only if that shows that the game is waiting for another side. This
 can take a few seconds; <kbd>F7</kbd> or **Flip** changes it at once. Games save by writing to the disk, kept as
-`<game>.fds.sav` (desktop) or in the browser.
+`<game>.fds.sav` (desktop) or in the browser. An `.fds` file with a header and one without are the same disk:
+they share states, and in the browser the one without a save goes on from the other's. If both have one, new
+progress in the other is under **Earlier saves**.
 
 **NTSC filter:** the decoder outputs 512 × 240 samples with 8:7 NES pixel proportions by default; the
 browser's **8:7 pixels** switch overrides the aspect. With rendering on, the console's color carrier
