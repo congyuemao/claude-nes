@@ -116,6 +116,36 @@ export async function profile(browser, origin, options = {}) {
   return { context, open, records, saved, close, errors };
 }
 
+// Whether this browser can do something here, without the player: a test must
+// not take a fault of the player's for one of the browser. Chromium has to be
+// able to, so that at least one browser really runs the test.
+async function can(context, origin, attempt) {
+  const page = await context.newPage();
+  await page.goto(origin + "/empty");
+  await page.evaluate(attempt => {
+    document.body.innerHTML = "<button>Try</button>";
+    document.querySelector("button").onclick = () => { window.outcome = eval(attempt)().then(() => true, () => false); };
+  }, String(attempt));
+  await page.locator("button").click();
+  const able = await page.evaluate(() => Promise.race([window.outcome, new Promise(done => setTimeout(done, 5000, false))]));
+  await page.close();
+  assert.ok(able || !isChromium, "Chromium can do this");
+  return able;
+}
+export const canFullscreen = (context, origin) => can(context, origin, async () => {
+  await document.body.requestFullscreen();
+  if (!document.fullscreenElement) throw Error("No");
+});
+export const canPlaySound = (context, origin) => can(context, origin, async () => {
+  const sound = new AudioContext();
+  await sound.audioWorklet.addModule(URL.createObjectURL(new Blob([""], { type: "text/javascript" })));
+  const tone = new OscillatorNode(sound);
+  tone.connect(sound.destination);
+  tone.start();
+  await sound.resume();
+  while (!sound.currentTime) await new Promise(done => setTimeout(done, 20));
+});
+
 export async function ready(page) {
   await page.waitForFunction(() => !document.querySelector("#open").disabled);
 }

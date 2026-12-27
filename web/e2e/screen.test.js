@@ -1,7 +1,7 @@
 // The picture and the touch buttons over it, in fullscreen on screens of all shapes.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { startServer, launch, profile, ready, press, inGame, browserName, isChromium } from "./setup.js";
+import { startServer, launch, profile, ready, press, inGame, canFullscreen, browserName, isChromium } from "./setup.js";
 
 let browser, host;
 before(async () => { [browser, host] = await Promise.all([launch(), startServer()]); });
@@ -41,7 +41,9 @@ for (const [width, height] of sizes) {
       await page.evaluate(() => document.exitFullscreen());
       await page.waitForFunction(() => !document.fullscreenElement);
     };
-    if (!await enter()) { t.skip("no fullscreen in this browser"); await close(); return; }
+    if (!await canFullscreen(context, host.origin)) { t.skip("no fullscreen in this browser"); await close(); return; }
+    await page.bringToFront();
+    assert.ok(await enter(), "the button does nothing");
     for (const turned of firefox ? [false] : [false, true]) {
       let [w, h] = turned ? [height, width] : [width, height];
       // A phone is turned without leaving fullscreen. Only Chromium can act that.
@@ -88,14 +90,14 @@ for (const [width, height] of sizes) {
 }
 
 test("a game that is opened in fullscreen makes room for the touch buttons it brings", async t => {
-  const { open, close } = await profile(browser, host.origin,
+  const { context, open, close } = await profile(browser, host.origin,
     { viewport: { width: 1024, height: 768 }, deviceScaleFactor: 2, hasTouch: true, ...isChromium && { isMobile: true } });
-  const page = await open("web", null);
-  await ready(page);
-  await page.locator("#full").click();
-  if (!await page.waitForFunction(() => document.fullscreenElement, null, { timeout: 5000 }).then(() => true, () => false)) {
-    t.skip("no fullscreen in this browser");
-  } else {
+  if (!await canFullscreen(context, host.origin)) t.skip("no fullscreen in this browser");
+  else {
+    const page = await open("web", null);
+    await ready(page);
+    await page.locator("#full").click();
+    await page.waitForFunction(() => document.fullscreenElement, null, { timeout: 5000 });
     await page.locator("#builtin").click();
     await page.waitForFunction(() => document.querySelector("#state").dataset.mode === "playing");
     await frames(page, 3);

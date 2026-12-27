@@ -4,8 +4,8 @@
 // covers them all, at keys that only this code looks for:
 //
 //   crc                     the save (in "sram") or the quick state ("states")
-//   [crc]                   only in "sram": the save this code last knew of. If
-//                           the main one is different, a released player, which
+//   [crc]                   the save or state this code last knew of. If the
+//                           main one is different, a released player, which
 //                           overwrites without looking, has been there since
 //   [crc, "turn"]           only in "sram": a random number, another one after
 //                           every time the player decided between saves

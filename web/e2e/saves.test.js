@@ -187,6 +187,44 @@ describe("a released player in another tab", { concurrency: 3 }, () => {
     await close();
   });
 
+  test("that writes over a quick state when its page is long closed: the next start has both", async () => {
+    const { open, records, saved, close } = await profile(browser, host.origin);
+    const old = await open("v0.4.0"), page = await open();
+    await press(page, "A");
+    await saved(1, 0);
+    await page.keyboard.press("F5");
+    await says(page, "state-note", "State saved");
+    await page.close();
+    await press(old, "B");
+    await saved(0, 1);
+    await old.keyboard.press("F5");
+    await says(old, "state-note", "State saved");
+    await old.close();
+    const next = await open(), state = list(next).filter({ hasText: "State," });
+    await button(state, /Restore/).click();
+    await says(next, "transfer-note", "State loaded");
+    assert.deepEqual(await inGame(next), [1, 0]);
+    assert.equal((await records("states")).copies.filter(copy => copy.why === "old").length, 1);
+    await close();
+  });
+
+  test("that keeps a newer version from changing the database: games start all the same", async () => {
+    const { context, open, close } = await profile(browser, host.origin);
+    await open("v0.4.0");
+    const newer = await context.newPage();
+    await newer.goto(host.origin + "/empty");
+    await newer.evaluate(() => new Promise((resolve, reject) => {
+      const request = indexedDB.open("claude-nes", 4);
+      request.onblocked = resolve;
+      request.onsuccess = () => reject(Error("the released page was to hold it up"));
+    }));
+    const page = await open();
+    await says(page, "save-note", "Battery storage unavailable");
+    await press(page, "A");
+    assert.deepEqual(await inGame(page), [1, 0]);
+    await close();
+  });
+
   test("that has saved first: its save stays, and so does this page's", async () => {
     const { open, records, saved, close } = await profile(browser, host.origin);
     const old = await open("v0.4.0"), page = await open();

@@ -11,12 +11,15 @@ test("exports use the game leaf name, including its extension", () => {
   assert.equal(exportName("CON.nes", "state"), "_CON.nes.state1");
 });
 
-test("only the final extension identifies a save, regardless of case", () => {
+test("the extension identifies a save, regardless of case and with .bak after it", () => {
   for (const ext of ["sav", "SRM", "SaV"]) assert.equal(saveKind("Game.nes." + ext), "battery");
   for (const ext of ["state", "STATE1", "state2", "State3", "state4"]) {
     assert.equal(saveKind("Game.nes." + ext), "state");
   }
-  for (const name of ["game.nes", "a.sav.bak", "state", "a.state0", "a.state5", "a.state12", "a.srm.zip"]) {
+  // The desktop player's backups.
+  for (const name of ["a.nes.sav.bak", "a.sav.bak2", "a.SAV.BAK17"]) assert.equal(saveKind(name), "battery");
+  assert.equal(saveKind("a.nes.state1.bak"), "state");
+  for (const name of ["game.nes", "a.nes.bak", "a.sav.back", "state", "a.state0", "a.state5", "a.state5.bak", "a.state12", "a.srm.zip"]) {
     assert.equal(saveKind(name), null);
   }
 });

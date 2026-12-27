@@ -29,6 +29,7 @@ async function start({ battery = true, answer = false, twin = 0 } = {}) {
   const { wasm } = page.player, asked = [];
   const memory = new Uint8Array(wasm.memory.buffer);
   page.refuse = false;
+  page.stops = 0;
   Object.assign(wasm, {
     state_save: () => 1, state_ptr: () => 0,
     state_load(ptr) {
@@ -42,7 +43,7 @@ async function start({ battery = true, answer = false, twin = 0 } = {}) {
   if (battery) await page.battery.persist();
   for (let i = 1; i <= 5; i++) browser.plant("states", [1, i, i / 10], { bytes: Uint8Array.of(i), time: i, why: "newer" });
   const saves = createSaves(page.player, page.storage, page.battery, {
-    status() {}, stateLoaded() {}, resetGame() {}, hold: action => action(),
+    status() {}, stateLoaded() {}, resetGame() {}, stopped() { page.stops++; }, hold: action => action(),
     ask: async text => { asked.push(text); await page.asking?.(); return answer; }
   });
   await saves.refresh();
@@ -93,6 +94,47 @@ test("a state with the same in-game save is no decision about it, even without r
   await page.battery.persist();
   await browser.settled();
   assert.equal(turn(), before);
+});
+
+test("a quick state that an older player writes over is kept once", async () => {
+  const { browser, page, saves } = await start();
+  browser.data.stores.set("states", []);
+  const F5 = async value => { page.ram[0] = value; await saves.quickState(true); await browser.settled(); };
+  const copies = () => browser.copies(1, "states").map(({ bytes, why }) => [bytes[0], why]);
+  await F5(20);
+  // Noticed when the player looks at the page again, or opens the game.
+  browser.plant("states", 1, Uint8Array.of(9));
+  await saves.refresh();
+  await saves.refresh();
+  assert.deepEqual([browser.main(1, "states"), copies()], [[9], [[20, "old"]]]);
+  // Or not before the next F5, which replaces the other one as well.
+  await F5(21);
+  browser.plant("states", 1, Uint8Array.of(8));
+  await F5(22);
+  assert.deepEqual(browser.main(1, "states"), [22]);
+  assert.deepEqual(copies().sort(), [[20, "old"], [21, "old"], [8, "newer"], [9, "newer"]].sort());
+  await saves.refresh();
+  assert.equal(copies().length, 4);
+  assert.deepEqual(browser.uncaught, []);
+});
+
+test("a core that does not take back what it had does not run on in something else", async () => {
+  const { browser, page, restore, note } = await start();
+  // The state goes in, then there is no room to keep what it replaces, and
+  // then the way back is barred.
+  const { wasm } = page.player, load = wasm.state_load;
+  let loads = 0;
+  wasm.state_load = (...args) => {
+    if (++loads > 1) return 1;
+    browser.failNext = new DOMException("Full", "QuotaExceededError");
+    return load(...args);
+  };
+  await restore(0);
+  assert.deepEqual([loads, page.stops], [2, 1]);
+  assert.match(note(), /^Couldn’t restore/);
+  assert.deepEqual([...page.battery.ram()], [6, 0], "the player's progress, and not the state's");
+  await page.battery.persist();
+  assert.deepEqual(browser.main(1), [6, 0]);
 });
 
 test("F8 finds the state made with another file of the same disk, but its own first", async () => {

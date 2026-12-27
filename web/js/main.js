@@ -28,7 +28,7 @@ function main() {
     const note = $("save-note");
     if (note.textContent !== message) note.textContent = message;
   }, askPlayer, { conflict, changed: () => saves.refresh() });
-  const saves = createSaves(player, storage, battery, { status, stateLoaded, resetGame, ask: askPlayer, hold });
+  const saves = createSaves(player, storage, battery, { status, stateLoaded, resetGame, stopped, ask: askPlayer, hold });
   const input = createInput(player, { flush: audio.flush, quickState: saves.quickState, resetGame, togglePause });
   let frameMs = 1000 / 60, previous = null, credit = 0, fpsStart = 0, frames = 0;
   let request = 0;

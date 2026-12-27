@@ -5,8 +5,9 @@ import { same, readCopies, addCopies, keepCopies } from "./copies.js";
 import { createEarlier } from "./earlier.js";
 
 export function saveKind(name) {
-  if (/\.(sav|srm)$/i.test(name)) return "battery";
-  if (/\.state[1-4]?$/i.test(name)) return "state";
+  // With `.bak`: the backups that the desktop player makes.
+  if (/\.(sav|srm)(\.bak\d*)?$/i.test(name)) return "battery";
+  if (/\.state[1-4]?(\.bak\d*)?$/i.test(name)) return "state";
   return null;
 }
 
@@ -34,7 +35,7 @@ function snapshot(wasm) {
   return new Uint8Array(wasm.memory.buffer, wasm.state_ptr(), length).slice();
 }
 
-export function createSaves(player, storage, battery, { status, stateLoaded, resetGame, ask, hold }) {
+export function createSaves(player, storage, battery, { status, stateLoaded, resetGame, stopped, ask, hold }) {
   const transact = createTransactions(storage);
   // Quick saves and dropped files report next to the game, the buttons below
   // it where they are.
@@ -70,7 +71,14 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
   // everything as it was until then.
   async function exchange(wasm, change, why, moment) {
     const now = snapshot(wasm);
-    const { saved, kept, same } = await battery.swap(change, () => withBytes(wasm, now, wasm.state_load), why, moment);
+    const back = () => {
+      if (withBytes(wasm, now, wasm.state_load) === 0) return;
+      // Nothing to go on from: the game must not run on in what was refused.
+      const e = lastError(wasm);
+      stopped(e);
+      throw e;
+    };
+    const { saved, kept, same } = await battery.swap(change, back, why, moment);
     if (saved) return { saved, kept };
     const [what, whatZh] = moment ? ["this moment and its in-game save", "此刻的进度和游戏内存档"]
       : ["the in-game save you have now", "你现在的游戏内存档"];
@@ -107,16 +115,45 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
     return { fit, more: kept ? keptBelow : "" };
   }
 
+  // A released player writes over the quick state without looking. So the last
+  // one this code knew of has a record of its own (copies.js).
+  function overwritten(last, main) {
+    return last === undefined || same(last, main) ? [] : [{ bytes: last, why: "old" }];
+  }
+  async function keepOverwritten() {
+    const { game } = player;
+    if (!game) return;
+    try {
+      await transact("states", tx => {
+        const store = tx.objectStore("states"), main = store.get(game.crc), last = store.get([game.crc]);
+        last.onsuccess = () => {
+          const replaced = overwritten(last.result, main.result);
+          if (!replaced.length) return;
+          keepCopies(store, game.crc, replaced);
+          if (main.result === undefined) store.delete([game.crc]);
+          else store.put(main.result, [game.crc]);
+        };
+      });
+    } catch { /* No room for it now. The record stays until there is. */ }
+  }
+  async function refresh() {
+    await keepOverwritten();
+    await earlier.refresh();
+  }
+
   function quickState(save) {
     return run(beside, save ? "Save failed (存档失败)" : "Load failed (读档失败)", async (wasm, game) => {
       if (save) {
         const bytes = snapshot(wasm);
         const { kept } = await transact("states", (tx, out) => {
-          const store = tx.objectStore("states"), main = store.get(game.crc);
+          const store = tx.objectStore("states"), main = store.get(game.crc), last = store.get([game.crc]);
           readCopies(store, game.crc, copies => {
-            out.kept = main.result !== undefined && !same(main.result, bytes);
-            if (out.kept) addCopies(store, game.crc, copies, [{ bytes: main.result, why: "newer" }]);
+            const replaced = overwritten(last.result, main.result);
+            if (main.result !== undefined && !same(main.result, bytes)) replaced.push({ bytes: main.result, why: "newer" });
+            out.kept = replaced.length;
+            if (out.kept) addCopies(store, game.crc, copies, replaced);
             store.put(bytes, game.crc);
+            store.put(bytes, [game.crc]);
             tx.commit?.();
           });
         });
@@ -234,5 +271,5 @@ export function createSaves(player, storage, battery, { status, stateLoaded, res
     picker.value = "";
     if (file) importSave(file, panel);
   };
-  return { quickState, importSave, refresh: earlier.refresh };
+  return { quickState, importSave, refresh };
 }

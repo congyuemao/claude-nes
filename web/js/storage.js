@@ -1,3 +1,7 @@
+// A database usually opens in milliseconds. But a request waits in a line, and
+// nobody tells it if one before it never gets its turn.
+const patience = 6000;
+
 // The database is shared with every released player on this site, open at the
 // same version, so neither its version nor its stores can change.
 export function createStorage() {
@@ -13,6 +17,8 @@ export function createStorage() {
       database = new Promise((resolve, reject) => {
         const request = indexedDB.open("claude-nes", 3);
         let late = false;
+        const giveUp = () => { late = true; reject(Error("Storage busy")); };
+        const timer = setTimeout(giveUp, patience);
         request.onupgradeneeded = () => {
           const db = request.result;
           for (const name of ["sram", "states", "bios"]) {
@@ -20,6 +26,7 @@ export function createStorage() {
           }
         };
         request.onsuccess = () => {
+          clearTimeout(timer);
           const db = request.result;
           if (late) { db.close(); return; }
           current = db;
@@ -29,8 +36,8 @@ export function createStorage() {
           db.onclose = () => forget(db);
           resolve(db);
         };
-        request.onerror = () => reject(request.error);
-        request.onblocked = () => { late = true; reject(Error("Storage busy")); };
+        request.onerror = () => { clearTimeout(timer); reject(request.error); };
+        request.onblocked = () => { clearTimeout(timer); giveUp(); };
       }).catch(e => { database = null; throw e; });
     }
     return database;

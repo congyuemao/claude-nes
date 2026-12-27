@@ -3,7 +3,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { startServer, launch, profile, ready, openGame, press, inGame, answer, says, dist, list, button } from "./setup.js";
+import { startServer, launch, profile, ready, openGame, press, inGame, answer, says, dist, list, button, canPlaySound } from "./setup.js";
 import { makeGame, makeSave, makeTypingGame, makeArcadeGame } from "./game.js";
 
 let browser, host;
@@ -219,8 +219,10 @@ test("the game is heard, and pausing ends the sound", async t => {
     for (let i = 0; i < 100 && !good(now = await loudest()); i++) await page.waitForTimeout(50);
     return now;
   };
-  if (await wait(level => level >= 0) < 0) t.skip("this browser has no sound here");
+  if (!await canPlaySound(context, host.origin)) t.skip("this browser has no sound here");
   else {
+    await page.bringToFront();
+    assert.ok(await wait(level => level >= 0) >= 0, "nothing goes to the loudspeaker");
     await page.locator("#screen").focus();
     await page.keyboard.press("Enter", { delay: 100 });
     assert.ok(await wait(level => level > .01) > .01, "nothing to hear");

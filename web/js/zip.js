@@ -1,5 +1,6 @@
 const decode = new TextDecoder();
-const maxRom = 64 * 1024 * 1024;
+// What the core takes, with a header and a trainer around it.
+const maxRom = 64 * 1024 * 1024 + 16 + 512;
 
 // Most ZIPs store sizes in the local header. Streaming writers put sizes in
 // the central directory and follow each payload with an optional signed descriptor.

@@ -100,25 +100,39 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   // something else only if the one could not be written over the other.
   async function start({ crc, twin }) {
     const words = readBehind(crc), out = {};
+    const twins = twin ? readBehind(twin) : [], other = {};
     try {
-      await transact("sram", tx => settle(tx.objectStore("sram"), crc, twin, words, out), "readwrite", out);
+      await transact("sram", tx => {
+        const store = tx.objectStore("sram"), own = () => settle(store, crc, twin, words, out);
+        // First what closed pages left of the same disk in its other file: that
+        // is part of the save there, which this one looks at.
+        if (twin) settle(store, twin, 0, twins, other, own);
+        else own();
+      }, "readwrite", out);
       for (const { id, time } of words) clearBehind(crc, id, time);
+      for (const { id, time } of twins) clearBehind(twin, id, time);
       return { stored: out.main, turn: out.turn, found: out.found };
     } catch {
       // There may be no room to tidy up. What a closed page left still counts.
       if (out.adopted?.taken) return { ...out, found: 0 };
-      const stored = await storage.idbGet("sram", crc), other = stored === undefined && twin;
+      const stored = await storage.idbGet("sram", crc), empty = stored === undefined && twin;
       return {
-        stored, main: other ? await storage.idbGet("sram", twin) : stored,
+        stored, main: !empty ? stored : other.adopted?.taken ? other.main : await storage.idbGet("sram", twin),
         turn: await storage.idbGet("sram", turnKey(crc))
       };
     }
   }
 
-  // Can this page's progress have come from these bytes?
-  const has = (game, bytes) => same(bytes, game.stored) || game.bases.some(base => same(bytes, base));
+  // Can this page's progress have come from these bytes? For a write that means
+  // `progress`, the bytes it was asked for: what the game reached after that is
+  // in `bases` as well by the time the database answers, and is no reason to
+  // think that an equal save of another page's came before.
+  const has = (game, bytes, progress) => {
+    const at = progress ? game.bases.indexOf(progress) : -1;
+    return same(bytes, game.stored) || (at < 0 ? game.bases : game.bases.slice(0, at + 1)).some(base => same(bytes, base));
+  };
   // The same, unless the player has decided something since, in another page.
-  const knows = (game, turn) => bytes => turn === game.turn && has(game, bytes);
+  const knows = (game, turn, progress) => bytes => turn === game.turn && has(game, bytes, progress);
   // A released player has overwritten the last save this code knew of, and this
   // page doesn't have it either.
   const lost = (last, now, known) => last !== undefined && !same(last, now) && !known(last);
@@ -172,11 +186,11 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     const store = tx.objectStore("sram"), main = store.get(game.crc), adopted = readAdopted(store, game);
     const turn = store.get(turnKey(game.crc)), last = store.get([game.crc]);
     last.onsuccess = () => {
-      const now = main.result, known = knows(game, turn.result);
+      const now = main.result, known = knows(game, turn.result, bytes);
       // A page that has nothing else goes along with a decision made in another
       // one, but not if the game has saved again since this transaction began.
       out.turn = now === undefined || same(ram(), bytes) ? turn.result : game.turn;
-      if (now !== undefined && !known(now) && !same(now, bytes) && !(idle && has(game, now))) {
+      if (now !== undefined && !known(now) && !same(now, bytes) && !(idle && has(game, now, bytes))) {
         try { standBeside(store, out, game, bytes); }
         catch (e) { out.error = e; }
       } else if (idle) {
@@ -202,7 +216,7 @@ export function createBattery(player, storage, notice, ask, page = {}) {
     const store = tx.objectStore("sram"), main = store.get(game.crc), adopted = readAdopted(store, game);
     const turn = store.get(turnKey(game.crc)), last = store.get([game.crc]);
     readCopies(store, game.crc, copies => {
-      const now = main.result, known = knows(game, turn.result);
+      const now = main.result, known = knows(game, turn.result, after);
       const quiet = before && !game.beside && !game.unsafe && same(before, game.stored);
       const ours = known(now) || quiet && has(game, now), strange = now !== undefined && !ours;
       const had = before ?? copies.find(copy => copy.key[2] === out.own?.[2])?.bytes;
@@ -219,7 +233,9 @@ export function createBattery(player, storage, notice, ask, page = {}) {
       } else {
         // Progress that has been given up does not stand for the save under it.
         if (lost(last.result, now, before ? known : () => false)) replaced.push({ bytes: last.result, why: "old" });
-        if (strange || now !== undefined && !before) replaced.push({ bytes: now, why });
+        // The player who chooses between two saves has been told that the other
+        // one stays, also if by now it is one that this page's came from.
+        if (strange || now !== undefined && (!before || why === "choice")) replaced.push({ bytes: now, why });
         // This page's progress comes after the save it knows and stands for
         // both, also if a released player has written over that. Without either
         // it is just the RAM of a game that never saved.
@@ -410,7 +426,11 @@ export function createBattery(player, storage, notice, ask, page = {}) {
   async function swapping(game, before, work, stores = "sram", undo = () => {}) {
     game.before = before;
     // Whoever hears that it failed finds the RAM as it was.
-    game.swap = transact(stores, work).then(() => true, () => { undo(); return false; });
+    game.swap = transact(stores, work).then(() => true, () => {
+      try { undo(); }
+      catch (e) { game.rescued = before; throw e; } // The core has crashed on it.
+      return false;
+    });
     try { return await game.swap; }
     finally { game.swap = game.before = null; }
   }
@@ -463,8 +483,9 @@ export function createBattery(player, storage, notice, ask, page = {}) {
 // `twin` is the checksum of the same disk in another kind of file. Each file has
 // its own save, where every released player looks for it. But the disk without
 // one goes on with the other's, and what is new there since the last look
-// becomes a copy here, for the player to choose.
-function settle(store, crc, twin, words, out) {
+// becomes a copy here, for the player to choose. `then` runs at the end, in the
+// same transaction.
+function settle(store, crc, twin, words, out, then = () => {}) {
   const main = store.get(crc), turn = store.get(turnKey(crc)), last = store.get([crc]);
   const other = twin && store.get(twin), seen = twin && store.get([crc, twin]);
   readCopies(store, crc, copies => {
@@ -510,5 +531,6 @@ function settle(store, crc, twin, words, out) {
       taken: Object.keys(taken).length, words: taken,
       keys: theirs.filter(copy => id(copy) in taken).map(copy => copy.key)
     };
+    then();
   });
 }

@@ -1477,3 +1477,93 @@ test("a page that starts does not clear away a word that another has just renewe
   await browser.open();
   has(browser, [3, 3]);
 });
+
+test("a later queued save cannot authorize an earlier overwrite", async () => {
+  const browser = createBrowser();
+  const a = await browser.open(), b = await browser.open();
+  await a.press(5, 0);
+  const first = b.press(4, 0);
+  b.press(5, 0);
+  await first;
+  await b.close({ silent: true, survive: "nothing survives" });
+  await browser.open();
+  has(browser, [5, 0]);
+  has(browser, [4, 0]);
+  assert.deepEqual(browser.uncaught, []);
+});
+
+test("a later queued save is no reason to write over an equal one, with the page alive to the end", async () => {
+  const browser = createBrowser();
+  const a = await browser.open(), b = await browser.open();
+  await a.press(5, 0);
+  const first = b.press(4, 0);
+  await Promise.all([first, b.press(5, 0)]);
+  await browser.settled();
+  has(browser, [5, 0]);
+  assert.deepEqual(browser.uncaught, []);
+});
+
+test("a trap while undoing a failed state keeps the original RAM", async () => {
+  const browser = createBrowser(), a = await browser.open();
+  await a.press(5, 5);
+  a.set(5, 6);
+  browser.failNext = new DOMException("Full", "QuotaExceededError");
+  await assert.rejects(
+    a.battery.swap(() => a.set(2, 2), () => { throw new WebAssembly.RuntimeError("unreachable"); }, "state"), /unreachable/);
+  assert.deepEqual([...a.battery.ram()], [5, 6]);
+  assert.equal(await a.battery.persist(), true);
+  await a.close();
+  const next = await browser.open();
+  assert.deepEqual([...next.ram], [5, 6]);
+  assert.deepEqual(browser.copies(1), []);
+});
+
+test("choosing mine keeps the other save even if it returned to the base", async () => {
+  const browser = createBrowser();
+  browser.oldPageSaves(1, 1, 1);
+  const a = await browser.open(), b = await browser.open();
+  await a.press(9, 9);
+  await b.press(1, 7);
+  assert.deepEqual(b.conflicts, [true]);
+  await a.press(1, 1);
+  const result = await b.battery.swap(() => {}, () => {}, "choice");
+  assert.equal(result.saved, true);
+  assert.deepEqual(browser.main(1), [1, 7]);
+  has(browser, [1, 1]);
+  assert.deepEqual(b.conflicts, [true, false]);
+});
+
+test("the other disk format finds a closing page's last progress", async () => {
+  for (const localOnly of [false, true]) {
+    const browser = createBrowser();
+    browser.noLocalStorage = !localOnly;
+    const a = await browser.open(1, { twin: 2 });
+    a.set(3, 4);
+    await a.close({ survive: localOnly ? "nothing survives" : "committed survive" });
+    const b = await browser.open(2, { twin: 1 });
+    assert.deepEqual([...b.ram], [3, 4], localOnly ? "localStorage" : "database");
+    assert.deepEqual(browser.main(2), [3, 4]);
+    const again = await browser.open(1, { twin: 2 });
+    assert.deepEqual([...again.ram], [3, 4]);
+  }
+});
+
+test("a database that never opens is given up on, and opening it again works", { timeout: 10000 }, async t => {
+  const browser = createBrowser(), storage = createStorage();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { open } = indexedDB, requests = [];
+  indexedDB.open = () => { const request = {}; requests.push(request); return request; };
+  const waiting = storage.getDatabase();
+  assert.equal(storage.getDatabase(), waiting, "one request for all who wait");
+  t.mock.timers.tick(5000);
+  assert.equal(requests.length, 1);
+  t.mock.timers.tick(5000);
+  await assert.rejects(waiting, /Storage busy/);
+  let closed = 0;
+  requests[0].result = { close: () => closed++ };
+  requests[0].onsuccess();
+  assert.equal(closed, 1, "it comes too late for anybody");
+  indexedDB.open = open;
+  await storage.getDatabase();
+  assert.equal(browser.data.connections.size, 1);
+});

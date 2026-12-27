@@ -6,7 +6,7 @@ import { createAudio } from "../js/audio.js";
 
 // `faults` says which part fails at the first, second, ... attempt.
 function start(faults, { worklet = true } = {}) {
-  const get = createPage(), started = [], open = new Set(), speakers = [];
+  const get = createPage(), started = [], open = new Set(), speakers = [], heard = [];
   let attempts = 0;
   globalThis.AudioContext = class {
     constructor() {
@@ -32,7 +32,7 @@ function start(faults, { worklet = true } = {}) {
     }
     createGain() {
       if (this.fault === "gain") throw Error("Out of parts");
-      return { gain: { setTargetAtTime() {} }, connect() {} };
+      return { gain: { setTargetAtTime() {} }, connect: to => { heard.push(to === this.destination); } };
     }
     async close() {
       if (this.state === "closed") throw Error("Closed already");
@@ -50,8 +50,14 @@ function start(faults, { worklet = true } = {}) {
     audio_init: rate => started.push(rate), audio_take() { taken.samples += 8; return 8; }
   };
   const audio = createAudio({ wasm });
-  return { audio, get, started, open, speakers, taken, attempts: () => attempts };
+  return { audio, get, started, open, speakers, taken, heard, attempts: () => attempts };
 }
+
+test("the sound goes to the loudspeaker", async () => {
+  const { audio, heard } = start([]);
+  await audio.unlockAudio();
+  assert.deepEqual(heard, [true]);
+});
 
 for (const fault of ["constructor", "module", "gain", "resume"]) {
   test("sound that fails once (" + fault + ") is there at the next press", async t => {
