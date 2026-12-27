@@ -26,7 +26,7 @@
 <tr>
 <td align="center"><h2>8991 / 8991</h2>nestest CPU log lines,<br>cycle counts included</td>
 <td align="center"><h2>147 / 147</h2>AccuracyCoin<br>hardware-verified tests</td>
-<td align="center"><h2>231 / 231</h2>scored test ROMs<br>(blargg, kevtris, …)</td>
+<td align="center"><h2>231 / 231</h2>scored ROM tests<br>(blargg, kevtris, …)</td>
 <td align="center"><h2>1,931 / 1,933</h2>licensed cartridges reach<br>a correct screen</td>
 </tr>
 </table>
@@ -34,7 +34,7 @@
 ## ✨ Highlights
 
 - ⏱️ **Cycle-accurate.** The CPU runs bus cycle by bus cycle and the PPU dot by dot on one master clock, with
-  DMA stealing cycles the way the hardware does: 231/231 scored test ROMs, 147/147 AccuracyCoin.
+  DMA stealing cycles the way the hardware does: 231/231 scored ROM tests, 147/147 AccuracyCoin.
 - 🧩 **124 mappers, the Famicom Disk System and the Vs. arcade cabinet.** Every board in the BootGod NesCartDB,
   from NROM to MMC5, plus disk sides that change by themselves when a game asks for another.
 - 🔊 **Sound calibrated against a real console.** Mean relative level error of 4.4 % across 36 tones,
@@ -59,7 +59,7 @@
 ## 🌙 The one-night story
 
 An experiment: can AI write software that is hard to get right and easy to check? An NES emulator is both.
-Thousands of test ROMs grade it, and any game shows at a glance whether it works.
+Hundreds of test ROMs grade it, and any game shows at a glance whether it works.
 
 | | |
 |---|---|
@@ -68,7 +68,7 @@ Thousands of test ROMs grade it, and any game shows at a glance whether it works
 | **+about 8 h more** | **[v0.2.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.2.0)**: the Famicom Disk System and the licensed-library results ([play it](https://congyuemao.github.io/claude-nes/v0.2.0/)). |
 | **+about 15 h more** | **[v0.3.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.3.0)**: a cleanup for maintainability, with the same results and about 3 % more speed ([play it](https://congyuemao.github.io/claude-nes/v0.3.0/)). |
 | **+about 14 days more** | **[v0.4.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.4.0)**: about three times as fast with the same results, saves that move between the browser and the desktop, and no more whine ([play it](https://congyuemao.github.io/claude-nes/v0.4.0/)). |
-| **in review** | **v0.5.0**, not released yet: an independent review by Codex, checked and fixed. Saves that nothing overwrites silently, stricter tests, and dozens of games that start, look right or keep their saves for the first time ([release notes](docs/releases/v0.5.0.md)). |
+| **+about 3 days more** | **[v0.5.0](https://github.com/congyuemao/claude-nes/releases/tag/v0.5.0)**: four rounds of independent review by Codex and other AIs, checked and fixed. Saves that nothing overwrites silently, stricter tests, and dozens of games that start, look right or keep their saves for the first time ([play it](https://congyuemao.github.io/claude-nes/v0.5.0/)). |
 | **since** | Polishing on `main`. Every release stays playable at its own address. |
 
 **Claude** (Anthropic) designed the architecture and wrote the CPU, PPU, bus and DMA timing, the test
@@ -87,7 +87,7 @@ summary. Failures are listed, not hidden.
 | Benchmark | Result | Notes |
 |---|---|---|
 | **nestest** (CPU, official + unofficial opcodes) | **8991 / 8991 log lines match**, including cycle counts | compared line by line against the reference log |
-| **Test ROM suite** (blargg, kevtris, bisqwit, etc.) | **231 / 231 scored tests pass** | 229 different ROMs, some with several inputs; one more is only observed |
+| **Test ROM suite** (blargg, kevtris, bisqwit, etc.) | **231 / 231 scored tests pass** | 228 different ROMs, some with several inputs; one more is only observed |
 | **[TASVideos NES accuracy tests](https://tasvideos.org/EmulatorResources/NESAccuracyTests)** (156 ROMs) | **155 of 156 pass, locally; 1 is not scored** | not an official score. 134 judge themselves, 2 print values their documentation gives; 9 only make sound and are measured by us, 10 only draw and are compared with a picture we checked by eye. v0.4.0 said 156 / 156. But 4 mixer ROMs counted as passed because they had finished, which proves nothing (now their sound is measured), and [`scanline`](tests/FRAMES.md) shows traces of its error marks in one frame of four; the list has two real consoles failing it too, so it is only observed |
 | **AccuracyCoin** (147 hardware-verified tests) | **147 / 147** | version `a4807f1` (2026-12-03), ROM SHA-1 `e7d784e0...` |
 | **Holy Mapperel** (board tests: banking, WRAM, CHR RAM/ROM, IRQ) | **40 / 40 pass** | every configuration in release v0.02 |
@@ -194,6 +194,8 @@ overridden.
   DualSystem, which has two, does not, and neither does the light gun of the cabinet. PlayChoice-10 dumps play as
   the ordinary game inside.
 - Mapper 268 was tried with three games on two of its boards; the rest follows its documentation and unit tests.
+- UNROM 512 (mapper 30, homebrew only): games that save by writing to the cartridge's flash chip can't, and may wait
+  for it forever. CHR RAM with a battery is only saved on the one commercial board that has it (RacerMate).
 - Mapper support in general is verified by unit tests, test ROMs and the start-up checks above, which is not the
   same as every game having been played.
 - `Stars SE` (2000 demo) hangs: its ripped music driver executes `CLI` while the APU frame IRQ is
@@ -228,8 +230,9 @@ for diagonals, and press between B and A for both.
 **Taking a save along.** The browser exports two kinds of file, named after the game: this very moment
 (`Game.nes.state1`) and what the game itself saved (`Game.nes.sav`). Put them next to the game file and the
 desktop player finds them: the `.sav` at once, the `.state1` with <kbd>F8</kbd>. The other way round, drop the
-desktop player's files on the page with the game open. A save made for another game, a damaged one or one from
-a newer version is refused and changes nothing. Most other emulators read the `.sav` too (many expect the name
+desktop player's files on the page with the game open. A state of another game, a damaged one or one from a newer
+version is refused and changes nothing, and so is the save of another disk. A cartridge's `.sav` does not say which
+game it belongs to, so that one is taken, and the save before it is kept. Most other emulators read the `.sav` too (many expect the name
 `Game.sav`), except for disk games.
 
 **No save is overwritten silently.** Whatever takes the place of a save, the one before it is kept:
@@ -239,7 +242,7 @@ a newer version is refused and changes nothing. Most other emulators read the `.
 | The same game is open twice | the first to save keeps `Game.nes.sav`; the other says so once and goes on in `Game.nes (copy 1).sav` | both saves stay, and the page asks which one to go on with |
 | An import | the old save becomes `Game.nes.sav.bak`, `.bak2`, … | in the list |
 | Loading a state that brings an older in-game save | `Game.nes (replaced 1).sav` is the newest of five | in the list |
-| <kbd>F5</kbd> over a state | `Game.nes.state1.bak`, if this window didn't make it | in the list |
+| <kbd>F5</kbd> over a state | `Game.nes.state1.bak`, unless this window saved it | in the list |
 | Saving fails (full disk, read-only folder, storage turned off) | a message, another try every 10 seconds, and when you leave a copy under another name, if need be in Documents | a message, and another try with every autosave |
 
 To go on from one of these files, open the game and drop the file onto the window; in the browser, choose
@@ -265,13 +268,15 @@ frame's phase, which is steady. Add `--ntsc` to `nes-headless shot` to capture t
 Quick saves use CNES v4 to preserve pending audio corrections. The player reads v2 and v3 saves.
 Players up to v0.3.0 cannot open v4 quick saves. On the desktop, use another slot (1-4) if you still switch
 between versions. The web player has one quick save per game, shared by every version on the site, so saving
-in the new player replaces the one the old pages read. The format of battery saves is unchanged, but two kinds
-of cartridge now save all of their memory (MMC5 with an iNES 1.0 header, and Datach): their old, shorter files
+in the new player replaces the one the old pages read. The format of battery saves is unchanged, but some
+cartridges now save all of their memory: MMC5 with an iNES 1.0 header and Datach since v0.4.0, four MMC1 games (Final
+Fantasy I & II, both versions of Best Play Pro Yakyuu Special, and Dezaemon) since v0.5.0. Their old, shorter files
 still load, while v0.3.0 cannot load the new ones in the browser. Earlier CNES v1 quick saves require the
 previous player.
 
-v0.5.0 reads all quick saves of v0.2.0 to v0.4.0, and v0.4.0 reads those of v0.5.0 except for games that got more
-memory, a keyboard or an arcade cabinet.
+v0.5.0 reads the quick saves of v0.2.0 to v0.4.0, except of three arcade games with a protection chip, which those
+could not play. v0.4.0 reads those of v0.5.0 except for games that got more memory, a keyboard or an arcade cabinet,
+and disks with a side in the middle that can't be read.
 
 ## ⭐ Built-in game: Star Basket (接星星)
 
@@ -341,7 +346,7 @@ cargo build --release -p nes-headless
 ./target/release/nes-headless suite tests/tasvideos.txt
 # With Action 53 compo19.nes in test-roms/homebrew/a53-19/ as well:
 cargo test --release -p nes-core --test input_roms -- --ignored
-./target/release/nes-headless statetest test-roms/homebrew/nova.nes 120
+./target/release/nes-headless statetest games/star-basket/star-basket.nes 600
 ./target/release/nes-headless accuracycoin test-roms/accuracycoin/AccuracyCoin.nes tests/accuracycoin_tests.tsv
 # The built-in game: rebuild from source and compare, then replay its checks.
 python games/star-basket/build.py --check
