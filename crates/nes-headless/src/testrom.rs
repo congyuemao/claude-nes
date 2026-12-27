@@ -267,12 +267,17 @@ fn screen_verdict(text: &str) -> Option<Status> {
 
 /// Tests that print values instead of a verdict: pass if a word of the final
 /// text is one of the results documented as correct. These programs end
-/// without a verdict, so running to the last frame is their normal end; a ROM
-/// that can't be opened, locks up or reports a failure itself never passes.
+/// without a verdict, so running to the last frame is their normal end. But not
+/// if they use the `$6000` protocol: then they say themselves whether they have
+/// come to their end. A ROM that can't be opened, locks up or reports a failure
+/// itself, wherever, never passes.
 pub fn run_accept(path: &Path, frames: u32, pal: bool, script: &Script, accept: &[String]) -> TestResult {
     let (mut res, _) = run(path, frames, pal, script);
+    let unfinished = res.status == Status::Timeout && res.method == "$6000";
     res.method = "accept";
-    if matches!(res.status, Status::Pass | Status::Undecided | Status::Timeout) {
+    if let (Status::Timeout, Some(Mark::Fail(code))) = (&res.status, end_state(&res.text)) {
+        res.status = Status::Fail(code);
+    } else if matches!(res.status, Status::Pass | Status::Undecided | Status::Timeout) && !unfinished {
         let shown = |a: &String| res.text.split_whitespace().any(|word| word.eq_ignore_ascii_case(a));
         res.status = if accept.iter().any(shown) { Status::Pass } else { Status::Fail(1) };
     }

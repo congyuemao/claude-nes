@@ -77,8 +77,8 @@ jobs:
       - name: Every report was written and agrees with its list
         if: ${{ !cancelled() }}
         run: |
-          python3 scripts/check-reports.py results
           cat results/*.md >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/check-reports.py results
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

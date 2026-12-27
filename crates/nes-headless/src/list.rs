@@ -168,6 +168,20 @@ pub fn parse(path: &Path) -> Result<Vec<SuiteEntry>, String> {
     })
 }
 
+/// Every file that a list may be about, also one that can't be parsed: nothing
+/// that the command writes must take its place.
+pub fn mentioned_files(path: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read(path).unwrap_or_default();
+    let base = path.parent().unwrap_or(Path::new("."));
+    let mut files = vec![path.to_path_buf()];
+    for line in String::from_utf8_lossy(&text).lines().filter(|line| !line.trim_start().starts_with('#')) {
+        let words = line.split_whitespace().enumerate();
+        let names = words.filter_map(|(i, word)| if i == 0 { Some(word) } else { word.strip_prefix("volume=") });
+        files.extend(names.map(|name| base.join(name)));
+    }
+    files
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Mistake {
     /// 0 for the list as a whole.
@@ -180,8 +194,10 @@ fn parse_text(text: &str, base: &Path) -> Result<Vec<SuiteEntry>, Vec<Mistake>> 
     let mut group = String::from("misc");
     let mut entries = Vec::new();
     let mut mistakes = Vec::new();
-    // Path, frames and tags of each entry, to notice one that is listed twice.
-    let mut seen: Vec<(usize, Vec<&str>)> = Vec::new();
+    // What each entry runs, however it is written, to notice one that is
+    // listed twice.
+    let mut seen: Vec<(usize, String)> = Vec::new();
+    let mut lines = 0;
     for (line, text) in text.lines().enumerate().map(|(i, text)| (i + 1, text.trim())) {
         if text.is_empty() || text == "#" || text.starts_with("##") {
             continue;
@@ -190,18 +206,21 @@ fn parse_text(text: &str, base: &Path) -> Result<Vec<SuiteEntry>, Vec<Mistake>> 
             group = heading.trim().to_string();
             continue;
         }
+        lines += 1;
         let mut found = Vec::new();
         let entry = parse_entry(text, base, &mut found);
-        let mut words: Vec<&str> = text.split_whitespace().filter(|w| !matches!(*w, "info" | "exclusive")).collect();
-        words[1..].sort_unstable();
-        if let Some((first, _)) = seen.iter().find(|(_, other)| *other == words) {
-            found.push((words[0].to_string(), format!("the same test is already in line {first}")));
+        if let Some(e) = &entry {
+            let same = format!("{:?}", (&e.path, e.frames, &e.grader, e.pal, &e.input));
+            if let Some((first, _)) = seen.iter().find(|(_, other)| *other == same) {
+                let path = text.split_whitespace().next().unwrap_or_default();
+                found.push((path.to_string(), format!("the same test is already in line {first}")));
+            }
+            seen.push((line, same));
         }
-        seen.push((line, words));
         mistakes.extend(found.into_iter().map(|(word, what)| Mistake { line, word, what }));
         entries.extend(entry.map(|e| SuiteEntry { line, group: group.clone(), ..e }));
     }
-    if seen.is_empty() {
+    if lines == 0 {
         mistakes.push(Mistake { line: 0, word: String::new(), what: "there is no test in this list".into() });
     }
     if mistakes.is_empty() {
@@ -586,5 +605,23 @@ mod tests {
             let entries = parse(&path).unwrap_or_else(|e| panic!("{e}"));
             assert!(entries.iter().any(|e| e.category == Category::Scored), "{name}");
         }
+    }
+
+    #[test]
+    fn another_way_to_write_a_test_does_not_make_another_test() {
+        for same in ["a.nes 060 crc=3bd430e6", "a.nes 60 info crc=3BD430E6", "a.nes 60 crc=60:3BD430E6"] {
+            assert!(read(&format!("a.nes 60 crc=3BD430E6\n{same}\n")).is_err(), "{same}");
+        }
+        assert!(read("a.nes 60 crc=3BD430E6\na.nes 61 crc=3BD430E6\na.nes 60 crc=3BD430E6 input=1=A\n").is_ok());
+    }
+
+    #[test]
+    fn a_list_names_its_files_even_if_it_has_mistakes() {
+        let folder = std::env::temp_dir().join(format!("nes-headless-mentioned-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let list = folder.join("list.txt");
+        std::fs::write(&list, "# c.nes\na.nes\n  b.nes 60 volume=ref.txt bad\n").unwrap();
+        assert_eq!(mentioned_files(&list), ["list.txt", "a.nes", "b.nes", "ref.txt"].map(|name| folder.join(name)));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

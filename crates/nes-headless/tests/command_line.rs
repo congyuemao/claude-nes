@@ -586,3 +586,105 @@ fn an_inventory_counts_files_contents_and_evidence() {
     dir.write("b.txt", "absent.nes 5\n");
     assert_eq!(dir.run(&["inventory", "b.txt"]).0, 1);
 }
+
+#[test]
+fn a_scan_report_cannot_replace_a_game() {
+    let d = Folder::new("scan-input-clash");
+    let bytes = fs::read(d.0.join("star.nes")).unwrap();
+    d.write("second.nes", &bytes);
+
+    let (code, _) = d.run(&[
+        "scan", ".", "--frames", "5", "--json", "second.nes"
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(fs::read(d.0.join("second.nes")).unwrap(), bytes);
+}
+
+#[test]
+fn a_suite_report_cannot_replace_a_listed_input() {
+    let d = Folder::new("suite-input-clash");
+    let bytes = fs::read(d.0.join("star.nes")).unwrap();
+
+    d.list(TITLE, &["--json", "star.nes"], 1);
+    assert_eq!(fs::read(d.0.join("star.nes")).unwrap(), bytes);
+}
+
+#[test]
+fn a_temporary_report_name_cannot_truncate_a_save() {
+    let d = Folder::new("report-linked-save");
+    d.write("game.sav", b"progress");
+    fs::hard_link(
+        d.0.join("game.sav"),
+        d.0.join("pic.png.part")
+    ).unwrap();
+
+    let _ = d.run(&["shot", "star.nes", "1", "pic.png"]);
+    assert_eq!(d.read("game.sav"), "progress");
+}
+
+#[test]
+fn successful_reports_cannot_consume_each_other() {
+    let d = Folder::new("report-part-clash");
+    d.write("list.txt", TITLE);
+    let (code, _) = d.run(&[
+        "suite", "list.txt", "--json", "x.part", "--md", "x"
+    ]);
+    assert!(code != 0 || (d.has("x.part") && d.has("x")));
+}
+
+#[test]
+fn an_unrelated_scan_note_does_not_authorize_deletion() {
+    let d = Folder::new("foreign-scan-note");
+    fs::create_dir(d.0.join("shots")).unwrap();
+    d.write("shots/scan.txt", "my notes");
+    d.write("shots/007.png", "holiday photo");
+
+    let (code, _) = d.run(&[
+        "scan", ".", "--frames", "5", "--shots", "shots"
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(d.read("shots/scan.txt"), "my notes");
+    assert_eq!(d.read("shots/007.png"), "holiday photo");
+}
+
+#[test]
+fn a_lone_category_is_a_list_error() {
+    let d = Folder::new("lone-category");
+    for line in ["info\n", "exclusive\n"] {
+        let text = d.list(line, &[], 1);
+        assert!(text.contains("list.txt:1"), "{text}");
+    }
+}
+
+#[test]
+fn an_impossible_trace_history_is_a_usage_error() {
+    let d = Folder::new("trace-capacity");
+    let size = usize::MAX.to_string();
+    assert_eq!(
+        d.run(&["trace", "star.nes", "1", "--last", &size]).0,
+        2
+    );
+}
+
+#[test]
+fn accepted_text_cannot_overrule_a_busy_or_failed_rom() {
+    let d = Folder::new("accept-timeout");
+
+    for code in [0x80, 2] {
+        d.write("t.nes", reporting(code, "159A7A8F", &STAY));
+        assert_ne!(
+            d.status("t.nes", "20 accept=159A7A8F"),
+            "PASS",
+            "protocol result {code:02X}"
+        );
+    }
+
+    d.write(
+        "t.nes",
+        printing(&["159A7A8F", "Failed #2"], &STAY)
+    );
+    assert_ne!(
+        d.status("t.nes", "20 accept=159A7A8F"),
+        "PASS"
+    );
+}

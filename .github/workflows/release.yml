@@ -130,6 +130,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The files were built and tested from this commit. If the tag has been
+          # moved in the meantime, they are not what it names.
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha)" = "$(git rev-parse HEAD)"
+          # Run again after something below went wrong: what is published stays.
+          # A draft is half a release; delete it and run this once more.
+          if draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null); then
+            test "$draft" = false
+            echo "$VERSION has been published already"
+            exit 0
+          fi
           gh release create "$VERSION" files/* --verify-tag \
             --title "$(head -n 1 "docs/releases/$VERSION.md" | sed 's/^# //')" \
             --notes-file <(tail -n +2 "docs/releases/$VERSION.md")

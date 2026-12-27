@@ -149,11 +149,14 @@ pub fn info_trace(mut nes: Nes, steps: u32, until_pc: Option<u16>) {
     }
 }
 
+/// Several minutes of instructions, and less than a gigabyte.
+pub const TRACE_LIMIT: usize = 10_000_000;
+
 /// Run `frames` frames and print the last `keep` instructions before a CPU
 /// jam or the end of the run, with opcode bytes, registers and IRQ lines.
 pub fn trace(mut nes: Nes, frames: u64, keep: usize, script: &Script) {
     script.connect_devices(&mut nes);
-    let mut ring = VecDeque::with_capacity(keep);
+    let mut ring = VecDeque::new();
     let start = nes.ppu.frame_count;
     let mut applied = u64::MAX;
     let mut disk = DiskWatch(nes.disk_inserted());

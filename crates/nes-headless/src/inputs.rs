@@ -210,4 +210,16 @@ mod tests {
             assert!(recorded.files.iter().any(|(_, file)| file == name), "{name}");
         }
     }
+
+    /// Losing a line of a list would go unnoticed: everything counts what is
+    /// left. So a change to a list is only complete with its new hash.
+    #[test]
+    fn the_lists_themselves_are_recorded() {
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
+        let recorded = read(&std::fs::read_to_string(tests.join("inputs.sha256")).unwrap()).ok().unwrap();
+        for name in recorded.lists.iter().map(String::as_str).chain(["accuracycoin_tests.tsv", "volume_reference_nes001.txt"]) {
+            let hash = file_sha256(&tests.join(name)).unwrap();
+            assert!(recorded.files.contains(&(hash.clone(), name.into())), "{name} is now {hash}");
+        }
+    }
 }

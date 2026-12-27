@@ -185,37 +185,46 @@ pub fn run_apu_mixer(path: &Path, frames: u32) -> TestResult {
     }
     // Input identity only, as for the DMC tests: much else is quiet between two loud moments.
     let crc = nes.rom_crc32();
-    if !matches!(crc, 0xb924_6cb7 | 0xf462_d558 | 0x7097_d6f6) {
-        res.status = Status::Error(format!("not square, triangle or dmc of apu_mixer; input CRC {crc:08X}"));
-        return res;
+    // The time from beep to beep, in windows. The programs play a fixed sequence.
+    let length = match crc {
+        0xb924_6cb7 => 118, // square
+        0xf462_d558 => 58,  // triangle
+        0x7097_d6f6 => 77,  // dmc
+        _ => {
+            res.status = Status::Error(format!("not square, triangle or dmc of apu_mixer; input CRC {crc:08X}"));
+            return res;
+        }
+    };
+    (res.status, res.text) = cancellation(&rms, length);
+    res
+}
+
+/// The verdict on the loudness of a mixer test in windows of 100 ms, with
+/// `length` windows from the first beep to the second. Both have to be where
+/// they belong: a tone that does not cancel is loud too, and must not pass for
+/// the second beep, nor may anything before that go unmeasured.
+fn cancellation(rms: &[f64], length: usize) -> (Status, String) {
+    const BEEP: f64 = 0.04;
+    // How long a beep is, and how far one can be off.
+    const BEEP_LENGTH: usize = 4;
+    const SLACK: usize = 3;
+    if rms.iter().any(|level| !level.is_finite()) {
+        return (Status::Fail(2), "the sound has values that are no numbers".into());
     }
     // Ignore the first 0.5 s: program start-up writes (e.g. the DMC DAC) cause a DC step
     // that the output high-pass turns into a short transient.
-    let loud: Vec<usize> = (5..rms.len()).filter(|&i| rms[i] > 0.02).collect();
-    if loud.len() < 2 {
-        res.status = Status::Fail(2);
-        res.text = "beeps not found".into();
-        return res;
-    }
-    // First beep cluster and last beep cluster.
-    let mut first_end = loud[0];
-    while loud.contains(&(first_end + 1)) {
-        first_end += 1;
-    }
-    // The closing beep: the next loud window at least 0.5 s after the opening beep
-    // (a beep itself can contain short dips between its notes).
-    let Some(last_start) = loud.iter().copied().find(|&i| i > first_end + 5) else {
-        res.status = Status::Fail(2);
-        res.text = "closing beep not found".into();
-        return res;
+    let starts = |i: &usize| rms.get(*i).is_some_and(|&level| level > BEEP) && rms[i - 1] <= BEEP;
+    let Some(first) = (5..rms.len()).find(starts) else { return (Status::Fail(2), "no beep".into()) };
+    // The last thing that begins there. All before it has to be quiet.
+    let Some(second) = (first + length - SLACK..=first + length + SLACK).rev().find(starts) else {
+        return (Status::Fail(2), format!("no second beep {:.1} s after the first", length as f64 / 10.0));
     };
-    let beep = rms[loud[0]..=first_end].iter().cloned().fold(0.0, f64::max);
-    let mid = if last_start > first_end + 4 { &rms[first_end + 2..last_start - 1] } else { &[][..] };
-    let residual = mid.iter().cloned().fold(0.0, f64::max);
-    let ratio = residual / beep.max(1e-9);
-    res.text = format!("beep RMS {beep:.4}, max residual RMS {residual:.4} ({:.1}% of beep)", ratio * 100.0);
-    res.status = if !mid.is_empty() && ratio < 0.10 { Status::Pass } else { Status::Fail(1) };
-    res
+    let loudest = |windows: &[f64]| windows.iter().cloned().fold(0.0, f64::max);
+    let beep = loudest(&rms[first..first + BEEP_LENGTH]);
+    let residual = loudest(&rms[first + BEEP_LENGTH + 1..second - 1]);
+    let ratio = residual / beep;
+    let text = format!("beep RMS {beep:.4}, max residual RMS {residual:.4} ({:.1}% of beep)", ratio * 100.0);
+    (if ratio < 0.10 { Status::Pass } else { Status::Fail(1) }, text)
 }
 
 /// `audio <rom> <frames> [--input SCRIPT] [--wav out.wav]`: record 48 kHz mono,
@@ -275,6 +284,41 @@ mod tests {
 
     fn reference() -> Vec<f64> {
         read_levels(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/volume_reference_nes001.txt")).unwrap()
+    }
+
+    #[test]
+    fn a_tone_that_does_not_cancel_is_no_closing_beep() {
+        // As square.nes sounds, in tenths of a second.
+        let good = |length: usize| {
+            let mut rms = vec![0.001; 300];
+            rms[0] = 0.051;
+            for beep in [36, 36 + length] {
+                rms[beep..beep + 4].copy_from_slice(&[0.047, 0.073, 0.073, 0.058]);
+            }
+            rms[36 + length + 7] = 0.034;
+            rms
+        };
+        let verdict = |rms: &[f64]| cancellation(rms, 118).0;
+        assert_eq!(verdict(&good(118)), Status::Pass);
+        assert_eq!([116, 120].map(|length| verdict(&good(length))), [Status::Pass, Status::Pass]);
+        assert_eq!([100, 130].map(|length| verdict(&good(length))), [Status::Fail(2), Status::Fail(2)]);
+        // Loud somewhere in between, for a moment, up to the beep, or in place of it.
+        for loud in [50..51, 50..53, 90..153, 41..42, 152..153] {
+            let mut rms = good(118);
+            rms[loud.clone()].fill(0.08);
+            assert_eq!(verdict(&rms), Status::Fail(1), "{loud:?}");
+        }
+        let mut rms = good(118);
+        rms[100..153].fill(0.08);
+        rms[153..].fill(0.0);
+        assert_eq!(verdict(&rms), Status::Fail(2));
+        rms = good(118);
+        rms[60] = f64::NAN;
+        assert_eq!(verdict(&rms), Status::Fail(2));
+        for short in [&good(118)[..150], &good(118)[..30], &[]] {
+            assert_eq!(verdict(short), Status::Fail(2));
+        }
+        assert_eq!(verdict(&[0.0; 300]), Status::Fail(2));
     }
 
     #[test]

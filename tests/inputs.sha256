@@ -1,10 +1,13 @@
-# SHA-256 of every file the tests read: the ROMs in the lists below, what nestest and AccuracyCoin
+# SHA-256 of every file the tests read: the lists themselves, the ROMs in them, what nestest and AccuracyCoin
 # are compared with, and the recording the volume reference was measured from. Paths are relative to
 # this folder. `nes-headless inputs tests/inputs.sha256` checks them, and so does
 # `sha256sum -c inputs.sha256` in here; scripts/fetch-test-roms.sh accepts nothing else.
 # Change a line only together with the version in that script and SOURCES.md, and look at every
 # result again: a different file is a different test.
 # lists: suite.txt tasvideos.txt games.txt
+061e10adf1c7614acc9072cfe77ebf3ef09caee09919c9c701d54e64dc99fd73  games.txt
+32ee326e91eebb3b6723cf2b62b98fadcf16e75b09f300ce741ea680cd185b1a  suite.txt
+10786ce6292876d4bcda39bcb83f5dba188d510094da9e664dc44c83dfc129ff  tasvideos.txt
 83b722573ea5e88733ab19a7169a2f590cc29a170dbdfb4ddad7a0bbafe1dd1f  ../games/star-basket/star-basket.nes
 76081aeafa8e0df857eb7cace90a826cb562282aabed3b42123d5b8bd9a9d622  ../test-roms/accuracycoin/AccuracyCoin.nes
 715494583c17c3884923e47032374da12f0a8aac3b5e68dc59a29fd02f005033  ../test-roms/extra/full_nes_palette.nes

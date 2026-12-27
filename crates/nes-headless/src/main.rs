@@ -170,6 +170,9 @@ fn plan(command: &str, rest: &[String]) -> Result<Job, String> {
             let frames = a.frames()?;
             let script = a.script(frames)?;
             let keep = a.positive("--last")?.unwrap_or(64);
+            if keep > debug::TRACE_LIMIT {
+                return Err(format!("--last can be at most {}", debug::TRACE_LIMIT));
+            }
             Box::new(move || {
                 debug::trace(open(Path::new(a.word("rom")))?, u64::from(frames), keep, &script);
                 Ok(())

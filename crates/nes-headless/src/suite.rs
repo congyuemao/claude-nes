@@ -236,7 +236,7 @@ pub fn markdown_text(s: &str) -> String {
 /// Run the list. It passes if every scored test passes, at least one was
 /// run, the unscored ones could be observed and the reports were written.
 pub fn run(list: &Path, opts: &SuiteOptions) -> Result<(), String> {
-    let [json_out, md_out] = report::prepare([opts.json, opts.md], &[list])?;
+    let [json_out, md_out] = report::prepare([opts.json, opts.md], &crate::list::mentioned_files(list))?;
     let entries = parse(list)?;
     let mut rows = Vec::new();
     for entry in &entries {

@@ -5,6 +5,7 @@
 //! This is a survey, not a test: the exit code says whether every game was
 //! tried, the table what happened to it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -56,11 +57,11 @@ struct ScanRow {
 }
 
 pub fn run(dir: &Path, opts: &ScanOptions) -> Result<(), String> {
-    let [json_out] = report::prepare([opts.json], &[])?;
     let mut files = Vec::new();
     let mut problems = Vec::new();
-    collect_games(dir, &mut files, &mut problems);
+    collect_games(dir, &mut files, &mut problems, &mut HashSet::new());
     files.sort();
+    let [json_out] = report::prepare([opts.json], &files)?;
     if files.is_empty() {
         problems.push(format!("{}: no game found", dir.display()));
         return Err(problems.join("\n"));
@@ -132,6 +133,7 @@ pub fn run(dir: &Path, opts: &ScanOptions) -> Result<(), String> {
 /// Written into a `--shots` folder, so that a later scan knows the numbered
 /// pictures in it are its own to remove.
 const SHOTS_NOTE: &str = "scan.txt";
+const SHOTS_NOTE_TEXT: &str = "nes-headless scan writes its pictures here and removes them on the next scan.\n";
 
 /// Make the folder ready: pictures of an earlier scan would pass for those of
 /// this one, but numbered pictures from anywhere else are not ours to delete.
@@ -148,13 +150,18 @@ fn empty_shots_folder(dir: &Path) -> Result<(), String> {
         }
     }
     let note = dir.join(SHOTS_NOTE);
-    if !old.is_empty() && !note.exists() {
+    let ours = match std::fs::read(&note) {
+        Ok(text) if String::from_utf8_lossy(&text).trim_end() == SHOTS_NOTE_TEXT.trim_end() => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        _ => return Err(format!("{}: is not from a scan; use another folder", note.display())),
+    };
+    if !old.is_empty() && !ours {
         return Err(format!("{}: has numbered pictures that are not from a scan; use another folder", dir.display()));
     }
     for path in old {
         std::fs::remove_file(&path).map_err(|e| format!("{}: can't be removed: {e}", path.display()))?;
     }
-    std::fs::write(note, "nes-headless scan writes its pictures here and removes them on the next scan.\n").map_err(failed)
+    std::fs::write(note, SHOTS_NOTE_TEXT).map_err(failed)
 }
 
 fn scan_one(dir: &Path, file: &Path, opts: &ScanOptions) -> (ScanRow, Option<nes_core::Nes>) {
@@ -215,7 +222,11 @@ fn scan_one(dir: &Path, file: &Path, opts: &ScanOptions) -> (ScanRow, Option<nes
 
 /// Every file under `dir` (skipping hidden ones) with a .nes extension, an
 /// iNES header or a Famicom Disk System image. What can't be read is a problem.
-fn collect_games(dir: &Path, out: &mut Vec<PathBuf>, problems: &mut Vec<String>) {
+/// `seen` has the folders so far: a link can lead back to one of them.
+fn collect_games(dir: &Path, out: &mut Vec<PathBuf>, problems: &mut Vec<String>, seen: &mut HashSet<PathBuf>) {
+    if !seen.insert(dir.canonicalize().unwrap_or(dir.to_path_buf())) {
+        return;
+    }
     let entries = match std::fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>()) {
         Ok(entries) => entries,
         Err(e) => return problems.push(format!("{}: {e}", dir.display())),
@@ -224,8 +235,11 @@ fn collect_games(dir: &Path, out: &mut Vec<PathBuf>, problems: &mut Vec<String>)
         if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
             continue;
         }
-        if p.is_dir() {
-            collect_games(&p, out, problems);
+        let what = std::fs::metadata(&p);
+        if what.as_ref().is_ok_and(|what| what.is_dir()) {
+            collect_games(&p, out, problems, seen);
+        } else if what.is_ok_and(|what| !what.is_file()) {
+            // A pipe or a device: reading it might never end.
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("nes")) || has_game_header(&p) {
             out.push(p);
         }

@@ -15,18 +15,16 @@ record=$here/tests/inputs.sha256
 dest=${1:-$here/test-roms}
 mkdir -p "$dest"
 dest=$(cd "$dest" && pwd)
-work=$dest/.download
 
 fail() {
   echo "fetch-test-roms: $*" >&2
   exit 1
 }
 
-cleanup() { rm -rf "$work"; }
-trap cleanup EXIT
+# A folder of this run's own, on the same disk as the destination.
+work=$(mktemp -d "$dest/.download.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-cleanup
-mkdir "$work"
 
 sha256sums() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi

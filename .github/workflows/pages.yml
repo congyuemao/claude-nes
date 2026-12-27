@@ -16,8 +16,12 @@ on:
 permissions:
   contents: read
 
+# One deployment at a time. The next one waits, and only the latest does. So a run
+# that will do nothing, after failed tests, must not take the place of one that will.
 concurrency:
-  group: pages
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    && 'pages' || format('nothing-to-do-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -58,8 +62,10 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
-          # Releases, not tags: a tag stays even if its tests fail.
-          tags=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName')
+          # Releases, not tags: a tag stays even if its tests fail. And only those
+          # that release.yml has published, which has run the tests.
+          tags=$(gh api "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .author.login == "github-actions[bot]") | .tag_name')
           test -n "$tags"
           for tag in $tags; do
             git worktree add --detach "$RUNNER_TEMP/$tag" "$tag"

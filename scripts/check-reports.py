@@ -70,15 +70,33 @@ def check_accuracycoin(report, inputs):
     table = TESTS / "accuracycoin_tests.tsv"
     rows = [r.split("\t") for r in table.read_text(encoding="utf-8").splitlines() if r.strip() and r[0] != "#"]
     # What the ROM leaves below $0400 is an observation, not a test.
-    scored = {row[1] for row in rows if int(row[2], 16) >= 0x400}
+    scored = [(suite, test, int(address, 16)) for suite, test, address in rows if int(address, 16) >= 0x400]
+    rom = (REPO / "test-roms/accuracycoin/AccuracyCoin.nes").resolve()
     yield report["table_sha256"] == sha256(table), "the report is about another version of the table"
-    yield report["rom_sha256"] in inputs.values(), "not the ROM recorded in inputs.sha256"
+    yield report["rom_sha256"] == inputs.get(rom), "not the ROM recorded in inputs.sha256"
     yield report["partial"] is False and report["finished"] is True, "the run is not complete"
-    passed = {t["test"] for t in report["tests"] if t["passed"] is True and t["status"] == "PASS"}
-    yield passed == scored and scored, f"not passed or not reported: {sorted(scored - passed)}"
+    reported = [(t["suite"], t["test"], int(t["address"], 16)) for t in report["tests"]]
+    yield reported == scored and scored, "the tests in the report are not those of the table, each once and in order"
+    for t in report["tests"]:
+        # The ROM's own code for a pass, with a variant of the behaviour in the upper bits.
+        good = t["value"] & 3 == 1 and t["passed"] is True and t["status"] == "PASS"
+        yield good, f"{t['suite']}, {t['test']}: {t['status']}, value {t['value']}"
     counts = {k: report.get(k) for k in ("passed", "total", "rom_tally_passed", "rom_tally_total")}
-    wanted = sum(int(row[2], 16) >= 0x400 for row in rows)
-    yield set(counts.values()) == {wanted}, f"{wanted} scored tests in the table, but the totals are {counts}"
+    yield set(counts.values()) == {len(scored)}, f"{len(scored)} scored tests in the table, but the totals are {counts}"
+
+
+def check_page(page, name, report):
+    """The .md report is what people read: it has to say the same."""
+    lines = page.splitlines()
+    if name == "accuracycoin":
+        verdict, total = "- PASSED", f"**AccuracyCoin: {report['passed']}/{report['total']} passed**"
+    else:
+        verdict, total = f"**PASSED** (nes-headless {report['version']})", f"- {report['passed']}/{report['scored']} scored tests passed"
+    for line in (verdict, total):
+        yield lines.count(line) == 1, f"the .md report does not say \"{line}\""
+    rows = report["tests"] if name == "accuracycoin" else report["results"]
+    found = sum(line.startswith("| ") for line in lines) - sum(line.startswith("|---") for line in lines)
+    yield found == len(rows), f"the .md report has {found} results instead of {len(rows)}"
 
 
 def main():
@@ -96,8 +114,7 @@ def main():
                 found += check_accuracycoin(report, inputs)
             else:
                 found += check_list(report, TESTS / f"{name}.txt", inputs)
-            page = (folder / f"{name}.md").read_text(encoding="utf-8")
-            found.append(("PASSED" in page, "the .md report does not say PASSED"))
+            found += check_page((folder / f"{name}.md").read_text(encoding="utf-8"), name, report)
         except (OSError, ValueError, KeyError, TypeError) as e:
             found.append((False, f"no usable report: {type(e).__name__}: {e}"))
         wrong = [text for ok, text in found if not ok]
