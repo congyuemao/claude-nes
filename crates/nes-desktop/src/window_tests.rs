@@ -1106,7 +1106,7 @@ fn a_state_slot_filled_by_somebody_else_is_kept_once() {
     game(&mut a).load_state(1).unwrap();
     play(game(&mut a), 4);
     game(&mut a).save_state(1).unwrap();
-    assert_eq!((slot(".state1"), slot(".state1.bak")), (4, 2), "this window had loaded it");
+    assert_eq!((slot(".state1"), slot(".state1.bak")), (4, 3), "this window had only loaded it");
     remove(&rom);
 }
 
@@ -1240,4 +1240,249 @@ fn a_save_that_another_program_holds_for_a_moment_is_waited_for() {
     assert!(session.messages.is_empty(), "{:?}", session.messages);
     assert_eq!(saves(&rom), listed(&[(".sav", 1)]));
     remove(&rom);
+}
+
+// ---------------------------------------- what the review before the release found
+
+#[test]
+fn a_save_changed_while_the_temporary_is_written_survives() {
+    let rom = battery_game("late-external-write");
+    existing_save(&rom, 100);
+    let mut s = open(&rom);
+    play(game(&mut s), 1);
+
+    let other = rom.clone();
+    with_faults(
+        fail_at(1, move |step| {
+            assert!(matches!(step, Step::Written(_)));
+            existing_save(&other, 2);
+            Ok(())
+        }),
+        || s.autosave(),
+    );
+
+    s.put_away().unwrap();
+    let found = saves(&rom);
+    assert!(found.values().any(|&p| p == 1), "{found:?}");
+    assert!(found.values().any(|&p| p == 2), "{found:?}");
+    remove(&rom);
+}
+
+/// D2. Another disk's save lies next to the game when it is opened.
+#[test]
+fn replacing_a_disk_does_not_mount_the_previous_games_save() {
+    let rom = battery_game("replaced-disk");
+    let disk = rom.with_file_name("Game.fds");
+    fs::write(rom.with_file_name("disksys.rom"), [0xea; 0x2000]).unwrap();
+    let side = |name: u8| {
+        let mut bytes = b"\x01*NINTENDO-HVC*\x01".to_vec();
+        bytes.extend([name; 3]);
+        bytes.resize(65500, 0);
+        bytes
+    };
+    fs::write(&disk, side(b'A')).unwrap();
+    let old = Game::load(&disk).unwrap().nes.battery_ram().unwrap().to_vec();
+    fs::write(file(&disk, ".sav"), &old).unwrap();
+    fs::write(&disk, side(b'B')).unwrap();
+    let fresh = crate::game::open_rom(&disk).unwrap();
+    assert!(fresh.is_battery_of_another_game(&old));
+    let mut game = Game::load(&disk).unwrap();
+    assert!(game.save_refused);
+    assert!(game.nes.battery_ram() == fresh.battery_ram());
+    game.save().unwrap();
+    assert!(fs::read(file(&disk, ".sav")).unwrap() == old);
+    // What the new game saves does not take the other one's place without a backup.
+    let mut played = fresh.battery_ram().unwrap().to_vec();
+    *played.last_mut().unwrap() = 1;
+    assert_eq!(game.nes.load_battery_ram(&played), BatteryFit::Exact);
+    game.save().unwrap();
+    assert!(fs::read(file(&disk, ".sav")).unwrap() == played);
+    assert!(fs::read(file(&disk, ".sav.bak")).unwrap() == old);
+    remove(&rom);
+}
+
+#[test]
+fn an_import_cannot_continue_the_old_disks_write() {
+    let rom = battery_game("disk-write-import");
+    let disk = rom.with_file_name("Game.fds");
+    let mut image = b"\x01*NINTENDO-HVC*\x01ABC".to_vec();
+    image.resize(65500, 0);
+    fs::write(&disk, image).unwrap();
+
+    let mut bios = vec![0xea; 0x2000];
+    bios[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
+    bios[0x1ffc..0x1ffe].copy_from_slice(&[0x00, 0xe0]);
+    fs::write(rom.with_file_name("disksys.rom"), bios).unwrap();
+
+    let mut g = Game::load(&disk).unwrap();
+    let wanted = g.nes.battery_ram().unwrap().to_vec();
+    let import = elsewhere(&rom);
+    fs::write(&import, &wanted).unwrap();
+
+    g.nes.cart.cpu_write(0x4023, 0x83);
+    g.nes.cart.cpu_write(0x4025, 0x6d);
+    for _ in 0..700_000 {
+        g.nes.cart.cpu_clock();
+        if g.nes.cart.cpu_read(0x4030, 0) & 2 != 0 {
+            break;
+        }
+    }
+    assert_eq!(g.nes.cart.cpu_read(0x4031, 0), 0x80);
+
+    g.nes.cart.cpu_write(0x4024, 0x5a);
+    g.nes.cart.cpu_write(0x4025, 0x69);
+    for _ in 0..149 {
+        g.nes.cart.cpu_clock();
+    }
+
+    if g.import(&import, SaveKind::Battery).is_ok() {
+        g.nes.run_cycles(300);
+        assert!(g.nes.battery_ram().unwrap() == wanted);
+        g.save().unwrap();
+        assert!(fs::read(file(&disk, ".sav")).unwrap() == wanted);
+    } else {
+        assert!(!file(&disk, ".sav").exists());
+    }
+    remove(&rom);
+}
+
+#[test]
+fn emergency_copy_keeps_progress_missing_from_the_known_file() {
+    let rom = battery_game("replaced-external-failure");
+    write_state(&rom, 1, 50);
+    let mut s = open(&rom);
+
+    play(game(&mut s), 1);
+    s.autosave();
+    game(&mut s).load_state(1).unwrap();
+    existing_save(&rom, 2);
+
+    with_faults(fail_at(1, break_step), || s.put_away()).unwrap();
+
+    fs::remove_file(file(&rom, ".state1")).unwrap();
+    let found = saves(&rom);
+    for expected in [1, 2, 50] {
+        assert!(
+            found.values().any(|&p| p == expected),
+            "missing {expected}: {found:?}"
+        );
+    }
+    remove(&rom);
+}
+
+#[test]
+fn a_failed_switch_does_not_end_protection_of_the_old_game() {
+    let rom = battery_game("failed-switch-overwrite");
+    let mut s = open(&rom);
+    play(game(&mut s), 1);
+    s.autosave();
+
+    let bad = elsewhere(&rom);
+    fs::write(&bad, b"not a game").unwrap();
+    assert!(matches!(s.load(&bad, false), Err(OpenError::Game(_))));
+
+    existing_save(&rom, 2);
+    s.put_away().unwrap();
+    assert_eq!(
+        saves(&rom),
+        listed(&[(".sav", 2), (" (copy 1).sav", 1)])
+    );
+    remove(&rom);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_state_backup_link_cannot_overwrite_another_save() {
+    use std::os::unix::fs::symlink;
+
+    let rom = battery_game("state-backup-link");
+    let other = battery_game("state-backup-link-target");
+    existing_save(&other, 77);
+    write_state(&rom, 1, 1);
+
+    let target = file(&other, ".sav");
+    let before = fs::read(&target).unwrap();
+    symlink(&target, file(&rom, ".state1.bak")).unwrap();
+
+    let mut g = Game::load(&rom).unwrap();
+    play(&mut g, 2);
+    let _ = g.save_state(1);
+
+    assert!(fs::read(&target).unwrap() == before);
+    remove(&rom);
+    remove(&other);
+}
+
+#[test]
+fn a_failed_full_ram_import_restores_the_work_bank_too() {
+    let rom = battery_game("mixed-ram-import");
+    let mut image = fs::read(&rom).unwrap();
+    image[6] = 0x12; // MMC1, battery
+    image[7] = 0x08; // NES 2.0
+    image[10] = 0x77;
+    image[11] = 7;
+    fs::write(&rom, image).unwrap();
+
+    let mut g = Game::load(&rom).unwrap();
+    assert_eq!(g.nes.battery_ram().unwrap().len(), 0x2000);
+    g.nes.cart.cpu_write(0x6000, 0x37);
+    assert_eq!(g.nes.peek(0x6000), 0x37);
+
+    let import = elsewhere(&rom);
+    fs::write(&import, vec![0x93; 0x4000]).unwrap();
+    let before = g.nes.save_state();
+
+    let result = with_faults(
+        |_| Err(ErrorKind::StorageFull.into()),
+        || g.import(&import, SaveKind::Battery),
+    );
+    assert!(result.is_err());
+    assert_eq!(g.nes.peek(0x6000), 0x37);
+    assert!(g.nes.save_state() == before);
+    remove(&rom);
+}
+
+#[test]
+fn failed_f5_keeps_both_previous_states() {
+    let rom = battery_game("failed-f5-backup");
+    write_state(&rom, 1, 1);
+    let slot = file(&rom, ".state1");
+    let backup = file(&rom, ".state1.bak");
+    let a = fs::read(&slot).unwrap();
+    fs::write(&backup, &a).unwrap();
+
+    write_state(&rom, 1, 2);
+    let b = fs::read(&slot).unwrap();
+    let mut g = Game::load(&rom).unwrap();
+    play(&mut g, 3);
+
+    // Backup write and rename, then slot write and failing rename.
+    let result = with_faults(fail_at(4, break_step), || g.save_state(1));
+    assert!(result.is_err());
+    assert!(fs::read(&slot).unwrap() == b);
+    assert!(fs::read(&backup).unwrap() == a);
+    remove(&rom);
+}
+
+#[test]
+fn generated_backups_can_be_dropped_to_restore_them() {
+    for name in ["Game.nes.sav.bak", "Game.nes.sav.bak2",
+                 "Game.nes.sav.bak17"] {
+        assert_eq!(
+            SaveKind::from_path(Path::new(name)),
+            Some(SaveKind::Battery),
+            "{name}"
+        );
+    }
+    for slot in 1..=4 {
+        let name = format!("Game.nes.state{slot}.bak");
+        assert_eq!(
+            SaveKind::from_path(Path::new(&name)),
+            Some(SaveKind::State),
+            "{name}"
+        );
+    }
+    for name in ["notes.bak", "Game.nes.bak", "Game.nes.state9.bak"] {
+        assert_eq!(SaveKind::from_path(Path::new(name)), None);
+    }
 }

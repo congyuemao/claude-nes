@@ -168,3 +168,65 @@ fn the_whole_ram_of_a_taito_x1_017_is_saved() {
         assert_eq!(saved_len(&*m), Some(5120));
     }
 }
+
+/// Up to v0.4.0 a header with 16 KiB gave SXROM games two banks, chosen by the
+/// same register bit as on SOROM. SXROM's four are chosen by two others.
+#[test]
+fn old_two_bank_sxrom_keeps_the_same_ram_at_each_chr_selection() {
+    let mut bytes = ines1(1, 32, 0, true);
+    bytes[8] = 2;
+    let mut old = create(&parse(&bytes).unwrap()).unwrap();
+    for (pins, value) in [(0, 0x11), (8, 0x22)] {
+        write_mmc1(&mut *old, 0xa000, pins);
+        old.cpu_write(0x6000, value);
+    }
+    let (file, state) = (old.battery_ram().unwrap().to_vec(), old.save_state());
+    assert_eq!(file.len(), 0x4000);
+    let seen = |m: &mut dyn Mapper| {
+        [0, 4, 8, 12].map(|pins| {
+            write_mmc1(m, 0xa000, pins);
+            m.cpu_read(0x6000, 0)
+        })
+    };
+    assert_eq!(seen(&mut *old), [0x11, 0x11, 0x22, 0x22]);
+
+    let mut m = known(&bytes, 0xc955_6b36);
+    assert_eq!(m.load_battery_ram(&file), BatteryFit::Partial);
+    assert_eq!(seen(&mut *m), [0x11, 0x11, 0x22, 0x22], "the file");
+    let mut m = known(&bytes, 0xc955_6b36);
+    m.load_state(&state).unwrap();
+    assert_eq!(m.cpu_read(0x6000, 0), 0x22);
+    assert_eq!(seen(&mut *m), [0x11, 0x11, 0x22, 0x22], "the state");
+}
+
+/// An import in the middle of a write to the EEPROM: the bytes that wait
+/// for the stop condition belong to the game before it.
+#[test]
+fn an_import_ends_a_write_to_the_eeprom() {
+    let mut m = create(&parse(&ines1(16, 16, 32, false)).unwrap()).unwrap();
+    let lines = |m: &mut dyn Mapper, values: &[u8]| values.iter().for_each(|&value| m.cpu_write(0x800d, value));
+    let start = |m: &mut dyn Mapper| lines(m, &[0x40, 0x60, 0x20, 0x00]);
+    let send = |m: &mut dyn Mapper, byte: u8| {
+        for bit in (0..8).rev() {
+            let data = (byte >> bit & 1) << 6;
+            lines(m, &[data, data | 0x20, data]);
+        }
+        lines(m, &[0x40, 0x60, 0x40]);
+    };
+    let stop = |m: &mut dyn Mapper| lines(m, &[0x00, 0x20, 0x60]);
+    start(&mut *m);
+    for byte in [0xa0, 0x00, 0x11] {
+        send(&mut *m, byte);
+    }
+    stop(&mut *m);
+    assert_eq!(m.battery_ram().unwrap()[0], 0x11, "the test can write");
+    start(&mut *m);
+    for byte in [0xa0, 0x00, 0x22] {
+        send(&mut *m, byte);
+    }
+    let len = m.battery_ram().unwrap().len();
+    assert_eq!(m.load_battery_ram(&vec![0x77; len]), BatteryFit::Exact);
+    m.reset(true);
+    stop(&mut *m);
+    assert!(m.battery_ram().unwrap().iter().all(|&byte| byte == 0x77), "{:02x?}", &m.battery_ram().unwrap()[..4]);
+}

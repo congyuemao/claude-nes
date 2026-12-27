@@ -61,8 +61,10 @@ pub struct Battery {
     replaced: Option<Replaced>,
     /// The last one written after only a short time of play.
     retry: Option<Vec<u8>>,
-    /// This window wrote `known`, and has not left the game since.
+    /// This window wrote `known`.
     written: bool,
+    /// The game has been put away, and somebody else may go on from `known`.
+    left: bool,
     /// Where to put a copy if the game's own folder cannot be written.
     pub spare_folder: Option<PathBuf>,
 }
@@ -89,6 +91,7 @@ impl Battery {
             replaced: None,
             retry: None,
             written: false,
+            left: false,
             spare_folder: None,
         }
     }
@@ -107,15 +110,19 @@ impl Battery {
     /// looking (up to v0.4.0) or by a sync tool. Then the progress exists only
     /// here, although nothing has changed since it was saved.
     pub fn leave(&mut self, ram: &[u8], wait: Duration) -> Result<(), SaveError> {
-        if self.written {
+        if self.written && !self.left {
             let turn = files::lock(wait).map_err(SaveError::Failed)?;
             self.leave_in_turn(ram, &turn)?;
         } else {
             self.save(ram, wait)?;
         }
-        // From here on somebody else may go on from this save.
-        self.written = false;
+        self.left = true;
         Ok(())
+    }
+
+    /// The game goes on after all: the one to take its place does not open.
+    pub fn stay(&mut self) {
+        self.left = false;
     }
 
     fn leave_in_turn(&mut self, ram: &[u8], turn: &Guard) -> Result<(), SaveError> {
@@ -134,18 +141,33 @@ impl Battery {
         if self.clean == ram {
             return Ok(());
         }
-        let found = files::read(&self.path).map_err(failed(&self.path))?;
-        if found.as_deref() != Some(ram) {
-            if found.is_some() && found != self.known {
-                return Err(self.move_to_copy(ram, turn)?);
-            }
-            if let (true, Some(old)) = (self.misfit, &found) {
-                self.back_up(old, turn)?;
-            }
-            files::replace(&self.path, ram, turn).map_err(failed(&self.path))?;
+        if !self.write_over_ours(ram, turn)? {
+            return Err(self.move_to_copy(ram, turn)?);
         }
         self.wrote(ram);
         Ok(())
+    }
+
+    /// False if the file has something in it that this window does not know.
+    fn write_over_ours(&self, ram: &[u8], turn: &Guard) -> Result<bool, SaveError> {
+        let error = failed(&self.path);
+        let ours = |found: &Option<Vec<u8>>| found.is_none() || *found == self.known;
+        let found = files::read(&self.path).map_err(&error)?;
+        if found.as_deref() == Some(ram) {
+            return Ok(true);
+        }
+        if !ours(&found) {
+            return Ok(false);
+        }
+        if let (true, Some(old)) = (self.misfit, &found) {
+            self.back_up(old, turn)?;
+        }
+        let new = files::prepare(&self.path, ram, turn).map_err(&error)?;
+        if !ours(&files::read(&self.path).map_err(&error)?) {
+            return Ok(false);
+        }
+        new.finish().map_err(&error)?;
+        Ok(true)
     }
 
     fn wrote(&mut self, ram: &[u8]) {
@@ -153,6 +175,7 @@ impl Battery {
         self.clean = ram.to_vec();
         self.misfit = false;
         self.written = true;
+        self.left = false;
     }
 
     /// The usual file has something else in it. Leave it and stay in a copy.
@@ -167,7 +190,9 @@ impl Battery {
     pub fn save_copy(&mut self, ram: &[u8]) -> Result<PathBuf, SaveError> {
         let turn = files::lock(files::QUICK).unwrap_or(Guard::none());
         if let Some(replaced) = self.replaced.as_ref().map(|replaced| replaced.ram.clone()) {
-            if self.known.as_ref() != Some(&replaced) {
+            // Not `known`: something else can be in the file by now.
+            let in_file = files::read(&self.path).is_ok_and(|found| found.as_ref() == Some(&replaced));
+            if !in_file {
                 // Not where this window saves from now on: if the next copy
                 // fails, an autosave would write over this one.
                 self.create_copy(&replaced, &turn)?;
@@ -217,11 +242,23 @@ impl Battery {
     /// looks for it next time, even if this window had moved to a copy.
     fn install(&mut self, imported: &[u8], turn: &Guard) -> Result<(), SaveError> {
         let path = Self::path_for(&self.rom);
-        if let Some(old) = files::read(&path).map_err(failed(&path))?.filter(|old| old != imported) {
-            self.back_up(&old, turn)?;
-        }
-        files::replace(&path, imported, turn).map_err(failed(&path))?;
-        self.path = path;
+        let error = failed(&path);
+        let mut kept = None;
+        let mut keep_what_is_there = || {
+            while let Some(old) = files::read(&path).map_err(&error)? {
+                if old == imported || kept.as_ref() == Some(&old) {
+                    break;
+                }
+                self.back_up(&old, turn)?;
+                kept = Some(old);
+            }
+            Ok(())
+        };
+        keep_what_is_there()?;
+        let new = files::prepare(&path, imported, turn).map_err(&error)?;
+        keep_what_is_there()?;
+        new.finish().map_err(&error)?;
+        self.path = path.clone();
         self.wrote(imported);
         Ok(())
     }

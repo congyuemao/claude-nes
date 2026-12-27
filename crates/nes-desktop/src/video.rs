@@ -204,9 +204,9 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// The progress could not be saved for `reason`. True if the player gives
-    /// it up to do what they asked for.
-    pub fn may_lose_progress(&self, reason: &str) -> bool {
+    /// The progress could not be saved for `reason`. `Some(true)` if the player
+    /// gives it up to do what they asked for, `None` if there is no way to ask.
+    pub fn may_lose_progress(&self, reason: &str) -> Option<bool> {
         let title = "Not saved (没能存档)";
         log!("{title}: {reason}");
         let keep = MessageBoxButtonFlag::RETURNKEY_DEFAULT | MessageBoxButtonFlag::ESCAPEKEY_DEFAULT;
@@ -221,12 +221,11 @@ impl<'a> Screen<'a> {
         );
         let window = self.canvas.window();
         match show_message_box(MessageBoxFlag::WARNING, &buttons, title, &text, window, None) {
-            Ok(ClickedButton::CustomButton(button)) => button.button_id == 1,
-            Ok(ClickedButton::CloseButton) => false,
+            Ok(ClickedButton::CustomButton(button)) => Some(button.button_id == 1),
+            Ok(ClickedButton::CloseButton) => Some(false),
             Err(e) => {
-                // Without a way to ask, the window must still close.
                 log!("SDL message box: {e}");
-                true
+                None
             }
         }
     }

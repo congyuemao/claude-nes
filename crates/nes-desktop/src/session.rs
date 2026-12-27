@@ -109,7 +109,15 @@ impl Session {
             Err(e) if !discard => return Err(OpenError::Unsaved(e)),
             _ => {}
         }
-        let mut game = Game::load(path).map_err(OpenError::Game)?;
+        let mut game = match Game::load(path) {
+            Ok(game) => game,
+            Err(e) => {
+                if let Some(game) = &mut self.game {
+                    game.stay();
+                }
+                return Err(OpenError::Game(e));
+            }
+        };
         game.set_spare_folder(self.spare_folder.clone());
         if self.playback.is_some() {
             game.nes.enable_audio(SAMPLE_RATE);

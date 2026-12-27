@@ -64,14 +64,25 @@ impl Drop for Guard {
 
 /// The contents of `path`, or `None` if there is no such file.
 pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match patiently(|| fs::read(path), |code| matches!(code, 32 | 33)) {
+    match read_save(path) {
         Ok(bytes) => Ok(Some(bytes)),
         // A name that is too long cannot exist either.
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidFilename) => Ok(None),
-        Err(_) if path.is_dir() => {
+        Err(e) => Err(e),
+    }
+}
+
+/// The contents of a save or state, which has to be an ordinary file: reading
+/// a pipe would wait for somebody to write to it.
+pub fn read_save(path: &Path) -> io::Result<Vec<u8>> {
+    match fs::metadata(path) {
+        Ok(what) if what.is_dir() => {
             Err(io::Error::new(ErrorKind::IsADirectory, "this is a folder, not a save file (这是文件夹，不是存档)"))
         }
-        Err(e) => Err(e),
+        Ok(what) if !what.is_file() => {
+            Err(io::Error::new(ErrorKind::InvalidInput, "this is not an ordinary file (这不是普通文件)"))
+        }
+        _ => patiently(|| fs::read(path), |code| matches!(code, 32 | 33)),
     }
 }
 
@@ -89,13 +100,34 @@ pub fn beside(rom: &Path, suffix: &str) -> PathBuf {
     rom.with_file_name(name)
 }
 
-/// Put `bytes` in the file `path`, whether or not it exists. If this fails,
-/// `path` is as before.
-pub fn replace(path: &Path, bytes: &[u8], _turn: &Guard) -> io::Result<()> {
+/// New contents for a file, complete and on the disk, but not in its place yet.
+pub struct Prepared {
+    new: Temporary,
+    path: PathBuf,
+}
+
+/// Write `bytes` for the file `path`, whether or not it exists. That takes a
+/// while, and not everybody waits for a turn: a sync tool, players up to
+/// v0.4.0, another computer. So look at what is there after this, and then
+/// [`finish`](Prepared::finish).
+pub fn prepare(path: &Path, bytes: &[u8], _turn: &Guard) -> io::Result<Prepared> {
     // Write to where a link points instead of putting a file in its place.
     let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
     let target = if is_link { fs::canonicalize(path).ok() } else { None };
-    let path = target.as_deref().unwrap_or(path);
+    let path = target.unwrap_or_else(|| path.to_owned());
+    Ok(Prepared { new: Temporary::write(folder(&path), bytes)?, path })
+}
+
+impl Prepared {
+    /// If this fails, the file is as before.
+    pub fn finish(self) -> io::Result<()> {
+        self.new.rename(&self.path)
+    }
+}
+
+/// Put `bytes` in the file `path`, which this player made up itself. If a link
+/// has that name, what it points to is somebody else's: only the link goes.
+pub fn replace_own(path: &Path, bytes: &[u8], _turn: &Guard) -> io::Result<()> {
     Temporary::write(folder(path), bytes)?.rename(path)
 }
 

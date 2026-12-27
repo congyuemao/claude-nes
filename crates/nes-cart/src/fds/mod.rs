@@ -375,19 +375,28 @@ impl Mapper for Fds {
     /// A disk image is all or nothing: part of one is a damaged disk, unless
     /// it is the part that older versions saw.
     fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
-        if data.len() == self.disk.len() {
+        let fit = if data.len() == self.disk.len() {
             crate::mapper::copy_battery(&mut self.disk, data)
         } else if self.take_old_disk(data) {
             BatteryFit::Partial
         } else {
-            BatteryFit::Refused
-        }
+            return BatteryFit::Refused;
+        };
+        // The game has been reading or writing the other disk, and the reset
+        // button does not stop the drive: its next byte would go to this one.
+        self.drive = Drive::default();
+        fit
     }
 
     /// One side that fits will do: copying programs write to whole sides.
     fn is_battery_of_another_game(&self, data: &[u8]) -> bool {
-        let sides = data.chunks(self.side_len).map(image::label);
-        data.len() == self.disk.len() && !self.labels.iter().zip(sides).any(|(own, side)| own.is_some() && *own == side)
+        let side_len = match &self.old_layout {
+            _ if data.len() == self.disk.len() => self.side_len,
+            Some((sides, side_len, _)) if data.len() == sides * side_len => *side_len,
+            _ => return false,
+        };
+        let sides = data.chunks(side_len).map(image::label);
+        !self.labels.iter().zip(sides).any(|(own, side)| own.is_some() && *own == side)
     }
 
     fn disk_sides(&self) -> usize {

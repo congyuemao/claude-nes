@@ -50,6 +50,15 @@ impl Eeprom {
             page_base: 0,
         }
     }
+    /// The memory now holds another save. What waits to be written to it at the
+    /// next stop condition belongs to the one before.
+    fn drop_transfer(&mut self) {
+        (self.phase, self.next) = (Phase::Idle, Phase::Idle);
+        self.page = [None; 8];
+        (self.bit, self.byte) = (0, 0);
+        self.drive_low = false;
+    }
+
     fn validate(&self) -> Result<(), String> {
         // A read holds bit 8 until SCL falls and the master takes over.
         let last_bit = self.phase == Phase::MasterAck || self.phase == Phase::Read && self.scl;
@@ -459,6 +468,13 @@ impl Mapper for Bandai {
                 self.serial();
             }
         }
+    }
+    fn load_battery_ram(&mut self, data: &[u8]) -> crate::BatteryFit {
+        let fit = crate::mapper::copy_battery_range(&mut self.base, data);
+        if fit != crate::BatteryFit::Refused {
+            self.eeprom.iter_mut().chain(&mut self.extra).for_each(Eeprom::drop_transfer);
+        }
+        fit
     }
     fn set_barcode_sensor(&mut self, high: bool) {
         self.barcode_high = self.board == Board::Datach && high;

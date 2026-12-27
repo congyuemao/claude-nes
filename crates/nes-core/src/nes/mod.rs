@@ -433,8 +433,6 @@ impl Nes {
         self.ppu.frame_buffer()
     }
 
-    /// The buttons held on a controller. On a Vs. cabinet, Select is a coin
-    /// and Start begins the game (see `vs::VsControls`).
     /// Whether the game has read this controller port after CPU cycle `cycle`.
     /// It need not do so in every frame. The ports of an arcade cabinet are
     /// wired in ways of their own, so there either will do.
@@ -443,6 +441,8 @@ impl Nes {
         read(port) || self.vs.is_some() && read(port ^ 1)
     }
 
+    /// The buttons held on a controller. On a Vs. cabinet, Select is a coin
+    /// and Start begins the game (see `vs::VsControls`).
     pub fn set_buttons(&mut self, port: usize, buttons: u8) {
         if self.vs.is_some() {
             return self.set_vs_buttons(port & 1, buttons);
@@ -504,7 +504,9 @@ impl Nes {
     }
 
     /// Load a battery file. What a short one does not say is as in a new
-    /// cartridge, not as the game had it until now.
+    /// cartridge, not as the game had it until now. The game has to start
+    /// again after this ([`reset`](Self::reset)): it does not know about the
+    /// change, and a disk drive has stopped.
     pub fn load_battery_ram(&mut self, data: &[u8]) -> BatteryFit {
         let fit = self.cart.load_battery_ram(data);
         if fit == BatteryFit::Partial && data.len() < self.new_battery.len() {
@@ -514,8 +516,7 @@ impl Nes {
         fit
     }
 
-    /// Whether this battery file is certainly another game's. To be asked about
-    /// files that the player has picked: the game's own one is what it is.
+    /// Whether this battery file is certainly another game's.
     pub fn is_battery_of_another_game(&self, data: &[u8]) -> bool {
         self.cart.is_battery_of_another_game(data)
     }

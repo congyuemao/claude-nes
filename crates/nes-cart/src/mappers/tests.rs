@@ -373,6 +373,7 @@ fn every_supported_mapper_restores_memory_and_keeps_rom_allocations() {
 mod hooks;
 mod asic;
 mod boards;
+mod cabinet;
 mod expansion;
 mod latch_boards;
 mod mmc;

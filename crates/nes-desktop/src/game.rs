@@ -19,7 +19,7 @@ pub struct Game {
     battery: Option<Battery>,
     /// The PPU's frame count when a state was last loaded.
     state_loaded_at: Option<u64>,
-    /// Hashes of the states this window knows in slots 1 to 4.
+    /// Hashes of the states this window has saved in slots 1 to 4.
     slots: [Option<u64>; 4],
     /// The `.sav` next to the game does not fit it and was left alone.
     pub save_refused: bool,
@@ -33,7 +33,13 @@ pub enum SaveKind {
 
 impl SaveKind {
     pub fn from_path(path: &Path) -> Option<Self> {
-        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        let extension = |path: &Path| Some(path.extension()?.to_str()?.to_ascii_lowercase());
+        let mut kind = extension(path)?;
+        // The backups that this player makes: `.sav.bak`, `.sav.bak2`, `.state1.bak`.
+        if kind.strip_prefix("bak").is_some_and(|number| number.bytes().all(|b| b.is_ascii_digit())) {
+            kind = extension(Path::new(path.file_stem()?))?;
+        }
+        match kind.as_str() {
             "sav" | "srm" => Some(Self::Battery),
             "state" | "state1" | "state2" | "state3" | "state4" => Some(Self::State),
             _ => None,
@@ -41,8 +47,8 @@ impl SaveKind {
     }
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+fn read_save(path: &Path) -> Result<Vec<u8>, String> {
+    files::read_save(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn hash(bytes: &[u8]) -> u64 {
@@ -53,7 +59,9 @@ fn hash(bytes: &[u8]) -> u64 {
 
 /// Power on the game in the file `path`, without its save.
 pub fn open_rom(path: &Path) -> Result<Nes, String> {
-    nes_core::load_game_at(path, &read_file(path)?).map_err(|e| format!("{}: {e}", path.display()))
+    let error = |e: String| format!("{}: {e}", path.display());
+    let data = fs::read(path).map_err(|e| error(e.to_string()))?;
+    nes_core::load_game_at(path, &data).map_err(|e| error(e.to_string()))
 }
 
 impl Game {
@@ -68,7 +76,11 @@ impl Game {
         if nes.battery_ram().is_some() {
             let save_path = Battery::path_for(path);
             let bytes = files::read(&save_path).map_err(|e| format!("{}: {e}", save_path.display()))?;
-            let fit = bytes.as_ref().map(|bytes| nes.load_battery_ram(bytes));
+            // Another disk game's, if the file of this one has been replaced.
+            let fit = bytes.as_ref().map(|bytes| match nes.is_battery_of_another_game(bytes) {
+                true => BatteryFit::Refused,
+                false => nes.load_battery_ram(bytes),
+            });
             save_refused = fit == Some(BatteryFit::Refused);
             let misfit = fit.is_some_and(|fit| fit != BatteryFit::Exact);
             battery = nes.battery_ram().map(|ram| Battery::new(path, bytes, ram, misfit));
@@ -99,28 +111,33 @@ impl Game {
     pub fn save_state(&mut self, slot: u8) -> Result<(), String> {
         let path = self.rom_path.with_added_extension(format!("state{slot}"));
         let state = self.nes.save_state();
-        let known = &mut self.slots[usize::from(slot) - 1];
+        let own = &mut self.slots[usize::from(slot) - 1];
         let error = |e| format!("{}: {e}", path.display());
         let turn = files::lock(files::PATIENT)?;
+        let new = files::prepare(&path, &state, &turn).map_err(error)?;
         // Another window or an earlier session may have left something here
         // that the player has forgotten about.
-        if let Some(old) = files::read(&path).map_err(error)? {
-            if *known != Some(hash(&old)) {
-                let backup = files::beside(&self.rom_path, &format!(".state{slot}.bak"));
-                files::replace(&backup, &old, &turn).map_err(|e| format!("{}: {e}", backup.display()))?;
-            }
+        let backup = files::beside(&self.rom_path, &format!(".state{slot}.bak"));
+        let mut older = None;
+        if let Some(old) = files::read(&path).map_err(error)?.filter(|old| *own != Some(hash(old))) {
+            older = files::read(&backup).ok().flatten();
+            files::replace_own(&backup, &old, &turn).map_err(|e| format!("{}: {e}", backup.display()))?;
         }
-        files::replace(&path, &state, &turn).map_err(error)?;
-        *known = Some(hash(&state));
+        if let Err(e) = new.finish() {
+            // The slot still has its state, so the backup can go back to what
+            // it was: that may be the only copy.
+            if let Some(older) = older {
+                let _ = files::replace_own(&backup, &older, &turn);
+            }
+            return Err(error(e));
+        }
+        *own = Some(hash(&state));
         Ok(())
     }
 
     pub fn load_state(&mut self, slot: u8) -> Result<(), String> {
         let path = self.rom_path.with_added_extension(format!("state{slot}"));
-        let bytes = read_file(&path)?;
-        self.apply_state(&bytes)?;
-        self.slots[usize::from(slot) - 1] = Some(hash(&bytes));
-        Ok(())
+        self.apply_state(&read_save(&path)?)
     }
 
     /// A state also puts back what the game had saved at the time. Whatever
@@ -142,7 +159,7 @@ impl Game {
     /// Load a state or battery save from any file. Returns what to tell the
     /// player, and a [`SaveError::Moved`] if the progress went to a copy.
     pub fn import(&mut self, path: &Path, kind: SaveKind) -> Result<(&'static str, Option<SaveError>), String> {
-        let bytes = read_file(path)?;
+        let bytes = read_save(path)?;
         if kind == SaveKind::State {
             self.apply_state(&bytes)?;
             return Ok(("Loaded imported state", None));
@@ -153,14 +170,17 @@ impl Game {
         if self.nes.is_battery_of_another_game(&bytes) {
             return Err("This save is the disk of another game. No data loaded. (这是另一张磁碟的存档，未做更改。)".into());
         }
-        let notice = match self.nes.load_battery_ram(&bytes) {
+        // Only to see what the game makes of the file. If then something
+        // cannot be written, the game just goes on.
+        let now = self.nes.save_state();
+        let fit = self.nes.load_battery_ram(&bytes);
+        let imported = self.nes.battery_ram().map(<[u8]>::to_vec).unwrap_or_default();
+        self.nes.load_state(&now)?;
+        let notice = match fit {
             BatteryFit::Refused => return Err("Wrong battery save size. No data loaded. (存档大小不符，未做更改。)".into()),
             BatteryFit::Partial => "Save size differs. Loaded the part that fits and reset.",
             BatteryFit::Exact => "Imported battery save and reset",
         };
-        let imported = self.nes.battery_ram().map(<[u8]>::to_vec).unwrap_or_default();
-        // The files first: if they cannot be written, the game just goes on.
-        let _ = self.nes.load_battery_ram(&current);
         let moved = battery.import(&current, &imported).map_err(|e| e.to_string())?;
         let _ = self.nes.load_battery_ram(&imported);
         self.nes.reset();
@@ -173,6 +193,13 @@ impl Game {
         match (&mut self.battery, self.nes.battery_ram()) {
             (Some(battery), Some(ram)) => battery.leave(ram, files::PATIENT),
             _ => Ok(()),
+        }
+    }
+
+    /// After [`save`](Self::save), if the game goes on nevertheless.
+    pub fn stay(&mut self) {
+        if let Some(battery) = &mut self.battery {
+            battery.stay();
         }
     }
 
@@ -207,7 +234,7 @@ pub mod tests {
             let path = PathBuf::from(format!("a.{ext}"));
             assert_eq!(SaveKind::from_path(&path), Some(SaveKind::State));
         }
-        for name in ["a.nes", "a.sav.bak", "a.state0", "a.state5", "a.state12"] {
+        for name in ["a.nes", "a.nes.bak", "a.sav.back", "a.sav.bakx", "a.state0", "a.state5", "a.state12"] {
             assert_eq!(SaveKind::from_path(Path::new(name)), None);
         }
     }

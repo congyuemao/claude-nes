@@ -75,7 +75,8 @@ pub fn load_game_at(path: &Path, data: &[u8]) -> Result<Nes, LoadError> {
 
 /// The 8 KiB FDS BIOS for the game at `game`: the file named by
 /// `$NES_FDS_BIOS`, else a `disksys.rom` next to the game or up to three
-/// folders above it, else one next to this program.
+/// folders above it, else one next to this program. One that can't be a BIOS
+/// only counts if there is no other, for the message about it.
 pub fn find_fds_bios(game: &Path) -> Option<Vec<u8>> {
     let mut candidates: Vec<std::path::PathBuf> =
         std::env::var_os("NES_FDS_BIOS").map(Into::into).into_iter().collect();
@@ -83,7 +84,10 @@ pub fn find_fds_bios(game: &Path) -> Option<Vec<u8>> {
     if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
         candidates.push(dir.join("disksys.rom"));
     }
-    candidates.iter().find_map(|p| std::fs::read(p).ok())
+    // Reading a pipe with that name would never end.
+    let mut found: Vec<Vec<u8>> = candidates.iter().filter(|p| p.is_file()).filter_map(|p| std::fs::read(p).ok()).collect();
+    let good = found.iter().position(|file| crate::can_be_bios(file)).unwrap_or(0);
+    (good < found.len()).then(|| found.swap_remove(good))
 }
 
 /// True when a ROM file name carries a tag that names only PAL regions: Europe,
@@ -124,6 +128,23 @@ mod tests {
         assert!(load_game(&disk, "a.fds", Some(&[0; 0x2000])).is_ok());
         assert!(matches!(load_game(&disk, "a.fds", Some(&[0; 100])), Err(LoadError::Invalid(_))));
         assert!(load_game(&cartridge(), "a.nes", None).is_ok());
+    }
+
+    #[test]
+    fn a_wrong_bios_near_the_game_does_not_hide_a_good_one() {
+        let dir = std::env::temp_dir().join(format!("nes-bios-{}", std::process::id()));
+        let games = dir.join("games");
+        std::fs::create_dir_all(&games).unwrap();
+        let mut disk = b"\x01*NINTENDO-HVC*".to_vec();
+        disk.resize(65500, 0);
+        std::fs::write(games.join("disksys.rom"), vec![0; 0x2010]).unwrap(); // With a header, as in some dumps.
+        std::fs::write(dir.join("disksys.rom"), [0xEA; 0x2000]).unwrap();
+        let result = load_game_at(&games.join("a.fds"), &disk).map(|_| ());
+        std::fs::remove_file(dir.join("disksys.rom")).unwrap();
+        let without = load_game_at(&games.join("a.fds"), &disk).err();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(result, Ok(()));
+        assert!(matches!(without, Some(LoadError::Invalid(why)) if why.contains("8208")));
     }
 
     #[test]

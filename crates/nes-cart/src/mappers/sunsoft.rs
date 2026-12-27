@@ -42,7 +42,8 @@ impl Sunsoft {
     }
     fn sync_nt(&mut self) {
         self.base.set_mirroring(mirroring(self.mode));
-        if self.mode & 16 != 0 {
+        // An arcade cabinet has all four nametables itself.
+        if self.mode & 16 != 0 && !self.base.in_cabinet {
             for i in 0..4 {
                 if let NtSource::Ciram(p) = self.base.nt_map[i] {
                     self.base

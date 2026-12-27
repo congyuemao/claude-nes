@@ -193,7 +193,8 @@ fn show_messages(screen: &Screen, session: &mut Session) {
 fn open_game(path: &Path, screen: &Screen, session: &mut Session) -> Result<(), String> {
     let mut result = session.load(path, false);
     if let (Err(OpenError::Unsaved(e)), false) = (&result, screen.unattended) {
-        let leave = screen.may_lose_progress(e);
+        // No answer is no permission: the game goes on.
+        let leave = screen.may_lose_progress(e) == Some(true);
         session.restart_clock();
         if !leave {
             return Ok(());
@@ -222,6 +223,9 @@ struct Loop {
     notice_until: Instant,
     last_battery_save: Instant,
     slot: u8,
+    /// Closing the window again before this gives up progress that cannot be
+    /// saved. For systems on which the player cannot be asked.
+    close_again_until: Instant,
     /// The keys go to the game's own keyboard (Family BASIC).
     typing: bool,
     /// Last position of the Arkanoid paddle's knob (kept while the mouse is outside).
@@ -246,6 +250,7 @@ fn event_loop(
         notice_until: now,
         last_battery_save: now,
         slot: 1,
+        close_again_until: now,
         typing: false,
         paddle: 128,
         redraw: true,
@@ -266,7 +271,16 @@ fn event_loop(
         for event in first.into_iter().chain(events.poll_iter()) {
             if handle_event(event, screen, session, input, &mut state)? == Flow::Quit {
                 if let (Err(e), false) = (session.put_away(), screen.unattended || shutdown::requested()) {
-                    if !screen.may_lose_progress(&e) {
+                    let leave = screen.may_lose_progress(&e).unwrap_or_else(|| {
+                        let again = Instant::now() < state.close_again_until;
+                        state.close_again_until = Instant::now() + Duration::from_secs(10);
+                        again
+                    });
+                    if !leave {
+                        if Instant::now() < state.close_again_until {
+                            screen.set_title("NOT SAVED! Close again to lose it (没能存档！再关一次就丢掉)")?;
+                            state.notice_until = state.close_again_until;
+                        }
                         session.restart_clock();
                         continue;
                     }

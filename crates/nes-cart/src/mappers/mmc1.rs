@@ -179,6 +179,14 @@ impl Mmc1 {
     }
 }
 
+/// PRG RAM as players up to v0.4.0 had it, spread over the `size` that the
+/// board has. They gave SOROM, SZROM and SXROM games the RAM of the header: one
+/// bank, which answered in place of every other, or on SXROM two, chosen by the
+/// upper one of its two select lines. So each bank answers for its neighbours.
+fn all_banks(ram: &[u8], size: usize) -> Vec<u8> {
+    ram.chunks(0x2000).flat_map(|bank| bank.repeat(size / ram.len())).collect()
+}
+
 impl Mapper for Mmc1 {
     fn save_state(&self) -> Vec<u8> {
         crate::mapper::encode(self, &self.base)
@@ -186,29 +194,29 @@ impl Mapper for Mmc1 {
 
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
         let (mut saved, chr_ram): (Self, _) = crate::mapper::decode(data)?;
-        // Players up to v0.4.0 gave SOROM, SZROM and SXROM games one bank of
-        // RAM, which then answered in place of every other.
-        let one_bank = saved.base.prg_ram.len() == 0x2000 && self.base.prg_ram.len() > 0x2000;
-        if one_bank {
-            saved.base.prg_ram = saved.base.prg_ram.repeat(self.base.prg_ram.len() / 0x2000);
+        let fewer_banks = matches!(saved.base.prg_ram.len(), 0x2000 | 0x4000)
+            && self.base.prg_ram.len() > saved.base.prg_ram.len();
+        if fewer_banks {
+            saved.base.prg_ram = all_banks(&saved.base.prg_ram, self.base.prg_ram.len());
         }
         saved.base.extend_nametables(&self.base);
         saved.base.check_memory(&self.base, &chr_ram)?;
         saved.keep_wiring(self)?;
         saved.base.attach_memory(&mut self.base, chr_ram);
         *self = saved;
-        if one_bank {
+        if fewer_banks {
             self.sync_cpu();
         }
         Ok(())
     }
 
-    /// A save of 8 KiB for SXROM's 32 comes from a player that mirrored one
-    /// bank (see `load_state`). It must look the same through all of them.
+    /// A save of 8 or 16 KiB for SXROM's 32 comes from a player with fewer
+    /// banks. It must look the same through all of them.
     fn load_battery_ram(&mut self, data: &[u8]) -> crate::BatteryFit {
         let base = &mut self.base;
-        if base.battery && base.battery_len == 0x8000 && base.prg_ram.len() == 0x8000 && data.len() == 0x2000 {
-            base.prg_ram.copy_from_slice(&data.repeat(4));
+        let sxrom = base.battery && base.battery_len == 0x8000 && base.prg_ram.len() == 0x8000;
+        if sxrom && matches!(data.len(), 0x2000 | 0x4000) {
+            base.prg_ram.copy_from_slice(&all_banks(data, 0x8000));
             return crate::BatteryFit::Partial;
         }
         crate::mapper::copy_battery_range(base, data)

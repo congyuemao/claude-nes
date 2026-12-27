@@ -364,4 +364,19 @@ mod tests {
         gumshoe[16 + 0xA000..16 + 0xC000].fill(0xFF);
         assert!(!vs(&gumshoe).dual);
     }
+
+    #[test]
+    fn sunsoft4_cabinet_cannot_index_past_its_two_nt_registers() {
+        let mut data = image(68, 2, 16, Some((0, 4)));
+        data[16..21].copy_from_slice(&[0xa9, 0x10, 0x8d, 0, 0xe0]);
+        data[16 + 0x7ffc..16 + 0x7ffe].copy_from_slice(&[0, 0x80]);
+
+        let (_, mut m) = crate::load(&data).unwrap();
+        m.cpu_write(0xe000, 0x10);
+
+        assert_eq!(
+            m.base().nt_map,
+            [0, 1, 2, 3].map(crate::NtSource::Ciram)
+        );
+    }
 }

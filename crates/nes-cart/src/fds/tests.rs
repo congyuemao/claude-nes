@@ -1411,3 +1411,49 @@ fn the_bios_gets_the_side_it_asks_for_while_the_head_is_not_over_the_disk() {
         assert_eq!((fds.inserted, fds.pending.map(|(side, _)| side)), (None, to));
     }
 }
+
+#[test]
+fn importing_a_disk_cancels_the_previous_write() {
+    let mut f = drive();
+
+    // Pass the three headers, their marks, CRCs and gaps,
+    // then the data block's mark and type byte.
+    let n = 56 + 2 + 16 + 3 * (3 + BLOCK_GAP) + 2;
+    assert_eq!(read_bytes(&mut f, n).len(), n);
+
+    let p = f.drive.position;
+    assert_eq!(f.battery_ram().unwrap()[p], 0xa0);
+
+    f.cpu_write(0x4025, 0x69);
+    f.cpu_write(0x4024, 0x5a);
+    for _ in 0..149 {
+        f.cpu_clock();
+    }
+
+    let incoming = f.battery_ram().unwrap().to_vec();
+    assert!(!f.is_battery_of_another_game(&incoming));
+    assert_eq!(f.load_battery_ram(&incoming), BatteryFit::Exact);
+
+    f.reset(true);
+    for _ in 0..8 {
+        f.cpu_clock();
+    }
+
+    assert_eq!(f.battery_ram().unwrap()[p], 0xa0);
+}
+
+#[test]
+fn old_layout_import_still_checks_the_disk_label() {
+    let [a, b, c] = [b"AAA", b"BBB", b"CCC"].map(side_of);
+    let empty = vec![0; SIDE_BYTES];
+    let (_, game) = open(&image_of(Some(3), &[&a, &empty, &c]));
+    let (_, own) = open(&a);
+    let (_, foreign) = open(&b);
+
+    assert!(!game.is_battery_of_another_game(
+        own.battery_ram().unwrap()
+    ));
+    assert!(game.is_battery_of_another_game(
+        foreign.battery_ram().unwrap()
+    ));
+}
